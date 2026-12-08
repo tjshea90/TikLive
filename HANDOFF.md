@@ -50,7 +50,20 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
   (`MediaSessionService`, started by the user only).
 
-### M4 Discover companion (separate optional APK `TikLive-discover`): IN PROGRESS (spike, started 2026-12-08)
+### USER FEEDBACK 2026-12-08: "the app requires me to search specific users; I want keyword search AND to browse lives without typing a user"
+Done in `m4b-discover-browse`: TikLive start screen has **Browse live** (opens Discover at tiktok.com/live) and **Search** now
+offers "Search TikTok LIVE for <keyword>" (opens Discover at tiktok.com/search/live?q=...; TikTok's page asks for login to
+search - verified from the container: "Log in to search"), then your local matches. Missing Discover -> a dialog with the
+download link (constant `DISCOVER_DOWNLOAD` in MainActivity: update it to the newest `*discover*` release tag when it changes).
+Discover accepts `ACTION io.github.tjshea90.tiklive.action.DISCOVER` + extra `url` (only https tiktok.com pages), singleTask.
+Probed: `/live/gaming` exists, `/live/music` and `/live/discover` are 404 (categories are tabs on the page itself); logged-out
+from a datacenter the feed is empty (real feed JSON never seen: write NO extractor until a device run shows the real shape).
+NEXT (after the user reports): if Discover works, let it hand over MANY lives at once (content-script DOM/response extraction ->
+list in TikLive + swipe feed) instead of one per tap; categories chips from the page's tabs; keep the engine out of `:app`.
+Known noise: `:discover:lintVitalAnalyzeRelease` prints 3 "e: ... kotlin-stdlib 2.4.21 incompatible metadata" lines; harmless
+(lint reading Gecko's jar), build and tests pass.
+
+### M4 Discover companion (separate optional APK `TikLive-discover`): BUILT, untested (spike, 2026-12-08)
 FACTS (user's Device check, 2026-12-08): tablet WebView = `com.android.webview 74.0.3729.186`, the ONLY provider in Developer
 options -> no newer system WebView can be selected; RAM 1954 MB total (731 MB free idle), 32-bit process, memory class 128/256.
 RESEARCH (web, nothing run on the tablet yet): no light maintained embeddable Chromium exists (Crosswalk dead; `content_shell`

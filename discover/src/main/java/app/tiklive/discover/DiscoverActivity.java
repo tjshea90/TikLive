@@ -71,7 +71,25 @@ public class DiscoverActivity extends Activity {
         view.setSession(session);
         root.addView(view, new LinearLayout.LayoutParams(-1, 0, 1f));
         setContentView(root);
-        session.loadUri(START);
+        session.loadUri(startUrl(getIntent()));
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handedOff = false;
+        session.loadUri(startUrl(intent));
+    }
+
+    /** The page TikLive asked for (browse / search / category). The activity is exported: only https tiktok.com pages are accepted. */
+    private static String startUrl(Intent intent) {
+        String u = intent == null ? null : intent.getStringExtra("url");
+        if (u == null) return START;
+        Uri uri = Uri.parse(u);
+        String host = uri.getHost();
+        boolean ok = "https".equals(uri.getScheme()) && host != null && (host.equals("tiktok.com") || host.endsWith(".tiktok.com"));
+        return ok ? u : START;
     }
 
     private GeckoSession newSession() {

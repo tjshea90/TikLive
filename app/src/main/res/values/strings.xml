@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">TikLive</string>
     <string name="tagline">Public TikTok LIVE streams, nothing else.</string>
-    <string name="input_hint">Username or TikTok link</string>
+    <string name="input_hint">Keyword, username or link</string>
     <string name="watch">Watch</string>
     <string name="recent">Recent</string>
     <string name="recent_empty">Creators you watch will show up here.</string>
@@ -50,4 +50,10 @@
     <string name="taste_reset_done">Done. TikLive forgot what you liked.</string>
     <string name="nobody_live">Nobody in your lists is live right now. Try Refresh in a minute.</string>
     <string name="device_check">Device check</string>
+    <string name="browse_live">Browse live</string>
+    <string name="search_tiktok">Search TikTok LIVE for “%1$s”</string>
+    <string name="search_tiktok_sub">Opens TikTok\'s own search. TikTok asks you to log in to search.</string>
+    <string name="discover_needed_title">Browsing needs TikLive Discover</string>
+    <string name="discover_needed">TikTok\'s live list only loads in a modern browser engine, and this tablet\'s built-in one is too old. TikLive Discover is a separate 104 MB app that carries that engine. It closes itself as soon as you pick a live, which opens here. Download it, install it, then try again.</string>
+    <string name="download">Download</string>
 </resources>

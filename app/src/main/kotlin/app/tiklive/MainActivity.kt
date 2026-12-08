@@ -1,6 +1,9 @@
 package app.tiklive
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -50,6 +53,9 @@ class MainActivity : Activity() {
         col.addView(label(getString(R.string.app_name), 28f, Color.WHITE, true))
         col.addView(label(getString(R.string.tagline), 14f, 0xFFB0B0B8.toInt(), false), lp(top = 4))
 
+        col.addView(Button(this).apply { setText(R.string.browse_live); setOnClickListener { openDiscover(TIKTOK_LIVE) } },
+            LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(20) })
+
         input = EditText(this).apply {
             hint = getString(R.string.input_hint)
             setHintTextColor(0xFF808088.toInt()); setTextColor(Color.WHITE)
@@ -59,7 +65,7 @@ class MainActivity : Activity() {
             setSingleLine()
             setOnEditorActionListener { _, _, _ -> watchTyped(); true }
         }
-        col.addView(input, lp(top = 20))
+        col.addView(input, lp(top = 12))
         error = label("", 14f, 0xFFFF6B81.toInt(), false).apply { visibility = View.GONE }
         col.addView(error)
         col.addView(LinearLayout(this).apply {
@@ -127,7 +133,8 @@ class MainActivity : Activity() {
         searchBox.removeAllViews()
         if (q.isEmpty()) { searchBox.visibility = View.GONE; return }
         searchBox.visibility = View.VISIBLE
-        searchBox.addView(label(getString(R.string.matches), 14f, 0xFFB0B0B8.toInt(), true))
+        searchBox.addView(row(getString(R.string.search_tiktok, q), getString(R.string.search_tiktok_sub), true) { openDiscover(TIKTOK_SEARCH + Uri.encode(q)) })
+        searchBox.addView(label(getString(R.string.matches), 14f, 0xFFB0B0B8.toInt(), true), lp(top = 8))
         TikTokLinks.usernameFrom(q)?.let { u -> searchBox.addView(row("@$u", getString(R.string.open_user, u), true) { watch(u) }) }
         val hits = FeedRank.search(q, candidates()).filter { c -> TikTokLinks.usernameFrom(q)?.equals(c.name, true) != true }
         for (c in hits) searchBox.addView(candidateRow(c) { watch(c.name, hits.map { it.name }) })
@@ -154,6 +161,17 @@ class MainActivity : Activity() {
                 if (isDestroyed) return@fetch
                 status[name.lowercase()] = r; pending.remove(name.lowercase()); scheduleRender()
             }
+        }
+    }
+
+    /** TikTok's own live pages (browse, search) need a modern engine: they run in the optional TikLive Discover app (GeckoView). */
+    private fun openDiscover(url: String) {
+        try {
+            startActivity(Intent(DISCOVER_ACTION).setPackage(DISCOVER_PKG).putExtra("url", url))
+        } catch (_: ActivityNotFoundException) {
+            AlertDialog.Builder(this).setTitle(R.string.discover_needed_title).setMessage(R.string.discover_needed)
+                .setPositiveButton(R.string.download) { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DISCOVER_DOWNLOAD))) }
+                .setNegativeButton(android.R.string.cancel, null).show()
         }
     }
 
@@ -243,5 +261,13 @@ class MainActivity : Activity() {
     private fun label(text: String, sp: Float, color: Int, bold: Boolean) = TextView(this).apply {
         this.text = text; setTextColor(color); setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+
+    private companion object {
+        const val DISCOVER_PKG = "io.github.tjshea90.tiklive.discover"
+        const val DISCOVER_ACTION = "io.github.tjshea90.tiklive.action.DISCOVER"
+        const val DISCOVER_DOWNLOAD = "https://github.com/tjshea90/TikLive/releases/tag/m4b-discover-browse"
+        const val TIKTOK_LIVE = "https://www.tiktok.com/live"
+        const val TIKTOK_SEARCH = "https://www.tiktok.com/search/live?q="
     }
 }
