@@ -1,7 +1,16 @@
 # HANDOFF: TikLive
 
 Read this fully at the start of every session (after `bash tools/resume.sh`). Keep the headings `## Status` and
-`## NEXT STEPS
+`## NEXT STEPS` exactly: `tools/resume.sh` prints those two sections.
+
+## Status
+- Phase: M0 DONE. **M1 first-play + swipe BUILT, awaiting the user's on-device test** (release `m1-first-play`). Next to build: M2.
+- Repo: https://github.com/tjshea90/tiklive (public), default branch `main`, CI `.github/workflows/build.yml`.
+- Builds: unit tests pass, release APK about 1.09 MB. Nothing has been installed on the tablet or phone yet.
+- App today: start screen (username/link + recents) -> swipeable player over the recents. No chat, search, categories,
+  likes or login yet (vision + feasibility in NEXT STEPS).
+
+## NEXT STEPS
 Work top to bottom. Before starting a step: mark it `IN PROGRESS` here + checkpoint. After it: tick it, record what was
 verified and what was not, checkpoint with a real message.
 
