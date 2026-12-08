@@ -68,8 +68,15 @@ UNKNOWN until the user measures on the tablet: does tiktok.com/live render + log
 Decision (new dependency, companion only): GeckoView `geckoview-armeabi-v7a` in `:discover`. Reason: only per-app engine;
 fallback if it fails: keep using Kestrel for discovery (share a live into TikLive).
 Chat/commenting: only inside the Gecko page (TikLive has no chat); a later idea, not planned.
-Steps: 1 [ ] settings.gradle repo + `:discover` module builds (APK size recorded) 2 [ ] Activity + manifest 3 [ ] CI publishes
-both APKs (`TikLive-NAME.apk` and `TikLive-discover-NAME.apk`) 4 [ ] user test, then decide keep / drop.
+Steps: 1 [x] repo + `:discover` builds: `discover-release.apk` 103,742,491 B (libxul.so 119 MB unpacked, armeabi-v7a only, signed
+v2, installed footprint roughly 250-270 MB because libs are extracted). Needed: `androidx.annotation` added (Gecko lists it
+runtime-only) and the `check*AarMetadata` tasks disabled for this module (Gecko 162 + androidx.core 1.19 want compileSdk 37 / AGP 9.1;
+bumping AGP would risk :app). 2 [x] `DiscoverActivity` (Java): toolbar Live / Desktop|Mobile / RAM / Close, hand-off on
+`/@name/live` via load request + location change, runtime.shutdown + killProcess. 3 [x] CI builds both and attaches
+`TikLive-Discover-NAME.apk` ONLY to releases whose name contains `discover`. 4 [ ] user test (release `m4a-discover-spike`):
+install TikLive first, then the Discover APK (opens by its own icon); does tiktok.com/live render? tap RAM: total PSS +
+free RAM? sign in works? tap a live -> does TikLive open and play, and is the Gecko RAM gone? Then decide keep / drop.
+NOT verified at all: anything running (no device here); Gecko API calls were only compiled, never executed.
 
 ### M5 chat (release `m5-chat`) - depends on M4 (a) working; with option (b) chat stays in Kestrel
 - Bottom chat strip (last ~40 lines, plain TextViews, ring buffer) fed by the signed-in WebView's chat DOM/messages;

@@ -41,7 +41,7 @@ get 403 (CI makes the tag). Repo settings writes get 403 (hand the user the text
   background work except playback the user started, bound every list/cache. H.264 only (never the HEVC streams).
 
 ## Layout
-`app/` the only module · `app/src/main/kotlin/app/tiklive/` code (package `app.tiklive`, application id
+`app/` the player (the 1 MB product) · `discover/` OPTIONAL separate companion APK with GeckoView (Java; opens tiktok.com/live, hands a tapped live to TikLive, then kills itself) · `app/src/main/kotlin/app/tiklive/` code (package `app.tiklive`, application id
 `io.github.tjshea90.tiklive`) · `app/src/test/` JVM unit tests (parsers on fixtures) · `tools/` setup, checkpoint ladder,
 `probe_live.py` (talks to real TikTok pages the way the app does), `apicheck.py` (API-29 call check) · `.claude/skills/`
 project skills: cold-resume, android-build, tiktok-live-source, low-ram-android · `signing/` committed non-secret key.
@@ -53,7 +53,7 @@ No emulator or device here: on-device behaviour is verified only by the user. Sa
 
 ## Dependencies
 Deliberately tiny: platform Activity + Views (no AppCompat/Compose: start time and memory on the Go tablet), platform
-`org.json`, `HttpURLConnection`, Media3 (exoplayer, hls; plain SurfaceView, NO media3-ui), profileinstaller. A new library needs a Decision in HANDOFF.md.
+`org.json`, `HttpURLConnection`, Media3 (exoplayer, hls; plain SurfaceView, NO media3-ui), profileinstaller. A new library needs a Decision in HANDOFF.md. The `:discover` module alone may use GeckoView (91 MB engine): never add it to `:app`.
 
 ## Scope and rules
 - Player core: public streams, no login. Sign-in (M4/M5, comments + discovery) is the user's opt-in via a WebView on TikTok's

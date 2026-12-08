@@ -19,13 +19,15 @@ jobs:
         with: { distribution: temurin, java-version: '21' }
       - uses: gradle/actions/setup-gradle@v4
       - name: Unit tests + release APK (R8 + resource shrink)
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease :discover:assembleRelease
       - name: APK size
-        run: ls -l app/build/outputs/apk/release/*.apk
+        run: ls -l app/build/outputs/apk/release/*.apk discover/build/outputs/apk/release/*.apk
       - uses: actions/upload-artifact@v4
         with:
           name: tiklive-release-apk
-          path: app/build/outputs/apk/release/*.apk
+          path: |
+            app/build/outputs/apk/release/*.apk
+            discover/build/outputs/apk/release/*.apk
       - name: Publish GitHub Release for milestone commits
         # Tip commit "milestone(NAME): ..." => Release NAME with TikLive-NAME.apk (tag created here; the cloud sandbox
         # cannot push tags). A re-run replaces the APK.
@@ -35,7 +37,10 @@ jobs:
           MSG: ${{ github.event.head_commit.message }}
         run: |
           NAME=$(printf '%s' "$MSG" | head -1 | sed -E 's/^milestone\(([^)]+)\).*/\1/')
-          cp app/build/outputs/apk/release/*.apk "TikLive-${NAME}.apk"
-          gh release create "$NAME" "TikLive-${NAME}.apk" --target "$GITHUB_SHA" --title "$NAME" \
+          cp app/build/outputs/apk/release/app-release.apk "TikLive-${NAME}.apk"
+          FILES="TikLive-${NAME}.apk"
+          # the 100 MB engine companion is attached only to releases whose name contains "discover"
+          case "$NAME" in *discover*) cp discover/build/outputs/apk/release/discover-release.apk "TikLive-Discover-${NAME}.apk"; FILES="$FILES TikLive-Discover-${NAME}.apk";; esac
+          gh release create "$NAME" $FILES --target "$GITHUB_SHA" --title "$NAME" \
             --notes "Sideload-ready APK (Android 10+, signed with the repo key so it installs over earlier builds). See HANDOFF.md." \
-            || gh release upload "$NAME" "TikLive-${NAME}.apk" --clobber
+            || gh release upload "$NAME" $FILES --clobber
