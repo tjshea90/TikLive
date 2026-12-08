@@ -1,0 +1,21 @@
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+.DS_Store
+hs_err_pid*.log
+__pycache__/
+
+# checkpoint ladder state (push status, throttle stamp, autosave pid, this session's commit trailers)
+.checkpoint/
+
+# build outputs
+*.apk
+*.aab
+*.jks
+*.keystore
+# the non-secret, committed signing key: every build (here and in CI) is signed the same way, so each APK installs over the last
+!signing/tiklive.keystore
