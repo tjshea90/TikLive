@@ -50,27 +50,26 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
   (`MediaSessionService`, started by the user only).
 
-### M4 Discover bridge - BLOCKED: needs a modern engine on the tablet (user, 2026-12-08: WebView "permanently outdated"; app is TABLET-ONLY)
-Tablet facts (user file `hardware_.txt`, same as CLAUDE.md): Alps 711 / tb8168p1_bsp, MT8168B, Mali-G52 MC2, Android 10 Go
-API 29 patch 2021-07, 32-bit system image (sys_mssi_t_32), locked bootloader, secure boot, no root, low_ram, memory class
-128 MB, 2 GB RAM. The file does NOT say which WebView provider is installed: the user taps "Device check" (m2b build) and
-sends the dialog text; also Developer options -> "WebView implementation" (which packages are listed).
-Engine research (2026-12-08, web; nothing built or tested):
-- Chromium embeddable in an app: NO maintained light option. Crosswalk is dead; Chromium's own devs say embedding `content`
-  means adopting the GN build or building a JAR/AAR yourself and paying every upgrade forever; `content_shell` is a test
-  shell. Not buildable in this container, 32-bit ARM, and a Chromium renderer is 200+ MB of RAM: over budget on 2 GB Go.
-- System WebView replacements (Cromite SystemWebView supports Android 10 + arm32; Google's Android System WebView arm-v7a,
-  newer ones need the Trichrome Library APK too): they are SYSTEM-wide providers, not "opens only with the app", and Android
-  only lets the user pick a provider the firmware whitelists. On a locked, unrooted OEM build the whitelist is unknown ->
-  only the Device-check / Developer-options answer can tell. If a modern provider IS selectable, it is the lightest fix
-  (no APK weight, shared memory) and TikLive would only create a WebView on demand.
-- GeckoView (Mozilla, real embeddable engine, arm32 builds): the only per-app engine that exists as a library. About 30 MB
-  compressed per ABI (libxul), RAM far above the 90 MB PSS budget; Mozilla's own minimum is 2 GB RAM / quad-core 1.2 GHz,
-  tested on Moto G5/Pixel 2. Would roughly 25x the APK and might get the app killed on the 128 MB class device. Unproven.
-Recommendation: (1) get the Device-check answer; (2) if a newer WebView provider is selectable, use it (on-demand, opt-in);
-(3) otherwise keep discovery/login/chat in Kestrel and hand lives to TikLive (already works: Share / VIEW link);
-(4) GeckoView only if the user accepts a 30+ MB, RAM-heavy build after a measured spike on the tablet.
-No WebView/Gecko code in the normal playback path. Opt-in only, default off, sign-out wipes cookies.
+### M4 Discover companion (separate optional APK `TikLive-discover`): IN PROGRESS (spike, started 2026-12-08)
+FACTS (user's Device check, 2026-12-08): tablet WebView = `com.android.webview 74.0.3729.186`, the ONLY provider in Developer
+options -> no newer system WebView can be selected; RAM 1954 MB total (731 MB free idle), 32-bit process, memory class 128/256.
+RESEARCH (web, nothing run on the tablet yet): no light maintained embeddable Chromium exists (Crosswalk dead; `content_shell`
+is a test shell, build is not feasible here). GeckoView (Mozilla) is the only embeddable engine as a library: Maven
+`https://maven.mozilla.org/maven2`, artifact `org.mozilla.geckoview:geckoview-armeabi-v7a:162.0.20261204170453`, AAR 91 MB.
+DESIGN: keep `:app` (TikLive, 1.1 MB) free of any engine. New module `:discover` = separate APK, applicationId
+`io.github.tjshea90.tiklive.discover`, Java only (no Kotlin: Gecko 162 is built with Kotlin 2.4, our compiler is 2.2),
+GeckoView + toolbar [Live | Desktop/Mobile | RAM | Close]. It opens `https://www.tiktok.com/live` where the user browses,
+searches, picks categories and may sign in ON TIKTOK'S OWN PAGE (we never see credentials). When the page navigates to
+`/@name/live` (onLoadRequest AND onLocationChange: the web app routes client-side) the companion fires
+`ACTION_VIEW https://www.tiktok.com/@name/live` with package `io.github.tjshea90.tiklive`, shuts the Gecko runtime down and
+kills its own process (frees the RAM before TikLive plays). TikLive needs no change: its VIEW filter already exists.
+UNKNOWN until the user measures on the tablet: does tiktok.com/live render + log in under Gecko on the MT8168; RAM of the
+"RAM" button (budget: leave the tablet usable, the process is killed on handoff); APK size and install time.
+Decision (new dependency, companion only): GeckoView `geckoview-armeabi-v7a` in `:discover`. Reason: only per-app engine;
+fallback if it fails: keep using Kestrel for discovery (share a live into TikLive).
+Chat/commenting: only inside the Gecko page (TikLive has no chat); a later idea, not planned.
+Steps: 1 [ ] settings.gradle repo + `:discover` module builds (APK size recorded) 2 [ ] Activity + manifest 3 [ ] CI publishes
+both APKs (`TikLive-NAME.apk` and `TikLive-discover-NAME.apk`) 4 [ ] user test, then decide keep / drop.
 
 ### M5 chat (release `m5-chat`) - depends on M4 (a) working; with option (b) chat stays in Kestrel
 - Bottom chat strip (last ~40 lines, plain TextViews, ring buffer) fed by the signed-in WebView's chat DOM/messages;
