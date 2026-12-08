@@ -1,5 +1,26 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TikLive</string>
-    <string name="foundation_text">TikLive %1$s\n\nFoundation build. Favorites and the live player arrive in the next updates.</string>
+    <string name="tagline">Public TikTok LIVE streams, nothing else.</string>
+    <string name="input_hint">Username or TikTok link</string>
+    <string name="watch">Watch</string>
+    <string name="recent">Recent</string>
+    <string name="recent_empty">Creators you watch will show up here.</string>
+    <string name="recent_hint">Touch and hold a name to remove it.</string>
+    <string name="bad_input">That doesn\'t look like a TikTok username or link.</string>
+    <string name="no_username_shared">No TikTok username found in what you shared.</string>
+
+    <string name="loading">Loading @%1$s…</string>
+    <string name="buffering">Buffering…</string>
+    <string name="audio_only">Audio only</string>
+    <string name="name_viewers">%1$s · %2$s watching</string>
+    <string name="retry">Try again</string>
+    <string name="offline">@%1$s isn\'t live right now.</string>
+    <string name="none_live">Nobody in your list is live right now.</string>
+    <string name="needs_login">@%1$s\'s live needs a TikTok account, so TikLive can\'t play it.</string>
+    <string name="not_found">Couldn\'t find @%1$s.</string>
+    <string name="blocked">TikTok asked us to wait. Try again in a moment.</string>
+    <string name="no_connection">No connection. Check your internet and try again.</string>
+    <string name="format_changed">TikTok changed its page, so this live can\'t be read right now.</string>
+    <string name="stream_ended">@%1$s\'s live ended or can\'t be played.</string>
 </resources>

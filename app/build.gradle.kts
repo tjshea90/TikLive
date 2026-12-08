@@ -77,7 +77,6 @@ dependencies {
     // HttpURLConnection (no OkHttp). Media3 plays the FLV/HLS stream with the hardware H.264 decoder.
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
-    implementation("androidx.media3:media3-ui:$media3")
     // installs src/main/baseline-prof.txt on a sideloaded APK (no Play Store to do it), so start-up code is compiled
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
