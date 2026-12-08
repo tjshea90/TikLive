@@ -50,6 +50,17 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
   (`MediaSessionService`, started by the user only).
 
+### USER REQUEST 2026-12-08: "let me login from TikLive; show recommended (For You) lives, saved friends (Following) + lists from my account; see if the signed-in account gives me the For You feed to simply scroll"  -> IN PROGRESS (`m4c-discover-feed`)
+Plan: login ONLY on TikTok's own login page inside Discover (Gecko keeps the cookies; TikLive/we never see credentials). Discover loads
+tiktok.com/live (For You) or /live/following and a built-in GeckoView WebExtension (assets/tiklive-ext: background.js reads the JSON the
+page ITSELF fetches via webRequest.filterResponseData + content.js reads `a[href*="/@x/live"]` cards) collects rooms (user, title,
+viewers) -> native. "Play N" / tapping a card (user gesture) hands the WHOLE list to TikLive (ACTION QUEUE, extras users/titles/viewers,
+validated by TikTokLinks) -> TikLive saves it (Recommended section on the start screen, ranked by taste) and swipes through it with the
+fast player; Discover kills itself. Passive reading only: NO automated scrolling/tapping of TikTok's UI. Info menu has a Debug log
+(URL paths + JSON key SHAPES only, no values/tokens) so the user can paste what the page really loads and the extractor can be fixed.
+UNVERIFIED (no device, no account here): that the account gets the For You live feed, the real JSON/DOM shape, that filterResponseData
+works under GeckoView 162, that the extension installs. Risk the user accepted: logging in on this tablet got accounts suspended before.
+
 ### USER-VERIFIED 2026-12-08 (on the tablet): typing a username plays the live ("it works"). Player + FLV + tablet decoder are proven.
 The user's build then had NO browse (no Discover installed): "it doesn't let me scroll and browse live streams".
 Checked again from the container: a LIVE creator's own page has `recommendLiveRooms: []` + `getRecommendLive: 0` (TikTok's script
