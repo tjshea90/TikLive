@@ -115,5 +115,7 @@ verified and what was not, checkpoint with a real message.
   `check_alive` batch, `room/info`, offline page = status 4 with stale streams; SDK install via setup.sh; Gradle build and
   unit tests (see Done).
 - NOT verified: anything on the tablet or phone; TikTok's answers from the user's hotspot IP; Media3 FLV playback of these
-  streams on the MT8168 (expected to work: H.264 FLV is a standard Media3 path); CI run on GitHub (check after first push
-  of a non-wip tip).
+  streams on the MT8168 (expected to work: H.264 FLV is a standard Media3 path).
+- CI verified 2026-12-08: run for 26d81f3 succeeded, `wip:` tips were skipped, and GitHub Release `m0-foundation`
+  was published with `TikLive-m0-foundation.apk` (202,855 B, placeholder screen only). The user may install it to check
+  that sideloading works on the tablet; later releases install over it (same key).
