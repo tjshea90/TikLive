@@ -1,9 +1,9 @@
 package app.tiklive
 
-/** One recommended live as the Discover companion saw it on TikTok's own page (a snapshot: it may have ended since). */
+/** One recommended live as the in-app browser (BrowseActivity) saw it on TikTok's own page (a snapshot: it may have ended since). */
 data class FeedItem(val user: String, val title: String, val viewers: Int)
 
-/** Pure Kotlin, unit-tested. The Discover app is exported-to-us input: every name goes through [TikTokLinks], every text is bounded. */
+/** Pure Kotlin, unit-tested. The browser hand-over is untrusted input: every name goes through [TikTokLinks], every text is bounded. */
 object FeedItems {
     const val MAX = 60
     private const val MAX_TITLE = 100

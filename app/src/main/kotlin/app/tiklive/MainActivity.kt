@@ -54,12 +54,12 @@ class MainActivity : Activity() {
         col.addView(label(getString(R.string.tagline), 14f, 0xFFB0B0B8.toInt(), false), lp(top = 4))
 
         col.addView(LinearLayout(this).apply {
-            addView(Button(context).apply { setText(R.string.for_you); setOnClickListener { openDiscover(TIKTOK_LIVE, "foryou") } }, LinearLayout.LayoutParams(0, dp(56), 1f))
-            addView(Button(context).apply { setText(R.string.following_live); setOnClickListener { openDiscover(TIKTOK_LIVE + "/following", "following") } }, LinearLayout.LayoutParams(0, dp(56), 1f))
+            addView(Button(context).apply { setText(R.string.for_you); setOnClickListener { openBrowse(TIKTOK_LIVE, "foryou") } }, LinearLayout.LayoutParams(0, dp(56), 1f))
+            addView(Button(context).apply { setText(R.string.following_live); setOnClickListener { openBrowse(TIKTOK_LIVE + "/following", "following") } }, LinearLayout.LayoutParams(0, dp(56), 1f))
         }, lp(top = 20))
         col.addView(label(getString(R.string.sign_in), 14f, 0xFF25F4EE.toInt(), false).apply {
             minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL; isClickable = true
-            setOnClickListener { openDiscover(TIKTOK_LOGIN, "login") }
+            setOnClickListener { openBrowse(TIKTOK_LOGIN, "login") }
         })
 
         input = EditText(this).apply {
@@ -143,7 +143,7 @@ class MainActivity : Activity() {
         searchBox.removeAllViews()
         if (q.isEmpty()) { searchBox.visibility = View.GONE; return }
         searchBox.visibility = View.VISIBLE
-        searchBox.addView(row(getString(R.string.search_tiktok, q), getString(R.string.search_tiktok_sub), true) { openDiscover(TIKTOK_SEARCH + Uri.encode(q), "search") })
+        searchBox.addView(row(getString(R.string.search_tiktok, q), getString(R.string.search_tiktok_sub), true) { openBrowse(TIKTOK_SEARCH + Uri.encode(q), "search") })
         searchBox.addView(label(getString(R.string.matches), 14f, 0xFFB0B0B8.toInt(), true), lp(top = 8))
         TikTokLinks.usernameFrom(q)?.let { u -> searchBox.addView(row("@$u", getString(R.string.open_user, u), true) { watch(u) }) }
         val hits = FeedRank.search(q, candidates()).filter { c -> TikTokLinks.usernameFrom(q)?.equals(c.name, true) != true }
@@ -175,7 +175,7 @@ class MainActivity : Activity() {
     }
 
     /** TikTok's own live pages (login, For You, Following, search) run in GeckoView in their own process (see BrowseActivity). */
-    private fun openDiscover(url: String, mode: String) {
+    private fun openBrowse(url: String, mode: String) {
         startActivity(Intent(this, BrowseActivity::class.java).putExtra("url", url).putExtra("mode", mode))
     }
 
@@ -236,7 +236,7 @@ class MainActivity : Activity() {
         if (recents.isNotEmpty()) recentsBox.addView(label(getString(R.string.recent_hint), 12f, 0xFF808088.toInt(), false), lp(top = 4))
     }
 
-    /** The lives TikLive Discover read from the user's For You / Following page last time, best taste first. A snapshot: some may have ended. */
+    /** The lives the in-app browser read from the user's For You / Following page last time, best taste first. A snapshot: some may have ended. */
     private fun renderRecommended() {
         recBox.removeAllViews()
         val feed = store.feed()

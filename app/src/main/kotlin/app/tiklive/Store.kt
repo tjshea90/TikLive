@@ -14,7 +14,7 @@ class Store(context: Context) {
         get() = Favorites.decode(p.getString("favorites", null))
         set(v) = p.edit().putString("favorites", Recents.encode(v)).apply()
 
-    /** Last recommended lives handed over by TikLive Discover (a snapshot) and when. */
+    /** Last recommended lives handed over by BrowseActivity (a snapshot) and when. */
     fun feed(): List<FeedItem> = FeedItems.decode(p.getString("feed", null))
     val feedAt: Long get() = p.getLong("feedAt", 0L)
     val feedSource: String get() = p.getString("feedSource", "") ?: ""

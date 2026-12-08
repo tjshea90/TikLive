@@ -388,7 +388,7 @@ class PlayerActivity : Activity() {
 
         const val ACTION_QUEUE = "io.github.tjshea90.tiklive.action.QUEUE"
 
-        /** The lives a Discover hand-over carries (validated, bounded); empty for every other intent. */
+        /** The lives a browser hand-over carries (validated, bounded); empty for every other intent. */
         fun feedFrom(intent: Intent): List<FeedItem> =
             if (intent.action != ACTION_QUEUE) emptyList()
             else FeedItems.from(intent.getStringArrayExtra("users"), intent.getStringArrayExtra("titles"), intent.getIntArrayExtra("viewers"))
