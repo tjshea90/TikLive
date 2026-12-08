@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TikLive</string>
+    <string name="foundation_text">TikLive %1$s\n\nFoundation build. Favorites and the live player arrive in the next updates.</string>
+</resources>

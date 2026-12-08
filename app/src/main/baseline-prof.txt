@@ -1,0 +1,4 @@
+# Start-up path compiled ahead of time on install (androidx.profileinstaller). Extend as screens are added.
+HSPLapp/tiklive/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lapp/tiklive/MainActivity;
+Lapp/tiklive/TikTokLinks;
