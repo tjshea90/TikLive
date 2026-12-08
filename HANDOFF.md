@@ -50,17 +50,27 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
   (`MediaSessionService`, started by the user only).
 
-### M4 Discover bridge - BLOCKED on an outdated WebView (user, 2026-12-08: "my Android System WebView is permanently outdated")
-The signed-in-WebView idea needs TikTok's own web app to run, which needs a modern Chromium. The tablet's WebView is about
-74 (2019) and cannot be updated: assume tiktok.com/live (React app, webmssdk signing, login page) does NOT run or refuses
-the browser there. UNKNOWN: whether the phone (Moto G, Android 16) also has an outdated WebView - ASK before any M4 work.
-Options, best first (decide with the user, then record the Decision):
- a. Phone with a current WebView: opt-in sign-in on TikTok's own page, injected relay of the feed JSON, destroy WebView after.
- b. Use the user's own browser Kestrel as the discovery/login surface (it already shows tiktok.com/live on the tablet) and
-    send each live to TikLive with Share / "Watch in TikLive" (the M6 handoff, which already works from the TikLive side:
-    `ACTION_SEND` text and `ACTION_VIEW` https://www.tiktok.com/@*/live are handled today). No WebView dependency in TikLive.
- c. Ship a Chromium engine inside the app: rejected (APK 60+ MB, RAM far over budget on 2 GB).
-No WebView code may be added to the normal playback path either way. Opt-in only, default off, sign-out wipes cookies.
+### M4 Discover bridge - BLOCKED: needs a modern engine on the tablet (user, 2026-12-08: WebView "permanently outdated"; app is TABLET-ONLY)
+Tablet facts (user file `hardware_.txt`, same as CLAUDE.md): Alps 711 / tb8168p1_bsp, MT8168B, Mali-G52 MC2, Android 10 Go
+API 29 patch 2021-07, 32-bit system image (sys_mssi_t_32), locked bootloader, secure boot, no root, low_ram, memory class
+128 MB, 2 GB RAM. The file does NOT say which WebView provider is installed: the user taps "Device check" (m2b build) and
+sends the dialog text; also Developer options -> "WebView implementation" (which packages are listed).
+Engine research (2026-12-08, web; nothing built or tested):
+- Chromium embeddable in an app: NO maintained light option. Crosswalk is dead; Chromium's own devs say embedding `content`
+  means adopting the GN build or building a JAR/AAR yourself and paying every upgrade forever; `content_shell` is a test
+  shell. Not buildable in this container, 32-bit ARM, and a Chromium renderer is 200+ MB of RAM: over budget on 2 GB Go.
+- System WebView replacements (Cromite SystemWebView supports Android 10 + arm32; Google's Android System WebView arm-v7a,
+  newer ones need the Trichrome Library APK too): they are SYSTEM-wide providers, not "opens only with the app", and Android
+  only lets the user pick a provider the firmware whitelists. On a locked, unrooted OEM build the whitelist is unknown ->
+  only the Device-check / Developer-options answer can tell. If a modern provider IS selectable, it is the lightest fix
+  (no APK weight, shared memory) and TikLive would only create a WebView on demand.
+- GeckoView (Mozilla, real embeddable engine, arm32 builds): the only per-app engine that exists as a library. About 30 MB
+  compressed per ABI (libxul), RAM far above the 90 MB PSS budget; Mozilla's own minimum is 2 GB RAM / quad-core 1.2 GHz,
+  tested on Moto G5/Pixel 2. Would roughly 25x the APK and might get the app killed on the 128 MB class device. Unproven.
+Recommendation: (1) get the Device-check answer; (2) if a newer WebView provider is selectable, use it (on-demand, opt-in);
+(3) otherwise keep discovery/login/chat in Kestrel and hand lives to TikLive (already works: Share / VIEW link);
+(4) GeckoView only if the user accepts a 30+ MB, RAM-heavy build after a measured spike on the tablet.
+No WebView/Gecko code in the normal playback path. Opt-in only, default off, sign-out wipes cookies.
 
 ### M5 chat (release `m5-chat`) - depends on M4 (a) working; with option (b) chat stays in Kestrel
 - Bottom chat strip (last ~40 lines, plain TextViews, ring buffer) fed by the signed-in WebView's chat DOM/messages;
