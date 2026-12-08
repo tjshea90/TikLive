@@ -50,6 +50,16 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
   (`MediaSessionService`, started by the user only).
 
+### USER-VERIFIED 2026-12-08 (on the tablet): typing a username plays the live ("it works"). Player + FLV + tablet decoder are proven.
+The user's build then had NO browse (no Discover installed): "it doesn't let me scroll and browse live streams".
+Checked again from the container: a LIVE creator's own page has `recommendLiveRooms: []` + `getRecommendLive: 0` (TikTok's script
+loads the list later with signed calls) and the HTML of tiktok.com/live holds no `/@name/live` links. So NO native list exists
+without TikTok's own web app running: browsing = the Discover (Gecko) companion or nothing. Do not spend time looking for an
+unsigned list endpoint again (also tried: webcast/feed, api/live/*, api/search/live: signed or login-only).
+WAITING FOR: the user's report on `m4b-discover-browse` (does Discover render tiktok.com/live, RAM button numbers, login, tap-a-live).
+If it renders and is usable: build the BULK hand-over (GeckoView WebExtension: background script + content script reads the
+`a[href*="/@"][href$="/live"]` cards -> native list in Discover/TikLive + swipe queue); do not build it before that report.
+
 ### USER FEEDBACK 2026-12-08: "the app requires me to search specific users; I want keyword search AND to browse lives without typing a user"
 Done in `m4b-discover-browse`: TikLive start screen has **Browse live** (opens Discover at tiktok.com/live) and **Search** now
 offers "Search TikTok LIVE for <keyword>" (opens Discover at tiktok.com/search/live?q=...; TikTok's page asks for login to
@@ -161,7 +171,7 @@ NOT verified at all: anything running (no device here); Gecko API calls were onl
 - Verified here (cloud container, datacenter IP): live page fetch + SIGI_STATE paths, FLV stream bytes (`FLV\x01\x05`),
   `check_alive` batch, `room/info`, offline page = status 4 with stale streams; SDK install via setup.sh; Gradle build and
   unit tests (see Done).
-- NOT verified: anything on the tablet or phone (swipe feel, decoder, delay, memory, start time, share/VIEW intents); TikTok's answers from the user's hotspot IP; Media3 FLV playback of these
+- User-verified on the tablet 2026-12-08: a typed username plays. STILL NOT verified: swipe feel, delay, memory, start time, share/VIEW intents, favorites/taste, Discover; TikTok's answers from the user's hotspot IP; Media3 FLV playback of these
   streams on the MT8168 (expected to work: H.264 FLV is a standard Media3 path).
 - CI verified 2026-12-08: run for 26d81f3 succeeded, `wip:` tips were skipped, and GitHub Release `m0-foundation`
   was published with `TikLive-m0-foundation.apk` (202,855 B, placeholder screen only). The user may install it to check
