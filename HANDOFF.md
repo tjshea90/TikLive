@@ -4,7 +4,7 @@ Read this fully at the start of every session (after `bash tools/resume.sh`). Ke
 `## NEXT STEPS` exactly: `tools/resume.sh` prints those two sections.
 
 ## Status
-- Phase: M0, M1, M2 DONE in code; **M1 + M2 await the user's on-device test** (releases `m1-first-play`, `m2-favorites`). Next to build: M3 (polish), or M4 (discovery/login) once the user decides device + account.
+- Phase: M0, M1, M2 DONE in code; **M1 + M2 await the user's on-device test** (releases `m1-first-play`, `m2-favorites`). Next to build: M3 (polish). M4 (discovery/login) is blocked by the user's outdated WebView: see NEXT STEPS, ask which device.
 - Repo: https://github.com/tjshea90/tiklive (public), default branch `main`, CI `.github/workflows/build.yml`.
 - Builds: unit tests pass, release APK about 1.11 MB. CI runs succeeded for `21a5a07` and `da400e7`; GitHub Releases `m1-first-play`
   (1,087,171 B) and `m2-favorites` (`TikLive-m2-favorites.apk`, 1,108,435 B) are published. Nothing has been installed on the tablet or phone yet.
@@ -50,16 +50,19 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
   (`MediaSessionService`, started by the user only).
 
-### M4 Discover bridge: signed-in WebView (release `m4-discover`) - OPT-IN, PHONE FIRST, UNPROVEN
-- Settings -> "Sign in to TikTok" opens TikTok's OWN login page in a WebView; the app never sees the password; cookies live
-  only in that WebView store; "Sign out" clears them. Default OFF. Warn on first use: the tablet's accounts were suspended
-  by TikTok on that device; use the phone.
-- A hidden/foreground WebView on tiktok.com/live (For You, Following, categories e.g. /live/gaming) + a tiny injected
-  script relays the feed JSON the page itself fetches into the native queue; then the WebView is destroyed (memory).
-  Same for live search. The native player does the playback. Needs a device test; fragile by nature (TikTok changes).
-- Categories screen from the tab names the page shows. Keyword search from the page's live-search tab.
+### M4 Discover bridge - BLOCKED on an outdated WebView (user, 2026-12-08: "my Android System WebView is permanently outdated")
+The signed-in-WebView idea needs TikTok's own web app to run, which needs a modern Chromium. The tablet's WebView is about
+74 (2019) and cannot be updated: assume tiktok.com/live (React app, webmssdk signing, login page) does NOT run or refuses
+the browser there. UNKNOWN: whether the phone (Moto G, Android 16) also has an outdated WebView - ASK before any M4 work.
+Options, best first (decide with the user, then record the Decision):
+ a. Phone with a current WebView: opt-in sign-in on TikTok's own page, injected relay of the feed JSON, destroy WebView after.
+ b. Use the user's own browser Kestrel as the discovery/login surface (it already shows tiktok.com/live on the tablet) and
+    send each live to TikLive with Share / "Watch in TikLive" (the M6 handoff, which already works from the TikLive side:
+    `ACTION_SEND` text and `ACTION_VIEW` https://www.tiktok.com/@*/live are handled today). No WebView dependency in TikLive.
+ c. Ship a Chromium engine inside the app: rejected (APK 60+ MB, RAM far over budget on 2 GB).
+No WebView code may be added to the normal playback path either way. Opt-in only, default off, sign-out wipes cookies.
 
-### M5 chat (release `m5-chat`) - depends on M4 working
+### M5 chat (release `m5-chat`) - depends on M4 (a) working; with option (b) chat stays in Kestrel
 - Bottom chat strip (last ~40 lines, plain TextViews, ring buffer) fed by the signed-in WebView's chat DOM/messages;
   comment box that types into the page's own comment field (no own signing). If M4 is not reliable, chat stays out.
 
