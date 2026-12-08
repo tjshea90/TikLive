@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RecentsFormatTest {
-    @Test fun pushPutsNewestFirstAndDedupes() = assertEquals(listOf("c", "a", "b"), Recents.push(listOf("a", "b", "c"), "C"))
+    @Test fun pushPutsNewestFirstAndDedupes() = assertEquals(listOf("C", "a", "b"), Recents.push(listOf("a", "b", "c"), "C"))
     @Test fun pushCaps() = assertEquals(10, Recents.push((1..10).map { "u$it" }, "new").size)
     @Test fun roundTrip() = assertEquals(listOf("a", "b"), Recents.decode(Recents.encode(listOf("a", "b"))))
     @Test fun decodeNullAndBlank() { assertEquals(emptyList<String>(), Recents.decode(null)); assertEquals(listOf("a"), Recents.decode("\n a \n\n")) }

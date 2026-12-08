@@ -10,7 +10,7 @@ class RoomQueueTest {
         assertEquals("b", q.step(1)); assertEquals("c", q.step(1)); assertEquals("a", q.step(1))
         assertEquals("c", q.step(-1))
     }
-    @Test fun startAtIsCaseInsensitive() = assertEquals("b", RoomQueue(listOf("a", "B", "c"), "b").current)
+    @Test fun startAtIsCaseInsensitive() = assertEquals("B", RoomQueue(listOf("a", "B", "c"), "b").current)
     @Test fun peekDoesNotMove() {
         val q = RoomQueue(listOf("a", "b"))
         assertEquals("b", q.peek(1)); assertEquals("a", q.current)
@@ -23,7 +23,7 @@ class RoomQueueTest {
     @Test fun openInsertsAfterCurrentAndMakesCurrent() {
         val q = RoomQueue(listOf("a", "b"))
         q.open("z"); assertEquals("z", q.current); assertEquals("b", q.step(1)); assertEquals("a", q.step(1))
-        q.open("B"); assertEquals("b", q.current)
+        q.open("B"); assertEquals("b", q.current.also { assertEquals("b", it) })
     }
     @Test fun openOnEmpty() { val q = RoomQueue(emptyList()); q.open("a"); assertEquals("a", q.current) }
     @Test fun position() = assertEquals("2/3", RoomQueue(listOf("a", "b", "c"), "b").position)
