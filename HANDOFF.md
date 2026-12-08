@@ -6,7 +6,7 @@ Read this fully at the start of every session (after `bash tools/resume.sh`). Ke
 ## Status
 - Phase: M0, M1, M2 DONE in code; **M1 + M2 await the user's on-device test** (releases `m1-first-play`, `m2-favorites`). Next to build: M3 (polish). M4 (discovery/login) is blocked by the user's outdated WebView: see NEXT STEPS, ask which device.
 - Repo: https://github.com/tjshea90/tiklive (public), default branch `main`, CI `.github/workflows/build.yml`.
-- Builds: unit tests pass, release APK about 1.11 MB. CI runs succeeded for `21a5a07` and `da400e7`; GitHub Releases `m1-first-play`
+- Builds: unit tests pass, release APK about 1.11 MB. CI succeeded for `21a5a07`, `da400e7`, `58982f5` (m2b-device-check) and `cbb27ad` (m4a-discover-spike, also attaches the 104 MB Discover APK); GitHub Releases `m1-first-play`
   (1,087,171 B) and `m2-favorites` (`TikLive-m2-favorites.apk`, 1,108,435 B) are published. Nothing has been installed on the tablet or phone yet.
 - App today: start screen (username/link, local search, favorites with live status, recents, Swipe-through-live) -> swipeable
   player with like / favorite / not-interested buttons that teach a local taste model. Still missing: chat, TikTok-wide
