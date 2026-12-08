@@ -6,7 +6,8 @@ Read this fully at the start of every session (after `bash tools/resume.sh`). Ke
 ## Status
 - Phase: M0 DONE. **M1 first-play + swipe BUILT, awaiting the user's on-device test** (release `m1-first-play`). Next to build: M2.
 - Repo: https://github.com/tjshea90/tiklive (public), default branch `main`, CI `.github/workflows/build.yml`.
-- Builds: unit tests pass, release APK about 1.09 MB. Nothing has been installed on the tablet or phone yet.
+- Builds: unit tests pass, release APK about 1.09 MB. CI run for `21a5a07` succeeded and GitHub Release `m1-first-play`
+  (`TikLive-m1-first-play.apk`, 1,087,171 B) is published. Nothing has been installed on the tablet or phone yet.
 - App today: start screen (username/link + recents) -> swipeable player over the recents. No chat, search, categories,
   likes or login yet (vision + feasibility in NEXT STEPS).
 
@@ -36,7 +37,7 @@ User test (phone or tablet): install `TikLive-m1-first-play.apk` from the GitHub
 Add 2+ creators (open them once each: they become the swipe list) and swipe up/down: does the switch feel instant?
 Report: tablet/phone, which creator, what you saw. If FLV stalls try tuning `setBufferDurationsMs` in PlayerActivity.ensurePlayer.
 
-### M2 favorites + Following feed + like/dislike (release `m2-favorites`) - NEXT TO BUILD (nothing started)
+### M2 favorites + Following feed + like/dislike (release `m2-favorites`) - IN PROGRESS (started after the m1 release; if this line is still here, check `git log` for what exists)
 - Favorites (max 50, SharedPreferences JSON); "Live now" refresh (page fetch each, 3 at a time, on screen open + Refresh
   button only, NO polling); "Start watching" opens the swipe feed over the live ones.
 - Like / dislike buttons in the player (two small icons): local taste model, no network: per-creator score + keyword
