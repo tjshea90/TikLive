@@ -33,6 +33,7 @@ class VideoFrame(context: Context) : ViewGroup(context) {
         }
         val x = (w - sw) / 2
         val y = (h - sh) / 2
+        surface.measure(View.MeasureSpec.makeMeasureSpec(sw, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(sh, View.MeasureSpec.EXACTLY))
         surface.layout(x, y, x + sw, y + sh)
     }
 }

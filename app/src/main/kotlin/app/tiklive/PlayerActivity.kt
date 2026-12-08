@@ -57,7 +57,9 @@ class PlayerActivity : Activity() {
     private var player: ExoPlayer? = null
     private lateinit var queue: RoomQueue
     private var token = 0            // every open() bumps it: late fetch / player callbacks of an older room are ignored
-    private var refetched = false    // one re-fetch of the page per room after a playback error
+    private var lastRecoverAt = 0L   // elapsedRealtime of the last page re-fetch after a playback error (at most one per 10 s)
+    private var started = false
+    private var audioOnlyNow = false
     private var firstFrame = false
 
     private val httpFactory by lazy {
@@ -73,7 +75,7 @@ class PlayerActivity : Activity() {
         override fun onPlaybackStateChanged(state: Int) {
             when (state) {
                 Player.STATE_BUFFERING -> if (firstFrame) showStatus(getString(R.string.buffering), false)
-                Player.STATE_READY -> hideStatus()
+                Player.STATE_READY -> if (audioOnlyNow) showStatus(getString(R.string.audio_only), false) else hideStatus()
                 Player.STATE_ENDED -> recover()
             }
         }
@@ -96,17 +98,19 @@ class PlayerActivity : Activity() {
         setIntent(intent)
         val user = userFrom(intent) ?: return
         queue.open(user)
-        open(user, 0)
+        if (started) open(user, 0)   // when stopped, onStart opens queue.current right after this
     }
 
     override fun onStart() {
         super.onStart()
+        started = true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         queue.current?.let { open(it, 0) }
     }
 
     override fun onStop() {
         super.onStop()
+        started = false
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         token++
         releasePlayer()
@@ -139,8 +143,9 @@ class PlayerActivity : Activity() {
     /** [dir] is the swipe direction (0 = opened directly): offline rooms are skipped in that direction. */
     private fun open(name: String, dir: Int, hops: Int = 0, force: Boolean = false) {
         val t = ++token
-        refetched = false
+        lastRecoverAt = 0L
         firstFrame = false
+        audioOnlyNow = false
         player?.stop()
         nameLine.text = "@$name"
         titleLine.text = ""
@@ -185,17 +190,19 @@ class PlayerActivity : Activity() {
         p.setMediaSource(source)
         p.prepare()
         p.playWhenReady = true
-        if (stream.audioOnly) showStatus(getString(R.string.audio_only), false)
+        audioOnlyNow = stream.audioOnly
+        if (audioOnlyNow) showStatus(getString(R.string.audio_only), false)
         // the next room's page is fetched now so its stream URL is ready when the user swipes (a 60 s cache, no polling)
         queue.peek(+1)?.let { if (LiveFetcher.cached(it) == null) LiveFetcher.fetch(it) }
     }
 
-    /** Playback error or the stream ended: look at the page once more (the room may have restarted), then give up politely. */
+    /** Playback error or the stream ended: look at the page again (the room may have restarted), at most once per 10 s, then give up politely. */
     private fun recover() {
         val name = queue.current ?: return
         val t = token
-        if (refetched) { showStatus(getString(R.string.stream_ended, name), true, name); return }
-        refetched = true
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastRecoverAt < 10_000) { showStatus(getString(R.string.stream_ended, name), true, name); return }
+        lastRecoverAt = now
         LiveFetcher.fetch(name, force = true) { r ->
             if (t != token) return@fetch
             if (r is LiveResult.Live) play(r.info) else onResult(r, name, 0, 0)
