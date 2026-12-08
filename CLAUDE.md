@@ -53,7 +53,7 @@ No emulator or device here: on-device behaviour is verified only by the user. Sa
 
 ## Dependencies
 Deliberately tiny: platform Activity + Views (no AppCompat/Compose: start time and memory on the Go tablet), platform
-`org.json`, `HttpURLConnection`, Media3 (exoplayer, hls, ui), profileinstaller. A new library needs a Decision in HANDOFF.md.
+`org.json`, `HttpURLConnection`, Media3 (exoplayer, hls; plain SurfaceView, NO media3-ui), profileinstaller. A new library needs a Decision in HANDOFF.md.
 
 ## Scope and rules
 - Player core: public streams, no login. Sign-in (M4/M5, comments + discovery) is the user's opt-in via a WebView on TikTok's

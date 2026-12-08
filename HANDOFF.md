@@ -21,30 +21,13 @@ optional sign-in to COMMENT only (never to broadcast); animations/features minim
 So: M1-M3 are fully native + verifiable here; M4+ (discovery/search/categories/chat/comment) = opt-in signed-in WebView
 bridge, phone first, UNPROVEN until tested on a device with the user's account. Say so in every report.
 
-### M1 first-play + swipe: IN PROGRESS (release `m1-first-play`)
-Player = ONE ExoPlayer + ONE SurfaceView; vertical swipe moves through a QUEUE of usernames (no RecyclerView/ViewPager2,
-no second decoder on the 2 GB tablet). The queue comes from a `FeedSource` (M1: recents + what the user pasted/shared;
-M2: live favorites; M4: discovery). Next room's page is prefetched (stream URL ready before the swipe lands).
-1. [ ] `LivePage.kt` (pure Kotlin + `org.json`): `parse(html): LiveResult` = `Live(info)` | `Offline(info)` | `NeedsLogin`
-   (needLogin / isAgeGateRoom / liveSubOnly) | `Blocked` ("Please wait") | `FormatChanged`. `LiveInfo(username, nickname,
-   roomId, title, viewers, startTime, streams)`, `Stream(key, flvUrl, hlsUrl, codec, width, height, bitrate, audioOnly)`.
-   Live only when `liveRoom.status == 2`. `stream_data`/`sdk_params` are JSON strings in JSON. Drop non-h264 video.
-2. [ ] Synthetic fixtures + `LivePageTest` (live, offline-with-stale-streams, needs-login, WAF, garbage, no `ao`).
-3. [ ] `Quality.kt` (pure): default = smallest h264 stream whose height >= view height, else largest under 1.5 Mb/s,
-   never `origin` by default; `audioOnly()`. Tests.
-4. [ ] `LiveFetcher.kt`: `HttpURLConnection`, desktop UA, 10 s/20 s timeouts, max 2 MB, ONE background executor (max 3
-   fetches at a time), results on the main thread, one retry after 3 s on `Blocked`, small LRU of parsed results (<= 8).
-5. [ ] `Queue.kt` (pure) + `PlayerActivity.kt`: swipe up = next, down = previous (fling detector, no animation by default),
-   ExoPlayer small live buffers, FLV via `ProgressiveMediaSource` (HLS fallback), keep screen on, title + viewers overlay,
-   on error re-fetch page once then "Stream ended or unavailable" + Retry, offline rooms are skipped while swiping,
-   release player in `onStop`, survive rotation without restart.
-6. [ ] `MainActivity`: one field ("username or TikTok link") + Watch + recents (10, SharedPreferences). Plain-sentence errors.
-7. [ ] Manifest filters: `ACTION_SEND text/plain` and `ACTION_VIEW https://(www|m).tiktok.com/@*/live` via `TikTokLinks`.
-8. [ ] Verify: `./gradlew :app:testDebugUnitTest :app:assembleRelease`, `python3 tools/apicheck.py`, APK size, baseline-prof.
-9. [ ] Release: update this file, ask the user to test `TikLive-m1-first-play.apk` (does it play, delay, stutter, swipe feel),
-   `bash tools/checkpoint.sh --tag m1-first-play "..."`, confirm CI published the Release.
+### M1 first-play + swipe: DONE in code, WAITING FOR THE USER'S DEVICE TEST (release `m1-first-play`)
+User test (phone or tablet): install `TikLive-m1-first-play.apk` from the GitHub Release (installs over m0). Type
+`weathernewslive` (a 24/7 stream) or share a live link from Kestrel/TikTok -> does it play? delay vs the website? stutter?
+Add 2+ creators (open them once each: they become the swipe list) and swipe up/down: does the switch feel instant?
+Report: tablet/phone, which creator, what you saw. If FLV stalls try tuning `setBufferDurationsMs` in PlayerActivity.ensurePlayer.
 
-### M2 favorites + Following feed + like/dislike (release `m2-favorites`)
+### M2 favorites + Following feed + like/dislike (release `m2-favorites`) - NEXT TO BUILD (nothing started)
 - Favorites (max 50, SharedPreferences JSON); "Live now" refresh (page fetch each, 3 at a time, on screen open + Refresh
   button only, NO polling); "Start watching" opens the swipe feed over the live ones.
 - Like / dislike buttons in the player (two small icons): local taste model, no network: per-creator score + keyword
@@ -74,6 +57,18 @@ M2: live favorites; M4: discovery). Next room's page is prefetched (stream URL r
   `tiktok.com/@*/live`, `ACTION_VIEW` with package `io.github.tjshea90.tiklive`. Branch/PR, not a push to its main.
 
 ## Done
+- **M1 first-play + swipe (2026-12-08)**: `LivePage` (SIGI_STATE parser), `Quality` (smallest non-upscaled h264, never origin
+  unless alone, <=1.15x upscale), `RoomQueue` (swipe list, wrap-around, skip offline), `Recents` (10, SharedPreferences),
+  `LiveFetcher` (HttpURLConnection, 3 threads, 60 s LRU of 8, in-flight sharing, one retry after 3 s on WAF),
+  `PlayerActivity` (one ExoPlayer + SurfaceView in `VideoFrame`, FLV via `FlvExtractor` only, HLS fallback, vertical fling
+  = next/previous, tap = hide info, immersive, released in onStop, re-fetch page once per 10 s on error, next room prefetched),
+  `MainActivity` (field + Watch + recents, long-press removes), manifest filters for Share (text/plain) and
+  `https://(www|m).tiktok.com/@*/live`. Dropped `media3-ui` (plain SurfaceView): APK 1.09 MB release (budget 6 MB).
+  44 JVM tests (parser on synthetic fixtures, quality, queue, recents, formatting). `apicheck.py`: 0 unreviewed non-androidx refs.
+  Real-data checks (cloud container): parser run on REAL pages saved outside the repo: live `weathernewslive` (hd 1280x720 +
+  ao parsed, picker chose hd), offline `tiktok` (status 4 -> Offline, stale streams ignored), unknown user -> NotFound; Media3
+  `FlvExtractor` fed 1.5 MB of a real stream: H.264 High 1280x720 + AAC, 462 samples / 5.9 s (`FlvExtractTest`, env-gated:
+  `TIKLIVE_FLV=file ./gradlew :app:testDebugUnitTest --tests '*FlvExtractTest*' -i`; `RealPageTest` takes `TIKLIVE_REAL_PAGES`).
 - **M0 foundation (2026-12-08)**: public repo; Gradle skeleton `:app` (Views + Media3 1.7.1 + profileinstaller, minSdk 29,
   target/compile 36, R8 + resource shrink, committed signing key, versionCode from commit time); repositories with
   Google's mirror of Maven Central (settings.gradle.kts); `tools/setup.sh` (idempotent SDK install + proof build);
@@ -118,7 +113,7 @@ M2: live favorites; M4: discovery). Next room's page is prefetched (stream URL r
 - Verified here (cloud container, datacenter IP): live page fetch + SIGI_STATE paths, FLV stream bytes (`FLV\x01\x05`),
   `check_alive` batch, `room/info`, offline page = status 4 with stale streams; SDK install via setup.sh; Gradle build and
   unit tests (see Done).
-- NOT verified: anything on the tablet or phone; TikTok's answers from the user's hotspot IP; Media3 FLV playback of these
+- NOT verified: anything on the tablet or phone (swipe feel, decoder, delay, memory, start time, share/VIEW intents); TikTok's answers from the user's hotspot IP; Media3 FLV playback of these
   streams on the MT8168 (expected to work: H.264 FLV is a standard Media3 path).
 - CI verified 2026-12-08: run for 26d81f3 succeeded, `wip:` tips were skipped, and GitHub Release `m0-foundation`
   was published with `TikLive-m0-foundation.apk` (202,855 B, placeholder screen only). The user may install it to check

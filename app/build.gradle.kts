@@ -58,6 +58,8 @@ android {
     }
 
     buildFeatures { buildConfig = false }
+    // Media3 classes touch a few android.* stubs in JVM tests (optional FlvExtractTest); return defaults instead of throwing
+    testOptions { unitTests.isReturnDefaultValues = true }
 
     packaging {
         resources.excludes += setOf("META-INF/*.version", "META-INF/*.kotlin_module", "DebugProbesKt.bin",
