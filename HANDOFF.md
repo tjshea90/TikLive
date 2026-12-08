@@ -4,12 +4,13 @@ Read this fully at the start of every session (after `bash tools/resume.sh`). Ke
 `## NEXT STEPS` exactly: `tools/resume.sh` prints those two sections.
 
 ## Status
-- Phase: M0 DONE. **M1 first-play + swipe BUILT, awaiting the user's on-device test** (release `m1-first-play`). Next to build: M2.
+- Phase: M0, M1, M2 DONE in code; **M1 + M2 await the user's on-device test** (releases `m1-first-play`, `m2-favorites`). Next to build: M3 (polish), or M4 (discovery/login) once the user decides device + account.
 - Repo: https://github.com/tjshea90/tiklive (public), default branch `main`, CI `.github/workflows/build.yml`.
 - Builds: unit tests pass, release APK about 1.09 MB. CI run for `21a5a07` succeeded and GitHub Release `m1-first-play`
   (`TikLive-m1-first-play.apk`, 1,087,171 B) is published. Nothing has been installed on the tablet or phone yet.
-- App today: start screen (username/link + recents) -> swipeable player over the recents. No chat, search, categories,
-  likes or login yet (vision + feasibility in NEXT STEPS).
+- App today: start screen (username/link, local search, favorites with live status, recents, Swipe-through-live) -> swipeable
+  player with like / favorite / not-interested buttons that teach a local taste model. Still missing: chat, TikTok-wide
+  search, categories, discovery, login (vision + feasibility in NEXT STEPS; all need the M4 signed-in bridge).
 
 ## NEXT STEPS
 Work top to bottom. Before starting a step: mark it `IN PROGRESS` here + checkpoint. After it: tick it, record what was
@@ -37,13 +38,13 @@ User test (phone or tablet): install `TikLive-m1-first-play.apk` from the GitHub
 Add 2+ creators (open them once each: they become the swipe list) and swipe up/down: does the switch feel instant?
 Report: tablet/phone, which creator, what you saw. If FLV stalls try tuning `setBufferDurationsMs` in PlayerActivity.ensurePlayer.
 
-### M2 favorites + Following feed + like/dislike (release `m2-favorites`) - IN PROGRESS (started after the m1 release; if this line is still here, check `git log` for what exists)
-- Favorites (max 50, SharedPreferences JSON); "Live now" refresh (page fetch each, 3 at a time, on screen open + Refresh
-  button only, NO polling); "Start watching" opens the swipe feed over the live ones.
-- Like / dislike buttons in the player (two small icons): local taste model, no network: per-creator score + keyword
-  weights from titles/nicknames (decayed, bounded to 300 terms); ranks the queue and the list; "Reset taste" in settings.
-- Search box = (a) username -> opens that creator if live; (b) keyword -> filters favorites/recents by taste terms; real
-  TikTok keyword search arrives with M4.
+### M2 favorites + feed + like/dislike: DONE in code, WAITING FOR THE USER'S DEVICE TEST (release `m2-favorites`)
+User test: star 3+ creators while watching (right-side buttons: heart = like, star = favorite, x = not interested), go back:
+Favorites shows live ones first with viewers + title, "Swipe through live" starts the feed over the live ones, best first
+(taste, then viewers). Like a cooking live and dislike a gaming one, then check the order after Refresh. Search box:
+word + Search filters your lists; a username/link + Watch opens it. Report taste ranking sanity, button size/feel, list speed.
+Known limits: taste only reorders creators the app already knows (no discovery source until M4); a refresh of 50 favorites
+costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 
 ### M3 player polish (release `m3-player`)
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
@@ -67,6 +68,11 @@ Report: tablet/phone, which creator, what you saw. If FLV stalls try tuning `set
   `tiktok.com/@*/live`, `ACTION_VIEW` with package `io.github.tjshea90.tiklive`. Branch/PR, not a push to its main.
 
 ## Done
+- **M2 favorites + feed + taste (2026-12-08)**: `Favorites` (50), `Store` (3 prefs strings), `Taste` (per-creator score + word
+  weights, decay 0.98/update, <=300 terms/200 creators, CJK character pairs), `FeedRank` (live first, taste, viewers) + local
+  search, MainActivity (favorites with live status, Refresh, Swipe through live, search, recents, "forget what I liked"),
+  player buttons (like, favorite, not interested = learn + next). Queue extra from outside is parsed by `TikTokLinks`
+  (exported activity). 74 JVM tests, apicheck 0 unreviewed, release APK 1.11 MB. Nothing of M2 run on a device.
 - **M1 first-play + swipe (2026-12-08)**: `LivePage` (SIGI_STATE parser), `Quality` (smallest non-upscaled h264, never origin
   unless alone, <=1.15x upscale), `RoomQueue` (swipe list, wrap-around, skip offline), `Recents` (10, SharedPreferences),
   `LiveFetcher` (HttpURLConnection, 3 threads, 60 s LRU of 8, in-flight sharing, one retry after 3 s on WAF),
