@@ -49,4 +49,5 @@
     <string name="taste_reset">Forget what I\'ve liked</string>
     <string name="taste_reset_done">Done. TikLive forgot what you liked.</string>
     <string name="nobody_live">Nobody in your lists is live right now. Try Refresh in a minute.</string>
+    <string name="device_check">Device check</string>
 </resources>

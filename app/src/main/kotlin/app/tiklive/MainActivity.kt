@@ -89,6 +89,10 @@ class MainActivity : Activity() {
             minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL; isClickable = true
             setOnClickListener { store.saveTaste(Taste()); Toast.makeText(context, R.string.taste_reset_done, Toast.LENGTH_SHORT).show() }
         }, lp(top = 16))
+        col.addView(label(getString(R.string.device_check), 14f, 0xFF808088.toInt(), false).apply {
+            minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL; isClickable = true
+            setOnClickListener { showDeviceCheck() }
+        })
 
         val scroll = ScrollView(this).apply { isFillViewport = true; addView(col) }
         col.padForSystemBars(dp(20), dp(20), dp(20), dp(20))
@@ -151,6 +155,15 @@ class MainActivity : Activity() {
                 status[name.lowercase()] = r; pending.remove(name.lowercase()); scheduleRender()
             }
         }
+    }
+
+    private fun showDeviceCheck() {
+        val tv = TextView(this).apply {
+            text = DeviceInfo.report(this@MainActivity); setTextIsSelectable(true); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+        }
+        android.app.AlertDialog.Builder(this).setTitle(R.string.device_check).setView(ScrollView(this).apply { addView(tv) })
+            .setPositiveButton(android.R.string.ok, null).show()
     }
 
     // ---- views ----
