@@ -72,7 +72,7 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
   weights, decay 0.98/update, <=300 terms/200 creators, CJK character pairs), `FeedRank` (live first, taste, viewers) + local
   search, MainActivity (favorites with live status, Refresh, Swipe through live, search, recents, "forget what I liked"),
   player buttons (like, favorite, not interested = learn + next). Queue extra from outside is parsed by `TikTokLinks`
-  (exported activity). 74 JVM tests, apicheck 0 unreviewed, release APK 1.11 MB. Nothing of M2 run on a device.
+  (exported activity). 63 JVM tests (2 env-gated, skipped without their env var), apicheck 0 unreviewed, release APK 1.11 MB. Nothing of M2 run on a device.
 - **M1 first-play + swipe (2026-12-08)**: `LivePage` (SIGI_STATE parser), `Quality` (smallest non-upscaled h264, never origin
   unless alone, <=1.15x upscale), `RoomQueue` (swipe list, wrap-around, skip offline), `Recents` (10, SharedPreferences),
   `LiveFetcher` (HttpURLConnection, 3 threads, 60 s LRU of 8, in-flight sharing, one retry after 3 s on WAF),
