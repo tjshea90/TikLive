@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var error: TextView
     private lateinit var searchBox: LinearLayout
     private lateinit var feedBtn: Button
+    private lateinit var recBox: LinearLayout
     private lateinit var favBox: LinearLayout
     private lateinit var updated: TextView
     private lateinit var recentsBox: LinearLayout
@@ -53,8 +54,14 @@ class MainActivity : Activity() {
         col.addView(label(getString(R.string.app_name), 28f, Color.WHITE, true))
         col.addView(label(getString(R.string.tagline), 14f, 0xFFB0B0B8.toInt(), false), lp(top = 4))
 
-        col.addView(Button(this).apply { setText(R.string.browse_live); setOnClickListener { openDiscover(TIKTOK_LIVE) } },
-            LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(20) })
+        col.addView(LinearLayout(this).apply {
+            addView(Button(context).apply { setText(R.string.for_you); setOnClickListener { openDiscover(TIKTOK_LIVE, "foryou") } }, LinearLayout.LayoutParams(0, dp(56), 1f))
+            addView(Button(context).apply { setText(R.string.following_live); setOnClickListener { openDiscover(TIKTOK_LIVE + "/following", "following") } }, LinearLayout.LayoutParams(0, dp(56), 1f))
+        }, lp(top = 20))
+        col.addView(label(getString(R.string.sign_in), 14f, 0xFF25F4EE.toInt(), false).apply {
+            minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL; isClickable = true
+            setOnClickListener { openDiscover(TIKTOK_LOGIN, "login") }
+        })
 
         input = EditText(this).apply {
             hint = getString(R.string.input_hint)
@@ -77,6 +84,10 @@ class MainActivity : Activity() {
 
         feedBtn = Button(this).apply { setText(R.string.swipe_live); setOnClickListener { startFeed() } }
         col.addView(feedBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(16) })
+
+        col.addView(label(getString(R.string.recommended), 14f, 0xFFB0B0B8.toInt(), true), lp(top = 20))
+        recBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(recBox)
 
         col.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -133,7 +144,7 @@ class MainActivity : Activity() {
         searchBox.removeAllViews()
         if (q.isEmpty()) { searchBox.visibility = View.GONE; return }
         searchBox.visibility = View.VISIBLE
-        searchBox.addView(row(getString(R.string.search_tiktok, q), getString(R.string.search_tiktok_sub), true) { openDiscover(TIKTOK_SEARCH + Uri.encode(q)) })
+        searchBox.addView(row(getString(R.string.search_tiktok, q), getString(R.string.search_tiktok_sub), true) { openDiscover(TIKTOK_SEARCH + Uri.encode(q), "search") })
         searchBox.addView(label(getString(R.string.matches), 14f, 0xFFB0B0B8.toInt(), true), lp(top = 8))
         TikTokLinks.usernameFrom(q)?.let { u -> searchBox.addView(row("@$u", getString(R.string.open_user, u), true) { watch(u) }) }
         val hits = FeedRank.search(q, candidates()).filter { c -> TikTokLinks.usernameFrom(q)?.equals(c.name, true) != true }
@@ -165,9 +176,9 @@ class MainActivity : Activity() {
     }
 
     /** TikTok's own live pages (browse, search) need a modern engine: they run in the optional TikLive Discover app (GeckoView). */
-    private fun openDiscover(url: String) {
+    private fun openDiscover(url: String, mode: String) {
         try {
-            startActivity(Intent(DISCOVER_ACTION).setPackage(DISCOVER_PKG).putExtra("url", url))
+            startActivity(Intent(DISCOVER_ACTION).setPackage(DISCOVER_PKG).putExtra("url", url).putExtra("mode", mode))
         } catch (_: ActivityNotFoundException) {
             AlertDialog.Builder(this).setTitle(R.string.discover_needed_title).setMessage(R.string.discover_needed)
                 .setPositiveButton(R.string.download) { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DISCOVER_DOWNLOAD))) }
@@ -207,6 +218,8 @@ class MainActivity : Activity() {
         val all = candidates()
         feedBtn.visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
 
+        renderRecommended()
+
         favBox.removeAllViews()
         if (favs.isEmpty()) favBox.addView(label(getString(R.string.favorites_empty), 15f, 0xFF808088.toInt(), false))
         val byName = all.associateBy { it.name.lowercase() }
@@ -228,6 +241,20 @@ class MainActivity : Activity() {
             recentsBox.addView(row("@$name", null, true, onLong = { store.recents = Recents.remove(store.recents, name); render() }) { watch(name) })
         }
         if (recents.isNotEmpty()) recentsBox.addView(label(getString(R.string.recent_hint), 12f, 0xFF808088.toInt(), false), lp(top = 4))
+    }
+
+    /** The lives TikLive Discover read from the user's For You / Following page last time, best taste first. A snapshot: some may have ended. */
+    private fun renderRecommended() {
+        recBox.removeAllViews()
+        val feed = store.feed()
+        if (feed.isEmpty()) { recBox.addView(label(getString(R.string.recommended_empty), 15f, 0xFF808088.toInt(), false)); return }
+        val ranked = FeedRank.rank(feed.map { Candidate(it.user, "", it.title, it.viewers, true) }, store.taste())
+        val names = ranked.map { it.name }
+        for (c in ranked.take(25)) {
+            val sub = getString(R.string.viewers_row, Format.count(c.viewers)) + if (c.title.isNotEmpty()) " · ${c.title}" else ""
+            recBox.addView(row("@${c.name}", sub, true) { watch(c.name, names) })
+        }
+        recBox.addView(label(getString(R.string.recommended_as_of, DateFormat.getTimeFormat(this).format(Date(store.feedAt))), 12f, 0xFF808088.toInt(), false), lp(top = 4))
     }
 
     /** A favorites/search row with its live status. */
@@ -266,8 +293,9 @@ class MainActivity : Activity() {
     private companion object {
         const val DISCOVER_PKG = "io.github.tjshea90.tiklive.discover"
         const val DISCOVER_ACTION = "io.github.tjshea90.tiklive.action.DISCOVER"
-        const val DISCOVER_DOWNLOAD = "https://github.com/tjshea90/TikLive/releases/tag/m4b-discover-browse"
+        const val DISCOVER_DOWNLOAD = "https://github.com/tjshea90/TikLive/releases/tag/m4c-discover-feed"
         const val TIKTOK_LIVE = "https://www.tiktok.com/live"
+        const val TIKTOK_LOGIN = "https://www.tiktok.com/login"
         const val TIKTOK_SEARCH = "https://www.tiktok.com/search/live?q="
     }
 }

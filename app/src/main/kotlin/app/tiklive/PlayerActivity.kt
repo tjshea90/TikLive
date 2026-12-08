@@ -96,9 +96,11 @@ class PlayerActivity : Activity() {
             startActivity(Intent(this, MainActivity::class.java)); finish(); return
         }
         store = Store(this)
+        val fed = feedFrom(intent)
+        if (fed.isNotEmpty()) store.saveFeed(fed, intent.getStringExtra("source").orEmpty())
         // the activity is exported: every name from outside goes through the username parser before it can reach a URL
         val given = intent.getStringArrayExtra(EXTRA_QUEUE).orEmpty().take(60).mapNotNull { TikTokLinks.usernameFrom(it) }
-        queue = RoomQueue(listOf(user) + (given.ifEmpty { store.recents }), user)
+        queue = if (fed.isNotEmpty()) RoomQueue(fed.map { it.user }, user) else RoomQueue(listOf(user) + (given.ifEmpty { store.recents }), user)
         buildUi()
     }
 
@@ -106,7 +108,9 @@ class PlayerActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val user = userFrom(intent) ?: return
-        queue.open(user)
+        val fed = feedFrom(intent)
+        if (fed.isNotEmpty()) { store.saveFeed(fed, intent.getStringExtra("source").orEmpty()); queue = RoomQueue(fed.map { it.user }, user) }
+        else queue.open(user)
         if (started) open(user, 0)   // when stopped, onStart opens queue.current right after this
     }
 
@@ -382,7 +386,15 @@ class PlayerActivity : Activity() {
         const val EXTRA_QUEUE = "queue"
         private const val MAX_HOPS = 8   // offline rooms skipped in a row before saying nobody is live
 
+        const val ACTION_QUEUE = "io.github.tjshea90.tiklive.action.QUEUE"
+
+        /** The lives a Discover hand-over carries (validated, bounded); empty for every other intent. */
+        fun feedFrom(intent: Intent): List<FeedItem> =
+            if (intent.action != ACTION_QUEUE) emptyList()
+            else FeedItems.from(intent.getStringArrayExtra("users"), intent.getStringArrayExtra("titles"), intent.getIntArrayExtra("viewers"))
+
         fun userFrom(intent: Intent): String? {
+            if (intent.action == ACTION_QUEUE) return feedFrom(intent).firstOrNull()?.user
             intent.getStringExtra(EXTRA_USER)?.let { return TikTokLinks.usernameFrom(it) }
             val text = when (intent.action) {
                 Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)

@@ -32,6 +32,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- from the optional TikLive Discover app: the recommended lives it read on TikTok's page (validated before use) -->
+            <intent-filter>
+                <action android:name="io.github.tjshea90.tiklive.action.QUEUE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

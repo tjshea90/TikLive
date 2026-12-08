@@ -50,7 +50,12 @@
     <string name="taste_reset_done">Done. TikLive forgot what you liked.</string>
     <string name="nobody_live">Nobody in your lists is live right now. Try Refresh in a minute.</string>
     <string name="device_check">Device check</string>
-    <string name="browse_live">Browse live</string>
+    <string name="for_you">For You</string>
+    <string name="following_live">Following</string>
+    <string name="sign_in">Sign in to TikTok (TikTok\'s own login page)</string>
+    <string name="recommended">Recommended</string>
+    <string name="recommended_empty">Tap For You to load the lives TikTok recommends for your account. Sign in once first.</string>
+    <string name="recommended_as_of">As of %1$s. Some may have ended.</string>
     <string name="search_tiktok">Search TikTok LIVE for “%1$s”</string>
     <string name="search_tiktok_sub">Opens TikTok\'s own search. TikTok asks you to log in to search.</string>
     <string name="discover_needed_title">Browsing needs TikLive Discover</string>

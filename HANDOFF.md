@@ -50,7 +50,7 @@ costs about 3 MB (3 fetches at a time, button + once per open after 2 min).
 - Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
   (`MediaSessionService`, started by the user only).
 
-### USER REQUEST 2026-12-08: "let me login from TikLive; show recommended (For You) lives, saved friends (Following) + lists from my account; see if the signed-in account gives me the For You feed to simply scroll"  -> IN PROGRESS (`m4c-discover-feed`)
+### USER REQUEST 2026-12-08: "let me login from TikLive; show recommended (For You) lives, saved friends (Following) + lists from my account; see if the signed-in account gives me the For You feed to simply scroll"  -> BUILT, UNTESTED ON DEVICE (release `m4c-discover-feed`)
 Plan: login ONLY on TikTok's own login page inside Discover (Gecko keeps the cookies; TikLive/we never see credentials). Discover loads
 tiktok.com/live (For You) or /live/following and a built-in GeckoView WebExtension (assets/tiklive-ext: background.js reads the JSON the
 page ITSELF fetches via webRequest.filterResponseData + content.js reads `a[href*="/@x/live"]` cards) collects rooms (user, title,
@@ -58,6 +58,13 @@ viewers) -> native. "Play N" / tapping a card (user gesture) hands the WHOLE lis
 validated by TikTokLinks) -> TikLive saves it (Recommended section on the start screen, ranked by taste) and swipes through it with the
 fast player; Discover kills itself. Passive reading only: NO automated scrolling/tapping of TikTok's UI. Info menu has a Debug log
 (URL paths + JSON key SHAPES only, no values/tokens) so the user can paste what the page really loads and the extractor can be fixed.
+BUILT: TikLive start screen = [For You] [Following] + "Sign in to TikTok" + Recommended section (last snapshot, ranked by taste) + Search;
+`PlayerActivity` accepts ACTION QUEUE (`FeedItems.from`, validated, <=60) and swipes through it; Discover = toolbar For You / Following /
+Play N / Menu (memory, Debug log, desktop|mobile, sign in) / Close, extension `assets/tiklive-ext` (rooms.js tested with
+`node tools/test_extract.js` on synthetic shapes), taps hand over the whole list, automatic redirects are NOT handed over. 69 JVM tests
+(2 env-gated). USER TEST: install both APKs; TikLive > Sign in (log in on TikTok's page; Menu > Close) ; TikLive > For You; wait for the
+page; does "Play N" count up? tap it: does TikLive swipe through recommended lives? If N stays 0: Discover > Menu > Debug log, paste it
+here (URL paths + key shapes only): that is the one thing needed to fix the extractor.
 UNVERIFIED (no device, no account here): that the account gets the For You live feed, the real JSON/DOM shape, that filterResponseData
 works under GeckoView 162, that the extension installs. Risk the user accepted: logging in on this tablet got accounts suspended before.
 
