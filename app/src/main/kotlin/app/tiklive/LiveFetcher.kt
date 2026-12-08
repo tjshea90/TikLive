@@ -13,13 +13,13 @@ import java.util.concurrent.TimeUnit
 /**
  * One plain HTTPS GET per creator (the public live page), parsed by [LivePage]. At most 3 fetches at a time, no polling:
  * the app only fetches when the user opens or swipes to a room (plus one prefetch of the next room). Main-thread API.
- * A small LRU keeps the last few results for [TTL_MS], so swiping back is instant and a prefetch is reused.
+ * A bounded LRU (64 parsed results, a few KB each) keeps the last results for [TTL_MS], so swiping back is instant and a prefetch is reused.
  */
 object LiveFetcher {
     private const val UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
     private const val TTL_MS = 60_000L
     private const val MAX_BYTES = 2 * 1024 * 1024
-    private const val CACHE_SIZE = 8
+    private const val CACHE_SIZE = 64
 
     private class Entry(val at: Long, val result: LiveResult)
 

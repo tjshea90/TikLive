@@ -23,4 +23,30 @@
     <string name="no_connection">No connection. Check your internet and try again.</string>
     <string name="format_changed">TikTok changed its page, so this live can\'t be read right now.</string>
     <string name="stream_ended">@%1$s\'s live ended or can\'t be played.</string>
+
+    <string name="like">Like this live</string>
+    <string name="not_interested">Not interested</string>
+    <string name="not_interested_done">Got it. You\'ll see fewer lives like this.</string>
+    <string name="add_favorite">Add to favorites</string>
+    <string name="remove_favorite">Remove from favorites</string>
+
+    <string name="swipe_live">Swipe through live</string>
+    <string name="search">Search</string>
+    <string name="favorites">Favorites</string>
+    <string name="favorites_empty">Add favorites with the star while watching.</string>
+    <string name="refresh">Refresh</string>
+    <string name="checking">checking…</string>
+    <string name="status_offline">offline</string>
+    <string name="status_needs_login">needs a TikTok account</string>
+    <string name="status_not_found">not found</string>
+    <string name="status_failed">couldn\'t check</string>
+    <string name="updated">Updated %1$s · each refresh uses about 60 KB per creator</string>
+    <string name="matches">In your lists</string>
+    <string name="no_matches">Nothing in your lists matches. Searching all of TikTok needs a TikTok account, which TikLive doesn\'t support yet.</string>
+    <string name="open_user">Open @%1$s</string>
+    <string name="viewers_row">%1$s watching</string>
+    <string name="removed_favorite">Removed from favorites.</string>
+    <string name="taste_reset">Forget what I\'ve liked</string>
+    <string name="taste_reset_done">Done. TikLive forgot what you liked.</string>
+    <string name="nobody_live">Nobody in your lists is live right now. Try Refresh in a minute.</string>
 </resources>

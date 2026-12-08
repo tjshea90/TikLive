@@ -1,7 +1,6 @@
 package app.tiklive
 
 import android.app.Activity
-import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.os.Build
@@ -53,6 +52,13 @@ class PlayerActivity : Activity() {
     private lateinit var positionLine: TextView
     private lateinit var status: TextView
     private lateinit var retry: Button
+    private lateinit var controls: LinearLayout
+    private lateinit var likeBtn: TextView
+    private lateinit var favBtn: TextView
+    private lateinit var store: Store
+    private var info: LiveInfo? = null     // the room that is playing now (null while loading / offline)
+    private var liked = false
+    private var uiShown = true
 
     private var player: ExoPlayer? = null
     private lateinit var queue: RoomQueue
@@ -89,7 +95,9 @@ class PlayerActivity : Activity() {
             Toast.makeText(this, R.string.no_username_shared, Toast.LENGTH_LONG).show()
             startActivity(Intent(this, MainActivity::class.java)); finish(); return
         }
-        queue = RoomQueue(listOf(user) + Recents.decode(prefs().getString(KEY_RECENTS, null)), user)
+        store = Store(this)
+        val given = intent.getStringArrayExtra(EXTRA_QUEUE)?.toList().orEmpty()
+        queue = RoomQueue(listOf(user) + (given.ifEmpty { store.recents }), user)
         buildUi()
     }
 
@@ -149,6 +157,8 @@ class PlayerActivity : Activity() {
         player?.stop()
         nameLine.text = "@$name"
         titleLine.text = ""
+        info = null; liked = false
+        updateControls()
         positionLine.text = queue.position
         showStatus(getString(R.string.loading, name), false)
         LiveFetcher.fetch(name, force) { r -> if (t == token) onResult(r, name, dir, hops) }
@@ -158,7 +168,7 @@ class PlayerActivity : Activity() {
         when (r) {
             is LiveResult.Live -> play(r.info)
             is LiveResult.Offline, is LiveResult.NotFound, is LiveResult.NeedsLogin -> {
-                if (dir != 0 && hops < queue.size - 1) {
+                if (dir != 0 && hops < minOf(queue.size - 1, MAX_HOPS)) {
                     val next = queue.step(dir)
                     if (next != null) { open(next, dir, hops + 1); return }
                 }
@@ -183,7 +193,9 @@ class PlayerActivity : Activity() {
         if (stream == null) { showStatus(getString(R.string.format_changed), true, info.username); return }
         nameLine.text = getString(R.string.name_viewers, info.nickname, Format.count(info.viewers))
         titleLine.text = info.title
-        prefs().edit().putString(KEY_RECENTS, Recents.encode(Recents.push(Recents.decode(prefs().getString(KEY_RECENTS, null)), info.username))).apply()
+        store.recents = Recents.push(store.recents, info.username)
+        this.info = info
+        updateControls()
         val p = ensurePlayer()
         val source: MediaSource = if (stream.flvUrl.isNotEmpty()) flvFactory.createMediaSource(MediaItem.fromUri(stream.flvUrl))
         else hlsFactory.createMediaSource(MediaItem.fromUri(stream.hlsUrl))
@@ -259,11 +271,23 @@ class PlayerActivity : Activity() {
             addView(retry, LinearLayout.LayoutParams(-2, dp(48)))
         }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
+        likeBtn = roundButton("♥", R.string.like) { like() }
+        favBtn = roundButton("☆", R.string.add_favorite) { toggleFavorite() }
+        val skipBtn = roundButton("×", R.string.not_interested) { notInterested() }
+        controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            padForSystemBars(dp(8), dp(8), dp(8), dp(72))
+            for (b in listOf(likeBtn, favBtn, skipBtn)) addView(b, LinearLayout.LayoutParams(dp(52), dp(52)).apply { topMargin = dp(10) })
+        }
+        root.addView(controls, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM))
+
         val minDist = dp(64)
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
             override fun onSingleTapUp(e: MotionEvent): Boolean {
-                header.visibility = if (header.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                uiShown = !uiShown
+                header.visibility = if (uiShown) View.VISIBLE else View.GONE
+                updateControls()
                 return true
             }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
@@ -279,6 +303,48 @@ class PlayerActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+    }
+
+    private fun roundButton(glyph: String, desc: Int, onClick: () -> Unit) = TextView(this).apply {
+        text = glyph; setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f); setTextColor(Color.WHITE); gravity = Gravity.CENTER
+        contentDescription = getString(desc)
+        background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0x88000000.toInt()) }
+        isClickable = true; setOnClickListener { onClick() }
+    }
+
+    /** The three buttons only make sense while a live is playing. */
+    private fun updateControls() {
+        val cur = info
+        controls.visibility = if (cur != null && uiShown) View.VISIBLE else View.GONE
+        likeBtn.setTextColor(if (liked) 0xFFFE2C55.toInt() else Color.WHITE)
+        val fav = cur != null && Favorites.has(store.favorites, cur.username)
+        favBtn.text = if (fav) "★" else "☆"
+        favBtn.contentDescription = getString(if (fav) R.string.remove_favorite else R.string.add_favorite)
+        favBtn.setTextColor(if (fav) 0xFFFFD60A.toInt() else Color.WHITE)
+    }
+
+    private fun tasteText(i: LiveInfo) = i.nickname + " " + i.title
+
+    private fun like() {
+        val i = info ?: return
+        if (liked) return
+        liked = true
+        store.saveTaste(store.taste().also { it.like(i.username, tasteText(i)) })
+        updateControls()
+    }
+
+    /** Teaches the taste model, then moves on like TikTok's "not interested". */
+    private fun notInterested() {
+        val i = info ?: return
+        store.saveTaste(store.taste().also { it.dislike(i.username, tasteText(i)) })
+        Toast.makeText(this, R.string.not_interested_done, Toast.LENGTH_SHORT).show()
+        if (queue.size > 1) swipe(+1) else finish()   // nobody else to swipe to: back to the start screen
+    }
+
+    private fun toggleFavorite() {
+        val i = info ?: return
+        store.favorites = Favorites.toggle(store.favorites, i.username)
+        updateControls()
     }
 
     private fun text(sp: Float, bold: Boolean) = TextView(this).apply {
@@ -309,12 +375,11 @@ class PlayerActivity : Activity() {
         }
     }
 
-    private fun prefs() = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
     companion object {
-        const val PREFS = "tiklive"
-        const val KEY_RECENTS = "recents"
         const val EXTRA_USER = "user"
+        /** Optional String[]: the creators to swipe through (the start screen passes the live ones, best first). */
+        const val EXTRA_QUEUE = "queue"
+        private const val MAX_HOPS = 8   // offline rooms skipped in a row before saying nobody is live
 
         fun userFrom(intent: Intent): String? {
             intent.getStringExtra(EXTRA_USER)?.let { return TikTokLinks.usernameFrom(it) }
