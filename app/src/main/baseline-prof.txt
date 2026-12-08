@@ -2,3 +2,17 @@
 HSPLapp/tiklive/MainActivity;->onCreate(Landroid/os/Bundle;)V
 Lapp/tiklive/MainActivity;
 Lapp/tiklive/TikTokLinks;
+HSPLapp/tiklive/MainActivity;->*(**)**
+Lapp/tiklive/PlayerActivity;
+HSPLapp/tiklive/PlayerActivity;->*(**)**
+Lapp/tiklive/LivePage;
+HSPLapp/tiklive/LivePage;->*(**)**
+Lapp/tiklive/LiveFetcher;
+HSPLapp/tiklive/LiveFetcher;->*(**)**
+Lapp/tiklive/Quality;
+HSPLapp/tiklive/Quality;->*(**)**
+Lapp/tiklive/RoomQueue;
+Lapp/tiklive/Recents;
+Lapp/tiklive/Format;
+Lapp/tiklive/VideoFrame;
+HSPLapp/tiklive/VideoFrame;->*(**)**
