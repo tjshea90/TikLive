@@ -1,0 +1,41 @@
+name: build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # "wip:" autosave commits are backups only: no CI for them
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'wip:')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4   # versionCode = newest commit's time: a shallow clone is enough
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unit tests + release APK (R8 + resource shrink)
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - name: APK size
+        run: ls -l app/build/outputs/apk/release/*.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tiklive-release-apk
+          path: app/build/outputs/apk/release/*.apk
+      - name: Publish GitHub Release for milestone commits
+        # Tip commit "milestone(NAME): ..." => Release NAME with TikLive-NAME.apk (tag created here; the cloud sandbox
+        # cannot push tags). A re-run replaces the APK.
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'milestone(')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MSG: ${{ github.event.head_commit.message }}
+        run: |
+          NAME=$(printf '%s' "$MSG" | head -1 | sed -E 's/^milestone\(([^)]+)\).*/\1/')
+          cp app/build/outputs/apk/release/*.apk "TikLive-${NAME}.apk"
+          gh release create "$NAME" "TikLive-${NAME}.apk" --target "$GITHUB_SHA" --title "$NAME" \
+            --notes "Sideload-ready APK (Android 10+, signed with the repo key so it installs over earlier builds). See HANDOFF.md." \
+            || gh release upload "$NAME" "TikLive-${NAME}.apk" --clobber
