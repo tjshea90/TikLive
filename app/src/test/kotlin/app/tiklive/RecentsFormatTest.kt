@@ -15,3 +15,12 @@ class RecentsFormatTest {
         assertEquals("1K", Format.count(1000)); assertEquals("12K", Format.count(12_345)); assertEquals("1.3M", Format.count(1_250_000))
     }
 }
+
+class FavoritesTest {
+    @Test fun toggleAddsThenRemoves() {
+        val a = Favorites.toggle(emptyList(), "x"); assertEquals(listOf("x"), a)
+        assertEquals(emptyList<String>(), Favorites.toggle(a, "X"))
+    }
+    @Test fun capsAt50() = assertEquals(50, (1..60).fold(emptyList<String>()) { l, i -> Favorites.toggle(l, "u$i") }.size)
+    @Test fun decodeAllows50() = assertEquals(50, Favorites.decode((1..60).joinToString("\n") { "u$it" }).size)
+}
