@@ -80,7 +80,7 @@ verified and what was not, checkpoint with a real message.
   skills in `.claude/skills/` (cold-resume, android-build, tiktok-live-source, low-ram-android copied from the user's
   tj-android-kit); `tools/probe_live.py`; `tools/apicheck.py` (copied from yt-lite, default path changed to `:app`);
   CI workflow with milestone Releases; `TikTokLinks.kt` + 8 unit tests; placeholder `MainActivity`.
-  Build results: BUILD_RESULTS_PLACEHOLDER
+  Build results: `tools/setup.sh --build` from an empty container: SDK installed, 8/8 unit tests pass, debug APK 10.6 MB (unshrunk); `:app:assembleRelease` OK, release APK 202,859 B (Media3 not yet referenced, so R8 removes it: expect about 1.5-2.5 MB once the player uses it); `tools/apicheck.py` 0 unreviewed non-androidx refs. AGP also installs build-tools 35.0.0 by itself on first build (harmless).
 
 ## Decisions
 - Standalone player app + (later) a small "Watch in TikLive" button in Kestrel, NOT a "TikTok mode" inside Kestrel —

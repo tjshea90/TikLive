@@ -13,6 +13,7 @@ SDK=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/opt/android-sdk}}
 PLATFORM="platforms;android-36"      # compileSdk / targetSdk
 PLATFORM_MIN="platforms;android-29"  # minSdk: tools/apicheck.py reads its android.jar
 BUILD_TOOLS="build-tools;36.0.0"
+BUILD_TOOLS_AGP="build-tools;35.0.0"   # AGP 8.10 default; it would download it on the first build anyway
 mode=${1:-}
 
 ok()   { printf '  [ok]   %s\n' "$*"; }
@@ -59,7 +60,7 @@ else
   fi
   SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
   yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null 2>&1 || true
-  "$SM" --sdk_root="$SDK" --install "platform-tools" "$PLATFORM" "$PLATFORM_MIN" "$BUILD_TOOLS" 2>&1 | grep -vE '^\[=*' | tail -3
+  "$SM" --sdk_root="$SDK" --install "platform-tools" "$PLATFORM" "$PLATFORM_MIN" "$BUILD_TOOLS" "$BUILD_TOOLS_AGP" 2>&1 | grep -vE '^\[=*' | tail -3
   have_sdk && ok "SDK installed" || { miss "SDK install incomplete"; exit 1; }
 fi
 

@@ -8,6 +8,8 @@ echo "=== TIKLIVE RESUME REPORT ($(date -u +%FT%TZ)) ==="
 echo "Branch: $(git branch --show-current)  HEAD: $(git log -1 --format='%h %s' 2>/dev/null || echo '(no commits)')"
 if git remote get-url origin >/dev/null 2>&1; then
   echo "Remote: $(git remote get-url origin | sed 's#//[^@]*@#//#')"
+  # a clone of an EMPTY repo (or some shallow clones) has no fetch refspec -> no origin/main -> "no upstream" forever
+  git config --get remote.origin.fetch >/dev/null || git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
   git fetch -q origin 2>/dev/null
   if git rev-parse '@{u}' >/dev/null 2>&1; then
     ahead=$(git rev-list --count '@{u}..' 2>/dev/null); behind=$(git rev-list --count '..@{u}' 2>/dev/null)
