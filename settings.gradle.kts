@@ -24,8 +24,11 @@ dependencyResolutionManagement {
         }
         maven(mavenCentralGoogleMirror) { name = "MavenCentralGoogleMirror" }
         mavenCentral()
+        // GeckoView (Mozilla) for the optional :discover companion app only
+        maven("https://maven.mozilla.org/maven2/") { name = "Mozilla"; content { includeGroup("org.mozilla.geckoview") } }
     }
 }
 
 rootProject.name = "TikLive"
 include(":app")
+include(":discover")
