@@ -3,7 +3,9 @@
 Goal: watch public TikTok LIVE streams on the user's 2 GB Android 10 Go tablet without the TikTok app (TikTok suspends
 every account that logs in on that tablet) and without running TikTok's heavy website in a browser. One plain HTTPS
 request per creator returns the room status and a direct FLV stream URL; Media3 plays it with the hardware H.264 decoder.
-No login, no TikTok JavaScript, no WebView in the normal path.
+Playing a live needs no login, no TikTok JavaScript and no WebView. Browsing (For You, Following, search, login) is ONE
+OPTIONAL screen, `BrowseActivity`, which runs GeckoView in its own process (`:browse`) and is killed after use, so the
+player never pays for it. The user wants a single app: no companion APK.
 
 ## FIRST THING EVERY SESSION (cold resume) - skill: cold-resume
 1. `bash tools/resume.sh` (the SessionStart hook runs `--brief` and starts the autosaver): git/remote state, SDK status, NEXT STEPS.
@@ -34,14 +36,16 @@ get 403 (CI makes the tag). Repo settings writes get 403 (hand the user the text
 
 ## Target devices & budgets (skill: low-ram-android)
 - Tablet (first target): "Alps 711", MediaTek MT8168 (4x Cortex-A53, Mali-G52 MC2), 2 GB RAM, Android 10 Go (API 29),
-  32-bit, `ro.config.low_ram=true`, memory class 128 MB, screen 600x973 px @170 dpi portrait, font scale 1.2, WebView
-  about 74, no reliable Google Play Services. Gets internet through the phone's hotspot (watch data use).
+  32-bit, `ro.config.low_ram=true`, memory class 128 MB, screen 600x973 px @170 dpi portrait, font scale 1.2, system WebView
+  74 (cannot parse TikTok's JS: hence GeckoView for browsing; no other provider selectable), no reliable Google Play Services. Gets internet through the phone's hotspot (watch data use).
 - Phone (second): Moto G (2026), Android 16.
-- Budgets: APK under 6 MB, PSS under 90 MB while playing, cold start under 2 s to a usable screen, no polling, no
+- Budgets: the PLAYER path (MainActivity + PlayerActivity, default process) stays light: PSS under 90 MB while playing,
+  the browse process is separate and killed after use. The APK is about 93 MB (GeckoView 162 libxul.so ships inside, kept
+  compressed with `useLegacyPackaging`); do not add anything else big. Cold start under 2 s to a usable screen, no polling, no
   background work except playback the user started, bound every list/cache. H.264 only (never the HEVC streams).
 
 ## Layout
-`app/` the player (the 1 MB product) · `discover/` OPTIONAL separate companion APK with GeckoView (Java; opens tiktok.com/live, hands a tapped live to TikLive, then kills itself) · `app/src/main/kotlin/app/tiklive/` code (package `app.tiklive`, application id
+`app/` the single app: Kotlin player + start screen in `app/src/main/kotlin/app/tiklive/`, `BrowseActivity.java` (GeckoView, process `:browse`) in `app/src/main/java/app/tiklive/`, its built-in WebExtension in `app/src/main/assets/tiklive-ext/` (reads the lives TikTok's own page loads) · code (package `app.tiklive`, application id
 `io.github.tjshea90.tiklive`) · `app/src/test/` JVM unit tests (parsers on fixtures) · `tools/` setup, checkpoint ladder,
 `probe_live.py` (talks to real TikTok pages the way the app does), `apicheck.py` (API-29 call check) · `.claude/skills/`
 project skills: cold-resume, android-build, tiktok-live-source, low-ram-android · `signing/` committed non-secret key.
@@ -53,10 +57,11 @@ No emulator or device here: on-device behaviour is verified only by the user. Sa
 
 ## Dependencies
 Deliberately tiny: platform Activity + Views (no AppCompat/Compose: start time and memory on the Go tablet), platform
-`org.json`, `HttpURLConnection`, Media3 (exoplayer, hls; plain SurfaceView, NO media3-ui), profileinstaller. A new library needs a Decision in HANDOFF.md. The `:discover` module alone may use GeckoView (91 MB engine): never add it to `:app`.
+`org.json`, `HttpURLConnection`, Media3 (exoplayer, hls; plain SurfaceView, NO media3-ui), profileinstaller. A new library needs a Decision in HANDOFF.md. GeckoView (`org.mozilla.geckoview:geckoview-armeabi-v7a`) is allowed ONLY for
+`BrowseActivity`; no other class may touch `org.mozilla.*`, so the player process never loads it. Kotlin 2.4.21 (Gecko's stdlib), AAR-metadata checks disabled (Gecko 162 wants compileSdk 37).
 
 ## Scope and rules
-- Player core: public streams, no login. Sign-in (M4/M5, comments + discovery) is the user's opt-in via a WebView on TikTok's
+- Player core: public streams, no login. Sign-in (M4/M5, comments + discovery) is the user's opt-in inside BrowseActivity on TikTok's
   own login page only (never handle credentials, default off, recommend phone not tablet). No device/identity spoofing, no
   own request signer, nothing that gets around a TikTok block or ban, never broadcast. No polling; refresh on user action; at most 3 page fetches at a time.
 - Honest reporting: never claim something works unless a command proved it; list what was not verified.
