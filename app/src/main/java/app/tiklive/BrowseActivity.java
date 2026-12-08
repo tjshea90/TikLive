@@ -1,9 +1,8 @@
-package app.tiklive.discover;
+package app.tiklive;
 
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
-import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -41,14 +40,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Optional companion of TikLive (experimental). GeckoView opens TikTok's own live pages (For You, Following, search, login: the user
- * logs in ON TIKTOK'S PAGE, this app never sees credentials). A built-in extension (assets/tiklive-ext) passively reads the live
- * rooms the page itself loads. "Play N" or tapping a live hands the whole list to TikLive (it swipes through them with its light
- * player) and this process is killed so the engine's RAM is free. Java on purpose (Gecko 162 is Kotlin 2.4, :app is 2.2).
+ * TikTok's own live pages (For You, Following, search, login) in GeckoView, because the tablet's WebView 74 cannot even parse TikTok's
+ * scripts (they use ?. ?? ||=). Runs in its own process (android:process=":browse") so the engine's RAM is released when this screen
+ * is left: the player process never loads Gecko. The user logs in ON TIKTOK'S PAGE; this app never sees credentials. A built-in
+ * extension (assets/tiklive-ext) passively reads the live rooms the page itself loads; "Play N" or tapping a live hands the whole list
+ * to PlayerActivity (swipe through it with the light player) and this process is killed. Experimental. Java on purpose.
  */
-public class DiscoverActivity extends Activity {
-    private static final String TIKLIVE = "io.github.tjshea90.tiklive";
-    private static final String ACTION_QUEUE = "io.github.tjshea90.tiklive.action.QUEUE";
+public class BrowseActivity extends Activity {
+    private static final String ACTION_QUEUE = "io.github.tjshea90.tiklive.action.QUEUE";   // PlayerActivity.ACTION_QUEUE
     private static final String START = "https://www.tiktok.com/live";
     private static final Pattern LIVE = Pattern.compile("^https?://(www\\.|m\\.)?tiktok\\.com/@([A-Za-z0-9._]{1,64})/live", Pattern.CASE_INSENSITIVE);
     private static final int MAX_ROOMS = 80, MAX_DEBUG = 80;
@@ -227,15 +226,10 @@ public class DiscoverActivity extends Activity {
         if (users.isEmpty()) { Toast.makeText(this, "No lives found on this page yet. Menu > Debug log shows what TikTok's page loaded.", Toast.LENGTH_LONG).show(); return false; }
         int[] v = new int[viewers.size()];
         for (int i = 0; i < v.length; i++) v[i] = viewers.get(i);
-        Intent i = new Intent(ACTION_QUEUE).setPackage(TIKLIVE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        Intent i = new Intent(this, PlayerActivity.class).setAction(ACTION_QUEUE)
                 .putExtra("users", users.toArray(new String[0])).putExtra("titles", titles.toArray(new String[0]))
                 .putExtra("viewers", v).putExtra("source", source);
-        try {
-            startActivity(i);
-        } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "TikLive isn't installed.", Toast.LENGTH_LONG).show();
-            return false;
-        }
+        startActivity(i);
         handedOff = true;
         handler.postDelayed(this::shutdownAndExit, 600);
         return true;
@@ -251,7 +245,7 @@ public class DiscoverActivity extends Activity {
                 case 1: showDebug(); break;
                 case 2: toggleMode(); break;
                 case 3: load("https://www.tiktok.com/login", "login"); break;
-                default: Toast.makeText(this, "Use Search in TikLive: it opens the search page for your keyword.", Toast.LENGTH_LONG).show();
+                default: Toast.makeText(this, "Use Search on the TikLive start screen: it opens the search page for your keyword.", Toast.LENGTH_LONG).show();
             }
         }).show();
     }
@@ -295,8 +289,8 @@ public class DiscoverActivity extends Activity {
 
     private void shutdownAndExit() {
         try { runtime.shutdown(); } catch (Throwable ignored) { }
-        finishAndRemoveTask();
-        // give Gecko a moment to write the login cookies to disk, then take the engine's child processes down with us
+        finish();   // (not finishAndRemoveTask: the player is in the same task)
+        // give Gecko a moment to write the login cookies to disk, then end THIS process only (":browse"): the player keeps running
         handler.postDelayed(() -> Process.killProcess(Process.myPid()), 1500);
     }
 

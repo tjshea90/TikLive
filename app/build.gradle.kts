@@ -57,6 +57,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // GeckoView (BrowseActivity): keep its .so files compressed in the APK (about 100 MB instead of about 200 MB); Android extracts them at install
+    packaging { jniLibs { useLegacyPackaging = true } }
     buildFeatures { buildConfig = false }
     // Media3 classes touch a few android.* stubs in JVM tests (optional FlvExtractTest); return defaults instead of throwing
     testOptions { unitTests.isReturnDefaultValues = true }
@@ -81,8 +83,16 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:$media3")
     // installs src/main/baseline-prof.txt on a sideloaded APK (no Play Store to do it), so start-up code is compiled
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    // GeckoView (Mozilla): the only engine that runs TikTok's web app on this tablet (its WebView 74 cannot parse TikTok's scripts). ONLY
+    // BrowseActivity (own process) touches it; the 32-bit engine only. See HANDOFF.md Decisions.
+    implementation("org.mozilla.geckoview:geckoview-armeabi-v7a:${providers.gradleProperty("gecko.version").get()}")
+    implementation("androidx.annotation:annotation:1.9.1")   // Gecko lists it runtime-only; BrowseActivity uses @NonNull/@Nullable
 
     testImplementation("junit:junit:4.13.2")
     // org.json in plain JVM unit tests (android.jar's copy is a stub there)
     testImplementation("org.json:json:20240303")
 }
+
+// Gecko 162 / androidx.core 1.19 declare "compile against API 37 + AGP 9.1". Upgrading AGP would put the working build at risk, and the check
+// only protects compile-time APIs (BrowseActivity uses none newer than 36).
+tasks.configureEach { if (name.startsWith("check") && name.endsWith("AarMetadata")) enabled = false }

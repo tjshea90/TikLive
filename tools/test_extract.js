@@ -1,5 +1,5 @@
 // node tools/test_extract.js : checks the room extractor used by the Discover companion on SYNTHETIC JSON shapes (no real data).
-const { extractRooms, shape } = require("../discover/src/main/assets/tiklive-ext/rooms.js");
+const { extractRooms, shape } = require("../app/src/main/assets/tiklive-ext/rooms.js");
 const assert = require("assert");
 // webcast-feed-like
 const feed = { status_code: 0, data: [ { data: { id_str: "1", title: "Cooking pasta", user_count: 1234, owner: { display_id: "chef_ann", nickname: "Ann" }, stream_url: { flv_pull_url: {} } } },

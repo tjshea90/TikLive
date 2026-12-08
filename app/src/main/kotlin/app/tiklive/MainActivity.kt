@@ -2,7 +2,6 @@ package app.tiklive
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.content.Intent
 import android.graphics.Color
@@ -175,15 +174,9 @@ class MainActivity : Activity() {
         }
     }
 
-    /** TikTok's own live pages (browse, search) need a modern engine: they run in the optional TikLive Discover app (GeckoView). */
+    /** TikTok's own live pages (login, For You, Following, search) run in GeckoView in their own process (see BrowseActivity). */
     private fun openDiscover(url: String, mode: String) {
-        try {
-            startActivity(Intent(DISCOVER_ACTION).setPackage(DISCOVER_PKG).putExtra("url", url).putExtra("mode", mode))
-        } catch (_: ActivityNotFoundException) {
-            AlertDialog.Builder(this).setTitle(R.string.discover_needed_title).setMessage(R.string.discover_needed)
-                .setPositiveButton(R.string.download) { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(DISCOVER_DOWNLOAD))) }
-                .setNegativeButton(android.R.string.cancel, null).show()
-        }
+        startActivity(Intent(this, BrowseActivity::class.java).putExtra("url", url).putExtra("mode", mode))
     }
 
     private fun showDeviceCheck() {
@@ -291,9 +284,6 @@ class MainActivity : Activity() {
     }
 
     private companion object {
-        const val DISCOVER_PKG = "io.github.tjshea90.tiklive.discover"
-        const val DISCOVER_ACTION = "io.github.tjshea90.tiklive.action.DISCOVER"
-        const val DISCOVER_DOWNLOAD = "https://github.com/tjshea90/TikLive/releases/tag/m4c-discover-feed"
         const val TIKTOK_LIVE = "https://www.tiktok.com/live"
         const val TIKTOK_LOGIN = "https://www.tiktok.com/login"
         const val TIKTOK_SEARCH = "https://www.tiktok.com/search/live?q="
