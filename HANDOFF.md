@@ -6,7 +6,7 @@ Read this fully at the start of every session (after `bash tools/resume.sh`). Ke
 ## Status
 - Phase: M0-M3 DONE in code. **Single-app browse (milestone `m5-browse-in-app`) is BUILT, UNTESTED ON DEVICE**: sign in, For You, Following and search run in `BrowseActivity` (GeckoView, own process `:browse`, killed after use) INSIDE the one TikLive APK. The separate Discover APK is gone (user: "I don't want the companion app").
 - Repo: https://github.com/tjshea90/tiklive (public), default branch `main`, CI `.github/workflows/build.yml` (one APK per release).
-- Builds: 69 JVM tests (2 env-gated, skipped), release APK 92,791,746 B (GeckoView `libxul.so` 119 MB uncompressed inside, `useLegacyPackaging`), signed v2. Installed size about 250 MB: tell the user to check free storage.
+- Builds: CI run 48155201600 succeeded for `90fede9`; GitHub Release `m5-browse-in-app` published (`TikLive-m5-browse-in-app.apk`, 92,791,574 B, link https://github.com/tjshea90/TikLive/releases/download/m5-browse-in-app/TikLive-m5-browse-in-app.apk). 69 JVM tests (2 env-gated, skipped), release APK 92,791,574 B (GeckoView `libxul.so` 119 MB uncompressed inside, `useLegacyPackaging`), signed v2. Installed size about 250 MB: tell the user to check free storage.
 - App today: start screen = [For You] [Following] + Sign in + Recommended (snapshot, ranked by taste) + search (local + "Search TikTok LIVE") + favorites/recents -> swipeable player (like / favorite / not-interested teach a local taste model). Still missing: categories, chat, commenting.
 
 ## NEXT STEPS
