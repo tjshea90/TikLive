@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "TikLive reader",
+  "version": "1.0",
+  "description": "Reads the live rooms TikTok's own page already loads and gives them to TikLive. Never touches passwords or posts anything.",
+  "browser_specific_settings": { "gecko": { "id": "reader@tiklive.tjshea90" } },
+  "permissions": [
+    "nativeMessaging", "geckoViewAddons", "webRequest", "webRequestBlocking",
+    "*://*.tiktok.com/*", "*://*.tiktokv.com/*", "*://*.tiktokv.us/*"
+  ],
+  "background": { "scripts": ["rooms.js", "background.js"] },
+  "content_scripts": [
+    { "matches": ["*://*.tiktok.com/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}
