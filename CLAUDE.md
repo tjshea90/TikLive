@@ -56,8 +56,9 @@ Deliberately tiny: platform Activity + Views (no AppCompat/Compose: start time a
 `org.json`, `HttpURLConnection`, Media3 (exoplayer, hls, ui), profileinstaller. A new library needs a Decision in HANDOFF.md.
 
 ## Scope and rules
-- Public streams only, read-only. No login, cookies, account features or chat sending. No device/identity spoofing and
-  nothing that gets around a TikTok block or ban. No polling; refresh on user action; at most 3 page fetches at a time.
+- Player core: public streams, no login. Sign-in (M4/M5, comments + discovery) is the user's opt-in via a WebView on TikTok's
+  own login page only (never handle credentials, default off, recommend phone not tablet). No device/identity spoofing, no
+  own request signer, nothing that gets around a TikTok block or ban, never broadcast. No polling; refresh on user action; at most 3 page fetches at a time.
 - Honest reporting: never claim something works unless a command proved it; list what was not verified.
 - Prefer deleting code to adding it. Keep the app usable at 600 dp width, portrait and landscape, font scale 1.3.
 - Other skills worth loading when relevant (user's plugin kit, if present): tj-android-kit:anr-audit-and-fix,

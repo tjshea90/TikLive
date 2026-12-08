@@ -1,76 +1,77 @@
 # HANDOFF: TikLive
 
 Read this fully at the start of every session (after `bash tools/resume.sh`). Keep the headings `## Status` and
-`## NEXT STEPS` exactly: `tools/resume.sh` prints those two sections.
-
-## Status
-- Phase: **M0 foundation DONE** (2026-12-08). Next: **M1 first-play** (nothing of M1 started yet).
-- Repo: https://github.com/tjshea90/tiklive (public), default branch `main`, CI `.github/workflows/build.yml`.
-- Builds: unit tests pass and the debug + release APKs build in the cloud container (see Done for sizes).
-  Nothing has been installed on the tablet or phone yet.
-- App today: a placeholder screen ("Foundation build"). No TikTok code runs in the app yet; the data source is proven
-  with `tools/probe_live.py` (see skill tiktok-live-source).
-
-## NEXT STEPS
+`## NEXT STEPS
 Work top to bottom. Before starting a step: mark it `IN PROGRESS` here + checkpoint. After it: tick it, record what was
 verified and what was not, checkpoint with a real message.
 
-### M1 first-play: paste or share a creator -> the live stream plays (release `m1-first-play`)
-1. [ ] `app/src/main/kotlin/app/tiklive/LivePage.kt`: pure Kotlin + `org.json`, no Android types.
-   `fun parse(html: String): LiveResult` where `LiveResult` = `Live(info)` | `Offline(info)` | `NeedsLogin` (needLogin or
-   isAgeGateRoom or liveSubOnly) | `Blocked` ("Please wait" WAF page) | `FormatChanged` (no SIGI_STATE / paths missing).
-   `LiveInfo(username, nickname, roomId, title, viewers, startTime, streams: List<Stream>)`,
-   `Stream(key, flvUrl, hlsUrl, codec, width, height, bitrate, audioOnly = key == "ao")`. Live only when
-   `liveRoom.status == 2`. `stream_data` and `sdk_params` are JSON strings inside JSON (parse twice). Drop non-h264
-   video streams. Paths and traps: `.claude/skills/tiktok-live-source/SKILL.md`.
-2. [ ] Fixtures: `app/src/test/resources/live_page_live.html`, `live_page_offline.html`, `live_page_waf.html`:
-   SYNTHETIC files with the same structure (write them by hand from the skill / `tools/probe_live.py --dump`): no real
-   user data or real stream URLs in the public repo. `LivePageTest`: live, offline (status 4 WITH stale streams -> Offline),
-   needs-login, WAF, garbage, missing `ao`, string-in-string parsing.
-3. [ ] `Quality.kt` (pure): pick the default stream = smallest h264 video stream whose height >= view height (fallback:
-   the largest under 1.5 Mb/s, never `origin` unless asked) + `audioOnly()` = `ao`. Tests.
-4. [ ] `LiveFetcher.kt`: `HttpURLConnection` GET `TikTokLinks.livePageUrl(user)`, desktop Chrome User-Agent (same as
-   probe_live.py), `Accept-Language: en-US`, connect 10 s / read 20 s timeouts, read at most 2 MB, runs on a single
-   background `Executor` (no coroutines library), result posted to the main thread. One retry after 3 s on `Blocked`.
-5. [ ] `PlayerActivity.kt`: Media3 `ExoPlayer` + `PlayerView` (SurfaceView, `use_controller` minimal), `ProgressiveMediaSource`
-   for FLV (fallback `HlsMediaSource` when only HLS), `DefaultLoadControl` with small live buffers (min 2 s, max 8 s,
-   playback 1 s, rebuffer 2 s: tune later on the tablet), keep screen on while playing, title + viewer count overlay,
-   on `onPlayerError`: re-fetch the page once for a fresh URL, then show "Stream ended or unavailable" with Retry.
-   Release the player in `onStop` (Go tablet: no background video). Landscape and portrait without restarting playback
-   (manifest already has configChanges).
-6. [ ] `MainActivity`: replace placeholder with one text field ("username or TikTok link") + Watch button + the last 10
-   watched creators (SharedPreferences, newest first, tap to watch). Errors as plain sentences (skill ux-copy).
-7. [ ] Manifest intent filters on PlayerActivity (or a tiny trampoline): `ACTION_SEND` `text/plain` (Share from Kestrel
-   or any app) and `ACTION_VIEW` `https://www.tiktok.com` + `m.tiktok.com` paths `/@.*/live`, parsed by
-   `TikTokLinks.usernameFrom`.
-8. [ ] Verify: `./gradlew :app:testDebugUnitTest :app:assembleRelease`, `python3 tools/apicheck.py` (debug APK) = 0 new
-   problems, APK size recorded here, baseline-prof.txt extended with the new start-up classes.
-9. [ ] Release: update this file (Status, Done, ask the user to test: install `TikLive-m1-first-play.apk` from the
-   GitHub Release on the tablet, share a live from Kestrel, report: does it play, delay vs the website, any stutter),
-   then `bash tools/checkpoint.sh --tag m1-first-play "first playable build: share or paste a creator, plays the live stream"`
-   and check the CI run published the Release.
+### Vision (user, 2026-12-08): a very light, snappy TikTok-LIVE-only viewer that works like TikTok LIVE
+Swipe up/down to switch lives; search users + keywords; categories; like/dislike to learn taste; chat along the bottom;
+optional sign-in to COMMENT only (never to broadcast); animations/features minimal; low RAM + CPU.
+**Feasibility probed 2026-12-08 (cloud container, logged out)** - drives the milestone order:
+- Per-creator live page (SIGI_STATE) = works unsigned -> player, swipe, favorites, like/dislike are all buildable now.
+- Live search (`api/search/live/full`) answers "Please login your account first" (2483); user lookup (`api/user/detail`),
+  `webcast/feed`, `api/live/*` need TikTok's signed calls (X-Bogus/msToken from webmssdk.js). Only keyword
+  suggestions (`api/search/general/preview`) answer unsigned.
+- Even a real browser (Playwright) logged out sees "No LIVE streams for you yet" on tiktok.com/live and /live/gaming:
+  the For You / category feeds are personalised -> discovery, categories and live search need a SIGNED-IN session,
+  and TikTok's own page script (a WebView) to do the signing. We will NOT write our own X-Bogus signer or use a
+  third-party signing service (Decision below).
+- Chat (read) and commenting (write) need TikTok's signed websocket / signed POST: also only via a signed-in WebView.
+So: M1-M3 are fully native + verifiable here; M4+ (discovery/search/categories/chat/comment) = opt-in signed-in WebView
+bridge, phone first, UNPROVEN until tested on a device with the user's account. Say so in every report.
 
-### M2 favorites (release `m2-favorites`)
-- Favorites list (SharedPreferences JSON, max 50): add from player ("Add to favorites"), from share, or by name; remove by
-  long-press. Screen open = one refresh; then only on the Refresh button (NO polling). Refresh = page fetch per favorite,
-  3 at a time (about 62 KB each with gzip), live ones first with viewers + title, avatar optional (skip images if it costs
-  > 300 KB APK or > 10 MB RAM). Bounded list, `RecyclerView` NOT needed below 50 rows (plain ListView or LinearLayout in ScrollView).
+### M1 first-play + swipe: IN PROGRESS (release `m1-first-play`)
+Player = ONE ExoPlayer + ONE SurfaceView; vertical swipe moves through a QUEUE of usernames (no RecyclerView/ViewPager2,
+no second decoder on the 2 GB tablet). The queue comes from a `FeedSource` (M1: recents + what the user pasted/shared;
+M2: live favorites; M4: discovery). Next room's page is prefetched (stream URL ready before the swipe lands).
+1. [ ] `LivePage.kt` (pure Kotlin + `org.json`): `parse(html): LiveResult` = `Live(info)` | `Offline(info)` | `NeedsLogin`
+   (needLogin / isAgeGateRoom / liveSubOnly) | `Blocked` ("Please wait") | `FormatChanged`. `LiveInfo(username, nickname,
+   roomId, title, viewers, startTime, streams)`, `Stream(key, flvUrl, hlsUrl, codec, width, height, bitrate, audioOnly)`.
+   Live only when `liveRoom.status == 2`. `stream_data`/`sdk_params` are JSON strings in JSON. Drop non-h264 video.
+2. [ ] Synthetic fixtures + `LivePageTest` (live, offline-with-stale-streams, needs-login, WAF, garbage, no `ao`).
+3. [ ] `Quality.kt` (pure): default = smallest h264 stream whose height >= view height, else largest under 1.5 Mb/s,
+   never `origin` by default; `audioOnly()`. Tests.
+4. [ ] `LiveFetcher.kt`: `HttpURLConnection`, desktop UA, 10 s/20 s timeouts, max 2 MB, ONE background executor (max 3
+   fetches at a time), results on the main thread, one retry after 3 s on `Blocked`, small LRU of parsed results (<= 8).
+5. [ ] `Queue.kt` (pure) + `PlayerActivity.kt`: swipe up = next, down = previous (fling detector, no animation by default),
+   ExoPlayer small live buffers, FLV via `ProgressiveMediaSource` (HLS fallback), keep screen on, title + viewers overlay,
+   on error re-fetch page once then "Stream ended or unavailable" + Retry, offline rooms are skipped while swiping,
+   release player in `onStop`, survive rotation without restart.
+6. [ ] `MainActivity`: one field ("username or TikTok link") + Watch + recents (10, SharedPreferences). Plain-sentence errors.
+7. [ ] Manifest filters: `ACTION_SEND text/plain` and `ACTION_VIEW https://(www|m).tiktok.com/@*/live` via `TikTokLinks`.
+8. [ ] Verify: `./gradlew :app:testDebugUnitTest :app:assembleRelease`, `python3 tools/apicheck.py`, APK size, baseline-prof.
+9. [ ] Release: update this file, ask the user to test `TikLive-m1-first-play.apk` (does it play, delay, stutter, swipe feel),
+   `bash tools/checkpoint.sh --tag m1-first-play "..."`, confirm CI published the Release.
+
+### M2 favorites + Following feed + like/dislike (release `m2-favorites`)
+- Favorites (max 50, SharedPreferences JSON); "Live now" refresh (page fetch each, 3 at a time, on screen open + Refresh
+  button only, NO polling); "Start watching" opens the swipe feed over the live ones.
+- Like / dislike buttons in the player (two small icons): local taste model, no network: per-creator score + keyword
+  weights from titles/nicknames (decayed, bounded to 300 terms); ranks the queue and the list; "Reset taste" in settings.
+- Search box = (a) username -> opens that creator if live; (b) keyword -> filters favorites/recents by taste terms; real
+  TikTok keyword search arrives with M4.
 
 ### M3 player polish (release `m3-player`)
-- Audio-only mode (`ao` stream) that keeps playing with the screen off: Media3 `MediaSessionService` + notification,
-  started only by the user. Quality picker from `pull_data.options.qualities`. Auto-reconnect on stall (re-fetch page).
-  Immersive full screen. Data-use line ("about X MB per hour at this quality") from the bitrate.
+- Quality picker, auto-reconnect on stall, immersive fullscreen, data-use line, audio-only mode with screen off
+  (`MediaSessionService`, started by the user only).
 
-### M4 Kestrel handoff (separate repo, ASK THE USER FIRST)
-- In the Kestrel browser (another Claude account is actively building it; confirm WHICH repo with the user:
-  `tjshea90/Browser` or `tjshea90/Kestrel-Private`), when the page URL matches `tiktok.com/@*/live` show a
-  "Watch in TikLive" button that fires `ACTION_VIEW` with the URL and package `io.github.tjshea90.tiklive`
-  (fallback: hide the button if not installed). Small, self-contained change as a branch/PR, not a push to its main.
+### M4 Discover bridge: signed-in WebView (release `m4-discover`) - OPT-IN, PHONE FIRST, UNPROVEN
+- Settings -> "Sign in to TikTok" opens TikTok's OWN login page in a WebView; the app never sees the password; cookies live
+  only in that WebView store; "Sign out" clears them. Default OFF. Warn on first use: the tablet's accounts were suspended
+  by TikTok on that device; use the phone.
+- A hidden/foreground WebView on tiktok.com/live (For You, Following, categories e.g. /live/gaming) + a tiny injected
+  script relays the feed JSON the page itself fetches into the native queue; then the WebView is destroyed (memory).
+  Same for live search. The native player does the playback. Needs a device test; fragile by nature (TikTok changes).
+- Categories screen from the tab names the page shows. Keyword search from the page's live-search tab.
 
-### Later / ideas (not planned)
-- Read-only chat needs TikTok's signed websocket: out of scope unless a no-signing way appears.
-- Discovery grid: `tiktok.com/live` builds it with signed calls; `LiveRoom.recommendLiveRooms` in a live page was empty
-  when checked. Kestrel stays the place to discover lives.
+### M5 chat (release `m5-chat`) - depends on M4 working
+- Bottom chat strip (last ~40 lines, plain TextViews, ring buffer) fed by the signed-in WebView's chat DOM/messages;
+  comment box that types into the page's own comment field (no own signing). If M4 is not reliable, chat stays out.
+
+### M6 Kestrel handoff (separate repo, ASK THE USER FIRST)
+- In Kestrel (`tjshea90/Browser` or `tjshea90/Kestrel-Private`: confirm which) show "Watch in TikLive" on
+  `tiktok.com/@*/live`, `ACTION_VIEW` with package `io.github.tjshea90.tiklive`. Branch/PR, not a push to its main.
 
 ## Done
 - **M0 foundation (2026-12-08)**: public repo; Gradle skeleton `:app` (Views + Media3 1.7.1 + profileinstaller, minSdk 29,
@@ -96,9 +97,12 @@ verified and what was not, checkpoint with a real message.
   and play H.264 on the MT8168. Newer exist (Media3 1.12 rc, AGP 9.x, Kotlin 2.5): upgrade one at a time with a reason.
 - FLV first, HLS fallback; H.264 only (ignore `hevcStreamData`) — Reason: FLV is present in every room seen, lower delay;
   MT8168 H.264 hardware decode is the proven path.
-- Scope: public streams only, no login / cookies / account features / spoofing — Reason: the user's TikTok accounts get
-  suspended on the tablet; an app with no account has nothing to suspend. The user asked about spoofing the device in the
-  planning chat; that was declined and is out of scope.
+- Scope (CHANGED 2026-12-08 by the user): the player core stays public + login-free. The user now also wants discovery,
+  search, categories and commenting, which need a signed-in session: allowed ONLY as the opt-in M4/M5 WebView bridge
+  (TikTok's own login page, own signing by TikTok's own script, never our credentials handling, default off, sign-out
+  wipes). Still out of scope: device/identity spoofing, our own X-Bogus/msToken signer, third-party signing services,
+  anything that evades a block or ban, broadcasting. Reason for caution: the user's accounts get suspended when logged in
+  on the tablet - say so before first sign-in, recommend the phone.
 
 ## Context from the planning chat (2026-12-08, claude.ai)
 - The user's tablet (details in CLAUDE.md) cannot use the TikTok app: any account, even in good standing, is suspended
