@@ -115,6 +115,7 @@ public final class MainActivity extends Activity {
         page.setOnClickListener(v -> {
             if (pageBox.getVisibility() == View.VISIBLE) {
                 TikTokBridge.get(this).detach();
+                if (!HelperService.isRunning()) TikTokBridge.get(this).destroy();   // helper off: nothing else closes it
                 pageBox.setVisibility(View.GONE);
                 help.setVisibility(View.VISIBLE);
                 page.setText("Show TikTok page");
@@ -181,7 +182,10 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (pageBox != null && pageBox.getVisibility() == View.VISIBLE) TikTokBridge.get(this).detach();
+        if (pageBox != null && pageBox.getVisibility() == View.VISIBLE) {
+            TikTokBridge.get(this).detach();
+            if (!HelperService.isRunning()) TikTokBridge.get(this).destroy();
+        }
         super.onDestroy();
     }
 

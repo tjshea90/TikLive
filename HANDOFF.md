@@ -21,6 +21,13 @@
   longer copies its body, port-busy notice stays, accept loop can't spin, share target only follows tiktok.com
   hosts, ended lives aren't shared to the tablet, one toast at a time, screen may sleep after 60 s without playing,
   quality pills in two rows, Copy on the tablet log, address change reloads, unit tests for the helpers.
+- Third audit (AI Hub order, built + unit tests green locally): a dead WebView renderer no longer kills the phone app
+  (`onRenderProcessGone`), a failed main-frame page load is logged and shown in the helper state (`onReceivedError`),
+  `byUser` falls through to the live page after a plain failure (only `NotFound` is final), an ended live goes
+  straight to the fresh lookup instead of trying every quality first, "Hide page" with the helper off closes the page.
+- Not done from the third audit (needs a device or Tj's say): phone standby / `/bye` lease (touches wake lock and
+  idle WebView, both left out on purpose before), keyword seeding and favorites ranking (TikTok search unproven),
+  removing the @name guess in search (it is the only way to find a person by plain name if TikTok search needs login).
 - Left out on purpose (second audit): phone-screen page/helper hand-off (L8), "TikTok page" button rename (L7),
   Test-connection button (I2 part), serialising WebView requests, audio focus, wake-lock changes.
 - Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView

@@ -49,7 +49,7 @@ public final class TikTokApi {
             } else {
                 Diag.log("api-live @" + user + ": " + r.code + " " + trim(r.body));
             }
-        } catch (IllegalStateException e) {
+        } catch (NotFound e) {
             throw e;
         } catch (Exception e) {
             first = e;

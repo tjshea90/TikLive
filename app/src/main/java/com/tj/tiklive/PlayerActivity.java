@@ -342,6 +342,8 @@ public final class PlayerActivity extends Activity {
                 if (state == Player.STATE_READY) say("");
                 if (state == Player.STATE_ENDED) {
                     Diag.log("stream ended: " + label());
+                    // Other qualities of an ended live are ended too: go straight to the fresh lookup.
+                    if (!sources.isEmpty()) sourceIdx = sources.size() - 1;
                     failSource("the stream ended");
                 }
             }

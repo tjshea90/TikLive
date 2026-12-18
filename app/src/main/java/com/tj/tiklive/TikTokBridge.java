@@ -9,6 +9,8 @@ import android.os.SystemClock;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -116,6 +118,30 @@ public final class TikTokBridge {
                     if (web != null) web.evaluateJavascript("window.__tlScanPage && window.__tlScanPage()", null);
                     synchronized (lock) { if (state.startsWith("loading")) state = "ready"; lock.notifyAll(); }
                 }, 3000);
+            }
+
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+                if (!req.isForMainFrame()) return;
+                String why = String.valueOf(err.getDescription());
+                Diag.log("helper page failed: " + err.getErrorCode() + " " + why);
+                synchronized (lock) { if (state.startsWith("loading")) state = "error " + why; lock.notifyAll(); }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView v, RenderProcessGoneDetail d) {
+                // The page's renderer died (memory pressure or a crash). Without this the whole app is killed,
+                // helper included. Drop the page; the next request builds a fresh one.
+                Diag.log("helper page renderer gone (" + (d.didCrash() ? "crashed" : "killed") + ")");
+                if (v == web) {
+                    ViewGroup old = (ViewGroup) v.getParent();
+                    if (old != null) old.removeView(v);
+                    v.destroy();
+                    web = null;
+                    synchronized (lock) { page = ""; lock.notifyAll(); }
+                    state = "idle";
+                }
+                return true;
             }
 
             @Override
