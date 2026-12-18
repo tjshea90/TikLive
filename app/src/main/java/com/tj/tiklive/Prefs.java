@@ -41,6 +41,10 @@ public final class Prefs {
     public boolean helperOn() { return p.getBoolean("helper", false); }
     public void setHelperOn(boolean on) { p.edit().putBoolean("helper", on).apply(); }
 
+    /** The last share number seen from the phone (-1: none yet), kept so a share made while the app was closed is not missed. */
+    public int shareSeq() { return p.getInt("shareSeq", -1); }
+    public void setShareSeq(int n) { p.edit().putInt("shareSeq", n).apply(); }
+
     public boolean muted() { return p.getBoolean("muted", false); }
     public void setMuted(boolean m) { p.edit().putBoolean("muted", m).apply(); }
 

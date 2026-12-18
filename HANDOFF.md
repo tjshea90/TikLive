@@ -41,7 +41,7 @@ Release = fast-forward `main` to the finished branch (build.yml releases only fr
 - [x] A. Phone side: wake lock only for /feed /search /room (2 min), paging clamped, no page loads while stopping,
   lookup deadlines (phone answers "TikTok is slow" before the tablet's timeout), idle page destroyed (not blanked) and
   check flag reset, TikTok page hidden when the phone screen stops.
-- [ ] B. Tablet: timeouts /room 35 s, search 40 s; no list work while stopped; shares survive a process restart;
+- [x] B. Tablet: timeouts /room 35 s, search 40 s; no list work while stopped; shares survive a process restart;
   long-press on a favorite.
 - [ ] C. Browse grid (most viewers, covers), female/male marks, open-on-Browse setting.
 - [ ] D. Settings (Test phone, Update), in-app updater + /update + phone version `pv`.

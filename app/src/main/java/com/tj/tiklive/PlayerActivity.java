@@ -102,6 +102,7 @@ public final class PlayerActivity extends Activity {
     private volatile boolean started;
     private volatile boolean destroyed;
     private volatile int shareSeq = -1;
+    private volatile boolean shareFirst = true;   // the next answer from the phone is the first since this screen was made
     private volatile int shareGen;
 
     @Override
@@ -109,6 +110,7 @@ public final class PlayerActivity extends Activity {
         super.onCreate(b);
         prefs = new Prefs(this);
         link = new PhoneLink(this);
+        shareSeq = prefs.shareSeq();
         keepAwake(false);
         buildUi();
         Diag.log("tablet player opened; phone at " + link.base());
@@ -282,6 +284,8 @@ public final class PlayerActivity extends Activity {
         keepAwake(false);
         makePlayer();
         if (room != null) playRoom(room);
+        else if (!list.isEmpty() && pos < 0) step(1);      // the first page arrived while the app was in the background
+        else if (list.isEmpty() && !loadingMore && (kind.equals("feed") || kind.equals("search"))) loadList(kind, query);
         startShareWatch();
     }
 
@@ -406,7 +410,7 @@ public final class PlayerActivity extends Activity {
             String why = "";
             boolean said = false;
             try {
-                List<Room> got = link.rooms("/room?t=" + Uri.encode(t), 30000);
+                List<Room> got = link.rooms("/room?t=" + Uri.encode(t), 35000);   // the phone gives up at 28 s and says so
                 if (!got.isEmpty()) fresh = got.get(0);
             } catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true;
             } catch (Exception e) { why = e.getMessage(); }
@@ -579,12 +583,13 @@ public final class PlayerActivity extends Activity {
         String path = kind.equals("search")
                 ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n
                 : "/feed?from=" + fetched + "&n=" + n;
+        final int timeout = kind.equals("search") ? 40000 : 35000;     // the phone's search may use up to 32 s
         bg.execute(() -> {
             if (gen != listGen) return;
             List<Room> got = null;
             String why = "";
             boolean said = false;
-            try { got = link.rooms(path, 35000); }
+            try { got = link.rooms(path, timeout); }
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
             final List<Room> g = got;
@@ -602,7 +607,10 @@ public final class PlayerActivity extends Activity {
                 for (Room r : g) addRoom(r);
                 fetched += g.size();
                 if (g.isEmpty()) endOfList = true;
-                else if (list.size() == before && (list.isEmpty() || pendingStep)) { fetchMore(gen, playFirst); return; }
+                // The user left the app while this was loading: keep the rooms, but start nothing (no playing, no
+                // further request to the phone). onStart picks up from here.
+                if (!started) { pendingStep = false; return; }
+                if (!g.isEmpty() && list.size() == before && (list.isEmpty() || pendingStep)) { fetchMore(gen, playFirst); return; }
                 if (list.isEmpty()) {
                     say(kind.equals("search") ? "No lives found for “" + query + "”." : "The phone found no lives. TikTok may want a check: open TikLive on the phone.");
                     return;
@@ -663,12 +671,18 @@ public final class PlayerActivity extends Activity {
                     JSONObject o = link.get("/wait?since=" + Math.max(0, shareSeq), 30000);
                     if (g != shareGen) return;
                     int seq = o.optInt("seq", 0);
-                    if (shareSeq < 0) { shareSeq = seq; continue; }      // first answer: only learn where we are
+                    boolean first = shareFirst;
+                    shareFirst = false;
+                    if (shareSeq < 0) { shareSeq = seq; prefs.setShareSeq(seq); continue; }   // never seen one: only learn where we are
                     if (seq > shareSeq) {
                         shareSeq = seq;
+                        prefs.setShareSeq(seq);
                         JSONObject ro = o.optJSONObject("room");
                         String target = o.optString("target", "");
                         if (ro == null && target.isEmpty()) continue;    // nothing to play (the phone restarted)
+                        // After the app was closed, only a share from the last 10 minutes is still wanted.
+                        int age = o.optInt("age", -1);
+                        if (first && (age < 0 || age > 600)) continue;
                         Room r = ro != null ? Room.fromJson(ro) : new Room();
                         if (r.user.isEmpty() && target.startsWith("@")) r.user = target.substring(1);
                         if (r.roomId.isEmpty() && target.startsWith("#")) r.roomId = target.substring(1);
@@ -779,13 +793,28 @@ public final class PlayerActivity extends Activity {
         String[] items = new String[favs.size() + 1];
         items[0] = "▶ Swipe through all favorites (offline ones are skipped)";
         for (int i = 0; i < favs.size(); i++) items[i + 1] = "@" + favs.get(i);
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Favorites")
+        AlertDialog fd = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Favorites (hold a name to remove it)")
                 .setItems(items, (d, w) -> {
                     if (w == 0) { loadList("favorites", ""); return; }
                     doSearch("@" + favs.get(w - 1));
                 })
-                .setNegativeButton("Close", null).show();
+                .setNegativeButton("Close", null).create();
+        fd.show();
+        fd.getListView().setOnItemLongClickListener((parent, v, position, id) -> {
+            if (position == 0) return false;
+            String u = favs.get(position - 1);
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setMessage("Remove @" + u + " from favorites?")
+                    .setPositiveButton("Remove", (d2, w2) -> {
+                        prefs.removeFavorite(u);
+                        fd.dismiss();
+                        showInfo();
+                        showFavorites();      // the shorter list (or a note when it is now empty)
+                    })
+                    .setNegativeButton("Cancel", null).show();
+            return true;
+        });
     }
 
     private void showSettings() {
@@ -854,6 +883,8 @@ public final class PlayerActivity extends Activity {
             if (!original.equals(prefs.phoneAddress()) && started && !destroyed) {
                 // A different phone: forget the old share counter and, if nothing loaded yet, try the feed again.
                 shareSeq = -1;
+                prefs.setShareSeq(-1);
+                shareFirst = true;
                 startShareWatch();
                 if (list.isEmpty()) loadList("feed", "");
             }
