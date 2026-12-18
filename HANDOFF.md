@@ -4,6 +4,9 @@
 - DONE, untested on devices and against TikTok: the whole first version (phone helper + tablet player, feed,
   search, @name, favorites, share-from-phone, settings, log). Builds only on GitHub Actions (no Android SDK in the
   Claude container; dl.google.com is blocked there).
+- First build v1.0.1 released green. Actions probe from a US GitHub machine: api-live/user/room answered
+  logged out with full user data, and tiktok.com/live loaded (HTTP 200, has __UNIVERSAL_DATA_FOR_REHYDRATION__).
+  No live stream was played yet anywhere.
 - Repo is PRIVATE: GitHub refused a visibility change through the Claude proxy. Tj switches it in
   Settings → Danger Zone → Change visibility.
 
