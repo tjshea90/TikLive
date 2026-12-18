@@ -83,6 +83,15 @@ public class HelpersTest {
         assertEquals(1, CoverLoader.sampleSize(720, 0));       // unknown target: do not shrink
     }
 
+    @Test public void releaseNumberComesFromTheLatestTag() {
+        assertEquals(12, Updater.versionFromLocation("https://github.com/tjshea90/TikLive/releases/tag/v1.0.12"));
+        assertEquals(7, Updater.versionFromLocation("https://github.com/tjshea90/TikLive/releases/tag/v1.0.7/"));
+        assertEquals(31, Updater.versionFromLocation("https://github.com/tjshea90/TikLive/releases/tag/v2.4.31?x=1"));
+        assertEquals(-1, Updater.versionFromLocation("https://github.com/tjshea90/TikLive/releases"));
+        assertEquals(-1, Updater.versionFromLocation("https://github.com/tjshea90/TikLive/releases/tag/nightly"));
+        assertEquals(-1, Updater.versionFromLocation(null));
+    }
+
     @Test public void viewersText() {
         assertEquals("999", Room.viewersText(999));
         assertEquals("1.5K", Room.viewersText(1500));

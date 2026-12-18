@@ -213,20 +213,22 @@ public final class HelperService extends Service {
                 lastClient = sock.getInetAddress().getHostAddress();
                 // Only real work keeps the phone awake, and only for as long as such work can take (the tablet gives
                 // up on a request well before 2 minutes). /ping, /diag and unknown paths used to hold it for 10.
-                if (path.equals("/feed") || path.equals("/search") || path.equals("/room")) wake.acquire(2 * 60 * 1000L);
+                if (path.equals("/feed") || path.equals("/search") || path.equals("/room") || path.equals("/update")) wake.acquire(2 * 60 * 1000L);
             }
             sock.setSoTimeout(0);
             String body;
             String type = "application/json";
             switch (path) {
                 case "/ping": body = new JSONObject().put("ok", true).put("app", "tiklive")
-                        .put("version", BuildConfigVersion.name(this)).put("check", bridge.captcha()).toString(); break;
+                        .put("version", BuildConfigVersion.name(this)).put("code", Updater.installedCode(this))
+                        .put("check", bridge.captcha()).toString(); break;
                 case "/feed":
                     body = stopped() ? err("the helper is stopping") : rooms(bridge.feed(from(u), count(u), 20000));
                     break;
                 case "/search": body = stopped() ? err("the helper is stopping") : search(u); break;
                 case "/room": body = room(u.getQueryParameter("t")); break;
                 case "/wait": body = waitShare(num(u, "since", 0)); break;
+                case "/update": body = new JSONObject().put("ok", true).put("state", Updater.askFromHelper(this)).toString(); break;
                 case "/diag":
                     type = "text/plain";
                     body = "state: " + bridge.state() + "\ncheck: " + bridge.captcha() + "\nfeed: " + bridge.feedSize()
@@ -312,7 +314,8 @@ public final class HelperService extends Service {
             while (shareSeq <= since && System.currentTimeMillis() < end) {
                 SHARE_LOCK.wait(Math.max(1, end - System.currentTimeMillis()));
             }
-            JSONObject o = new JSONObject().put("ok", true).put("seq", shareSeq);
+            // "pv": this phone's version number, so a tablet that is older can offer to update itself.
+            JSONObject o = new JSONObject().put("ok", true).put("seq", shareSeq).put("pv", Updater.installedCode(this));
             if (shareSeq > since) {
                 o.put("target", shareTarget);
                 if (shareRoom != null) o.put("room", shareRoom.toJson());

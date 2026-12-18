@@ -1,0 +1,192 @@
+package com.tj.tiklive;
+
+import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Updates TikLive from its own GitHub releases, on the phone and on the tablet. Only when asked (the Update button,
+ * or the phone telling the tablet it is newer): nothing here runs in the background or on a timer.
+ *
+ * The newest version is read from the redirect of github.com/.../releases/latest (a page, not the API, so no rate
+ * limit), the APK is downloaded over HTTPS, checked to be this app and newer, and handed to the system installer.
+ * The tablet (Android 10) always shows the system's install screen; the phone may update without one.
+ */
+final class Updater {
+    static final String REPO = "tjshea90/TikLive";
+    private static final String LATEST = "https://github.com/" + REPO + "/releases/latest";
+    private static final String APK = LATEST + "/download/TikLive.apk";
+    private static final int MAX_APK = 12 * 1024 * 1024;
+
+    private static final AtomicBoolean busy = new AtomicBoolean();
+    private static volatile long lastHelperAsk;
+    private static int visibleActivities;
+
+    private Updater() {}
+
+    /** Activities call these so a result can open the install screen now, or leave a notification when nothing is on screen. */
+    static synchronized void activityStarted() { visibleActivities++; }
+    static synchronized void activityStopped() { if (visibleActivities > 0) visibleActivities--; }
+    static synchronized boolean appVisible() { return visibleActivities > 0; }
+
+    /** "…/releases/tag/v1.0.12" to 12 (the release number is the versionCode); -1 when it is not such an address. */
+    static int versionFromLocation(String location) {
+        if (location == null) return -1;
+        Matcher m = Pattern.compile("/tag/v?\\d+(?:\\.\\d+)*\\.(\\d+)/?(?:[?#].*)?$").matcher(location.trim());
+        if (!m.find()) return -1;
+        try { return Integer.parseInt(m.group(1)); } catch (NumberFormatException e) { return -1; }
+    }
+
+    static int installedCode(Context c) {
+        try {
+            return (int) c.getPackageManager().getPackageInfo(c.getPackageName(), 0).getLongVersionCode();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** The newest released version number (the last part of the tag). Throws when GitHub cannot be reached. */
+    static int latest() throws IOException {
+        Net.Resp r = Net.get(LATEST, 10000, false, false);
+        if (r.code < 300 || r.code >= 400) throw new IOException("GitHub answered " + r.code);
+        return versionFromLocation(r.location);
+    }
+
+    static boolean mayInstall(Context c) {
+        return c.getPackageManager().canRequestPackageInstalls();
+    }
+
+    /** Opens the system page where this app is allowed to install apps. False when the phone has no such page. */
+    static boolean openInstallSettings(Activity a) {
+        try {
+            a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName())));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static final String NEEDS_ALLOW = "Allow TikLive to install apps first (Settings, Apps, Special access, Install unknown apps, TikLive).";
+
+    /**
+     * Worker thread. Checks, downloads and hands the new APK to the installer. Returns what to tell the person
+     * (the install screen, or the silent install, follows on its own).
+     */
+    static String update(Context context) {
+        Context c = context.getApplicationContext();
+        if (!busy.compareAndSet(false, true)) return "An update is already running.";
+        File f = new File(c.getCacheDir(), "update.apk");
+        try {
+            int have = installedCode(c);
+            int latest;
+            try { latest = latest(); }
+            catch (Exception e) { return "Can't reach the update server (" + e.getMessage() + ")."; }
+            if (latest < 0) return "Couldn't read the newest version from GitHub.";
+            if (latest <= have) return "Already up to date (version " + have + ").";
+            if (!mayInstall(c)) return NEEDS_ALLOW;
+            download(f);
+            PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
+            if (pi == null || !c.getPackageName().equals(pi.packageName) || pi.getLongVersionCode() <= have) {
+                return "The downloaded file is not a newer TikLive, so it was not installed.";
+            }
+            install(c, f);
+            Diag.log("update " + have + " -> " + pi.getLongVersionCode() + " handed to the installer");
+            return "Installing " + pi.versionName + "…";
+        } catch (Exception e) {
+            Diag.log("update failed: " + e);
+            return "Update failed (" + e.getMessage() + ").";
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            busy.set(false);
+        }
+    }
+
+    /** From the phone's helper (the tablet asked): starts the update on its own thread, at most once a minute. */
+    static String askFromHelper(Context context) {
+        long now = System.currentTimeMillis();
+        if (now - lastHelperAsk < 60_000) return "busy";
+        final Context c = context.getApplicationContext();
+        if (!mayInstall(c)) return "allow";          // nobody is at the phone to be asked: say so, do not fail quietly
+        lastHelperAsk = now;
+        new Thread(() -> Diag.log("update asked by the tablet: " + update(c)), "update").start();
+        return "checking";
+    }
+
+    private static void download(File to) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(APK).openConnection();
+        try {
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(20000);
+            c.setInstanceFollowRedirects(true);              // github.com, then the release file host (both https)
+            c.setRequestProperty("User-Agent", Net.UA);
+            if (c.getResponseCode() != 200) throw new IOException("download answered " + c.getResponseCode());
+            long total = 0;
+            try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
+                byte[] buf = new byte[32 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    total += n;
+                    if (total > MAX_APK) throw new IOException("download too large");
+                    out.write(buf, 0, n);
+                }
+            }
+            if (total < 100 * 1024) throw new IOException("download too small");
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static void install(Context c, File apk) throws IOException {
+        PackageInstaller pi = c.getPackageManager().getPackageInstaller();
+        for (PackageInstaller.SessionInfo old : pi.getMySessions()) pi.abandonSession(old.getSessionId());
+        PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        sp.setAppPackageName(c.getPackageName());
+        if (Build.VERSION.SDK_INT >= 31) sp.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        int id = pi.createSession(sp);
+        try (PackageInstaller.Session session = pi.openSession(id)) {
+            try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("TikLive.apk", 0, apk.length())) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                session.fsync(out);
+            }
+            Intent result = new Intent(c, UpdateReceiver.class).setAction(UpdateReceiver.ACTION);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            session.commit(PendingIntent.getBroadcast(c, id, result, flags).getIntentSender());
+        }
+    }
+
+    /** A notification with a tap target, on the channel made for updates. */
+    static void notify(Context c, int id, String title, String text, PendingIntent tap) {
+        NotificationManager nm = c.getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel("update", "Updates", NotificationManager.IMPORTANCE_DEFAULT));
+        nm.notify(id, new android.app.Notification.Builder(c, "update")
+                .setSmallIcon(R.drawable.ic_note)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build());
+    }
+}

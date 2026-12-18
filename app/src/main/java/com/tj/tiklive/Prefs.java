@@ -46,6 +46,10 @@ public final class Prefs {
     public int shareSeq() { return p.getInt("shareSeq", -1); }
     public void setShareSeq(int n) { p.edit().putInt("shareSeq", n).apply(); }
 
+    /** The newest phone version the tablet has already offered to update to (so the question is asked once). */
+    public int updatePrompted() { return p.getInt("updatePrompted", 0); }
+    public void setUpdatePrompted(int v) { p.edit().putInt("updatePrompted", v).apply(); }
+
     public boolean muted() { return p.getBoolean("muted", false); }
     public void setMuted(boolean m) { p.edit().putBoolean("muted", m).apply(); }
 

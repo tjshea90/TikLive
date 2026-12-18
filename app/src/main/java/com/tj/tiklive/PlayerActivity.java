@@ -109,6 +109,7 @@ public final class PlayerActivity extends Activity {
     private volatile boolean started;
     private volatile boolean destroyed;
     private volatile int shareSeq = -1;
+    private int myCode;                        // this app's version number, to compare with the phone's
     private volatile boolean shareFirst = true;   // the next answer from the phone is the first since this screen was made
     private volatile int shareGen;
 
@@ -118,6 +119,7 @@ public final class PlayerActivity extends Activity {
         prefs = new Prefs(this);
         link = new PhoneLink(this);
         shareSeq = prefs.shareSeq();
+        myCode = Updater.installedCode(this);
         keepAwake(false);
         buildUi();
         Diag.log("tablet player opened; phone at " + link.base());
@@ -294,6 +296,7 @@ public final class PlayerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
+        Updater.activityStarted();
         keepAwake(false);
         if (browseOpen) {
             browse.onShow();           // the player is made only when something plays (see playRoom)
@@ -315,6 +318,7 @@ public final class PlayerActivity extends Activity {
         main.removeCallbacks(watchdog);
         shareGen++;
         if (browse != null) browse.onHide();        // no picture work in the background
+        Updater.activityStopped();
         super.onStop();
     }
 
@@ -825,6 +829,8 @@ public final class PlayerActivity extends Activity {
                     JSONObject o = link.get("/wait?since=" + Math.max(0, shareSeq), 30000);
                     if (g != shareGen) return;
                     int seq = o.optInt("seq", 0);
+                    int pv = o.optInt("pv", 0);              // the phone's version number
+                    if (pv > myCode && pv > prefs.updatePrompted()) main.post(() -> offerUpdate(pv));
                     boolean first = shareFirst;
                     shareFirst = false;
                     if (shareSeq < 0) { shareSeq = seq; prefs.setShareSeq(seq); continue; }   // never seen one: only learn where we are
@@ -1019,6 +1025,21 @@ public final class PlayerActivity extends Activity {
         col.addView(check("\nOpen on Browse (instead of playing a random live)", prefs.openOnBrowse(), prefs::setOpenOnBrowse));
         col.addView(check("Show creators I marked ♂ in the LIVE feed and search", prefs.showMarkedMale(), prefs::setShowMarkedMale));
 
+        TextView testText = Ui.text(this, "", 13, 0xFFBBBBBB);
+        Button test = Ui.button(this, "Test the phone", false);
+        test.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); testPhone(testText); });
+        TextView updText = Ui.text(this, "", 13, 0xFFBBBBBB);
+        Button upd = Ui.button(this, "Update TikLive (tablet and phone)", false);
+        upd.setOnClickListener(v -> updateNow(updText, upd));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = Ui.dp(this, 12);
+        col.addView(test, tlp);
+        col.addView(testText);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ulp.topMargin = Ui.dp(this, 8);
+        col.addView(upd, ulp);
+        col.addView(updText);
+
         Button diag = Ui.button(this, "Show log (tablet and phone)", false);
         Button mode = Ui.button(this, "Use this device as the phone helper", false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1060,6 +1081,65 @@ public final class PlayerActivity extends Activity {
                 })
                 .setNegativeButton("Cancel", null).show());
         d.show();
+    }
+
+    /** Settings: is the phone there, which version, how fast. */
+    private void testPhone(TextView out) {
+        out.setText("Asking the phone…");
+        new Thread(() -> {
+            String r;
+            try {
+                long t0 = SystemClock.elapsedRealtime();
+                JSONObject o = link.get("/ping", 5000);
+                long ms = SystemClock.elapsedRealtime() - t0;
+                r = "Phone found at " + link.host() + ": TikLive " + o.optString("version", "?") + ", answered in " + ms + " ms."
+                        + (o.optBoolean("check") ? "\nTikTok wants a check: open TikLive on the phone." : "");
+            } catch (Exception e) {
+                r = "Can't reach the phone at " + link.host() + " (" + e.getMessage() + ").";
+            }
+            final String text = r;
+            main.post(() -> out.setText(text));
+        }, "phone-test").start();
+    }
+
+    /**
+     * Updates this tablet, and asks the phone to do the same (best effort). The tablet always shows Android's install
+     * screen; it cannot install silently. {@code status} is a line in Settings, or null to report with a toast.
+     */
+    private void updateNow(TextView status, Button b) {
+        if (!Updater.mayInstall(this)) {
+            String need = Updater.NEEDS_ALLOW;
+            if (status != null) status.setText(need); else toast(need);
+            if (!Updater.openInstallSettings(this)) toast("This tablet has no settings page for that: Settings, Apps, Special access.");
+            return;
+        }
+        if (b != null) b.setEnabled(false);
+        if (status != null) status.setText("Checking GitHub…");
+        new Thread(() -> {
+            String phone;
+            try {
+                String st = link.get("/update", 5000).optString("state");
+                phone = "checking".equals(st) ? " The phone was asked to update too."
+                        : "allow".equals(st) ? " The phone can't update yet: on the phone open TikLive, press Update, and allow installing."
+                        : "";      // "busy": it was asked a moment ago
+            } catch (Exception e) { phone = " (The phone was not reached, so it was not asked.)"; }
+            final String r = Updater.update(getApplicationContext()) + phone;
+            main.post(() -> {
+                if (b != null) b.setEnabled(true);
+                if (status != null) status.setText(r); else toast(r);
+            });
+        }, "update").start();
+    }
+
+    /** The phone reported a newer TikLive than this one: ask once per version. */
+    private void offerUpdate(int phoneVersion) {
+        if (!started || destroyed || prefs.updatePrompted() >= phoneVersion) return;
+        prefs.setUpdatePrompted(phoneVersion);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Newer TikLive")
+                .setMessage("The phone has a newer version of TikLive. Update this tablet now?")
+                .setPositiveButton("Update", (d, w) -> updateNow(null, null))
+                .setNegativeButton("Later", null).show();
     }
 
     private void showLog() {

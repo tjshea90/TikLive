@@ -18,6 +18,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * The same APK goes on both devices. The first time, it asks which one this is.
@@ -87,6 +88,12 @@ public final class MainActivity extends Activity {
             main.postDelayed(this::refresh, 400);
         });
         col.addView(toggle, wide());
+
+        Button upd = Ui.button(this, "Update TikLive (now " + BuildConfigVersion.name(this) + ")", false);
+        upd.setOnClickListener(v -> updateNow(upd));
+        LinearLayout.LayoutParams ulp = wide();
+        ulp.topMargin = Ui.dp(this, 8);
+        col.addView(upd, ulp);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -177,6 +184,26 @@ public final class MainActivity extends Activity {
         toggle.setText(on ? "Turn helper off" : "Turn helper on");
     }
 
+    /** Checks GitHub for a newer TikLive and installs it (silently on a recent Android, else after one tap). */
+    private void updateNow(Button b) {
+        if (!Updater.mayInstall(this)) {
+            Toast.makeText(this, Updater.NEEDS_ALLOW, Toast.LENGTH_LONG).show();
+            if (!Updater.openInstallSettings(this)) Toast.makeText(this, "No settings page for that on this phone: Settings, Apps, Special access.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final CharSequence label = b.getText();
+        b.setEnabled(false);
+        b.setText("Checking GitHub…");
+        new Thread(() -> {
+            String r = Updater.update(getApplicationContext());
+            main.post(() -> {
+                b.setEnabled(true);
+                b.setText(label);
+                Toast.makeText(this, r, Toast.LENGTH_LONG).show();
+            });
+        }, "update").start();
+    }
+
     /** Takes the TikTok page off the screen (it stays loaded for the helper, or is closed when the helper is off). */
     private void hidePage() {
         TikTokBridge.get(this).detach();
@@ -186,12 +213,15 @@ public final class MainActivity extends Activity {
         pageBtn.setText("Show TikTok page");
     }
 
+    @Override protected void onStart() { super.onStart(); Updater.activityStarted(); }
+
     @Override protected void onResume() { super.onResume(); main.post(tick); }
     @Override protected void onPause() { main.removeCallbacks(tick); super.onPause(); }
 
     /** Leaving the screen with the page still attached would keep it running (and loading pictures) for good. */
     @Override protected void onStop() {
         if (pageBox != null && pageBox.getVisibility() == View.VISIBLE) hidePage();
+        Updater.activityStopped();
         super.onStop();
     }
 
