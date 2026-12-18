@@ -1,0 +1,62 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.tj.tiklive'
+    compileSdk 35
+
+    def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+    def versionBase = (project.findProperty('versionBase') ?: '1.0')
+
+    defaultConfig {
+        applicationId 'com.tj.tiklive'
+        minSdk 29          // the tablet is Android 10 (API 29)
+        // 34 on purpose (as LinkMeter and FastWifi): no forced edge-to-edge, and below 37, where
+        // ACCESS_LOCAL_NETWORK would block the tablet -> phone helper link (port 8833) until granted.
+        targetSdk 34
+        versionCode runNumber
+        versionName "${versionBase}.${runNumber}"
+    }
+
+    // A fixed key kept in the repo, so every build installs as an update over the previous one. Sideload only.
+    signingConfigs {
+        fixed {
+            storeFile file('tiklive.keystore')
+            storePassword 'tiklive'
+            keyAlias 'tiklive'
+            keyPassword 'tiklive'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.fixed
+        }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            signingConfig signingConfigs.fixed
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+// Media3 (ExoPlayer): hardware MediaCodec playback of FLV and HLS. Nothing else: the tablet has 2 GB.
+dependencies {
+    implementation 'androidx.media3:media3-exoplayer:1.5.1'
+    implementation 'androidx.media3:media3-exoplayer-hls:1.5.1'
+    implementation 'androidx.webkit:webkit:1.12.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}

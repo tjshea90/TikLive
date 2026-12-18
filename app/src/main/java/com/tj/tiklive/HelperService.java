@@ -1,0 +1,273 @@
+package com.tj.tiklive;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Phone only. A small HTTP server on port 8833 (LinkMeter uses 8765-8767 and FastWifi 8797) that the tablet asks
+ * for the LIVE feed, search results and single lives, plus a queue of lives shared from the phone's TikTok app.
+ * Only addresses on the local network may use it.
+ */
+public final class HelperService extends Service {
+    public static final int PORT = 8833;
+    private static final String CHANNEL = "helper";
+    private static final int NOTE_ID = 1;
+
+    private static volatile HelperService running;
+    private static final Object SHARE_LOCK = new Object();
+    private static int shareSeq;
+    private static String shareTarget = "";
+    private static Room shareRoom;
+    public static final AtomicInteger served = new AtomicInteger();
+    public static volatile String lastClient = "";
+
+    private ServerSocket server;
+    private ExecutorService pool;
+    private Thread acceptor;
+    private PowerManager.WakeLock wake;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private TikTokBridge bridge;
+
+    public static boolean isRunning() { return running != null; }
+
+    public static void start(Context c) {
+        Intent i = new Intent(c, HelperService.class);
+        c.startForegroundService(i);
+    }
+
+    public static void stop(Context c) { c.stopService(new Intent(c, HelperService.class)); }
+
+    /** From the share screen: the tablet plays this next. */
+    public static void share(String target, Room room) {
+        synchronized (SHARE_LOCK) {
+            shareSeq++;
+            shareTarget = target;
+            shareRoom = room;
+            SHARE_LOCK.notifyAll();
+        }
+        Diag.log("shared to tablet: " + target);
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        bridge = TikTokBridge.get(this);
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Tablet helper", NotificationManager.IMPORTANCE_LOW));
+        Notification n = note("Ready for the tablet");
+        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        else startForeground(NOTE_ID, n);
+        PowerManager pm = getSystemService(PowerManager.class);
+        wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TikLive:helper");
+        wake.setReferenceCounted(false);
+        pool = Executors.newFixedThreadPool(6);
+        acceptor = new Thread(this::acceptLoop, "helper-accept");
+        acceptor.start();
+        running = this;
+        main.postDelayed(tick, 60_000);
+        Diag.log("helper started on port " + PORT);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) { return START_STICKY; }
+
+    @Override
+    public void onDestroy() {
+        running = null;
+        main.removeCallbacks(tick);
+        try { if (server != null) server.close(); } catch (Exception ignored) { }
+        if (pool != null) pool.shutdownNow();
+        if (wake != null && wake.isHeld()) wake.release();
+        bridge.destroy();
+        Diag.log("helper stopped");
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) { return null; }
+
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            bridge.idleCheck();
+            update();
+            main.postDelayed(this, 60_000);
+        }
+    };
+
+    private void update() {
+        String text = bridge.captcha()
+                ? "TikTok wants a check. Open TikLive on the phone."
+                : "Ready for the tablet · " + served.get() + " requests · " + bridge.feedSize() + " lives found";
+        getSystemService(NotificationManager.class).notify(NOTE_ID, note(text));
+    }
+
+    private Notification note(String text) {
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_note)
+                .setContentTitle("TikLive helper")
+                .setContentText(text)
+                .setContentIntent(open)
+                .setOngoing(true)
+                .build();
+    }
+
+    // ---------------------------------------------------------------- the tiny server
+
+    private void acceptLoop() {
+        try {
+            server = new ServerSocket();
+            server.setReuseAddress(true);
+            server.bind(new InetSocketAddress(PORT));
+        } catch (Exception e) {
+            Diag.log("port " + PORT + " busy: " + e.getMessage());
+            main.post(() -> getSystemService(NotificationManager.class).notify(NOTE_ID, note("Port " + PORT + " is busy. Restart the phone.")));
+            return;
+        }
+        while (!server.isClosed()) {
+            try {
+                Socket s = server.accept();
+                InetAddress a = s.getInetAddress();
+                if (!(a.isSiteLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress())) { s.close(); continue; }
+                pool.execute(() -> handle(s));
+            } catch (Exception e) {
+                if (!server.isClosed()) Diag.log("accept: " + e);
+            }
+        }
+    }
+
+    private void handle(Socket s) {
+        try (Socket sock = s) {
+            sock.setSoTimeout(15000);
+            BufferedReader in = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
+            String line = in.readLine();
+            if (line == null) return;
+            String h;
+            while ((h = in.readLine()) != null && !h.isEmpty()) { /* headers are not needed */ }
+            String[] parts = line.split(" ");
+            if (parts.length < 2) return;
+            Uri u = Uri.parse("http://x" + parts[1]);
+            String path = u.getPath() == null ? "/" : u.getPath();
+            if (!"/wait".equals(path)) {
+                served.incrementAndGet();
+                lastClient = sock.getInetAddress().getHostAddress();
+                wake.acquire(10 * 60 * 1000L);
+            }
+            sock.setSoTimeout(0);
+            String body;
+            String type = "application/json";
+            switch (path) {
+                case "/ping": body = new JSONObject().put("ok", true).put("app", "tiklive")
+                        .put("version", BuildConfigVersion.name(this)).put("check", bridge.captcha()).toString(); break;
+                case "/feed": body = rooms(bridge.feed(num(u, "from", 0), num(u, "n", 8), 20000)); break;
+                case "/search": body = search(u); break;
+                case "/room": body = room(u.getQueryParameter("t")); break;
+                case "/wait": body = waitShare(num(u, "since", 0)); break;
+                case "/diag":
+                    type = "text/plain";
+                    body = "state: " + bridge.state() + "\ncheck: " + bridge.captcha() + "\nfeed: " + bridge.feedSize()
+                            + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog:\n" + Diag.dump();
+                    break;
+                default: body = err("unknown " + path);
+            }
+            byte[] b = body.getBytes(StandardCharsets.UTF_8);
+            OutputStream out = sock.getOutputStream();
+            out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " + b.length
+                    + "\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+            out.write(b);
+            out.flush();
+        } catch (Exception e) {
+            Diag.log("request failed: " + e);
+        }
+        if (Looper.myLooper() == null) main.post(this::update);
+    }
+
+    private String search(Uri u) throws Exception {
+        String q = u.getQueryParameter("q");
+        if (q == null || q.trim().isEmpty()) return err("empty search");
+        q = q.trim();
+        List<Room> r = bridge.search(q, num(u, "from", 0), num(u, "n", 8), 18000);
+        if (r.isEmpty() && num(u, "from", 0) == 0) {
+            // Search found nothing (or TikTok wants a login for it): try the words as a @name.
+            String name = Prefs.cleanUser(q.replace(" ", ""));
+            try {
+                Room one = TikTokApi.byUser(name);
+                if (one.isLive()) r.add(one);
+            } catch (Exception ignored) { }
+        }
+        return rooms(r);
+    }
+
+    private String room(String t) throws Exception {
+        if (t == null || t.isEmpty()) return err("no live named");
+        Room r = null;
+        String why = "";
+        try { r = TikTokApi.resolve(t); } catch (Exception e) { why = e.getMessage(); }
+        if ((r == null || (r.status == 2 && !r.hasStreams())) && t.startsWith("@")) {
+            Room p = bridge.profile(t.substring(1), 15000);
+            if (p != null) r = p;
+        }
+        if (r == null) return err(why == null || why.isEmpty() ? "TikTok did not answer" : why);
+        JSONArray a = new JSONArray().put(r.toJson());
+        return new JSONObject().put("ok", true).put("rooms", a).toString();
+    }
+
+    private String waitShare(int since) throws Exception {
+        long end = System.currentTimeMillis() + 25000;
+        synchronized (SHARE_LOCK) {
+            while (shareSeq <= since && System.currentTimeMillis() < end) {
+                SHARE_LOCK.wait(Math.max(1, end - System.currentTimeMillis()));
+            }
+            JSONObject o = new JSONObject().put("ok", true).put("seq", shareSeq);
+            if (shareSeq > since) {
+                o.put("target", shareTarget);
+                if (shareRoom != null) o.put("room", shareRoom.toJson());
+            }
+            return o.toString();
+        }
+    }
+
+    private static String rooms(List<Room> list) throws Exception {
+        JSONArray a = new JSONArray();
+        for (Room r : list) a.put(r.toJson());
+        return new JSONObject().put("ok", true).put("rooms", a).toString();
+    }
+
+    private static String err(String m) {
+        try { return new JSONObject().put("ok", false).put("error", m).toString(); }
+        catch (Exception e) { return "{\"ok\":false}"; }
+    }
+
+    private static int num(Uri u, String k, int def) {
+        try { return Integer.parseInt(u.getQueryParameter(k)); } catch (Exception e) { return def; }
+    }
+}

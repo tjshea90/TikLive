@@ -1,0 +1,158 @@
+package com.tj.tiklive;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Lookups TikTok answers without a login or a signature (as used by the open-source TikTok LIVE libraries):
+ * api-live/user/room by @name, webcast room/info by room id, and the @name/live page's SIGI_STATE as a fallback.
+ * These are cheap JSON reads, so the tablet runs them itself; the browsing feed and search need the phone helper.
+ */
+public final class TikTokApi {
+    private static final int TIMEOUT = 10000;
+    private static final String WEB = "https://www.tiktok.com";
+    private static final String WEBCAST = "https://webcast.tiktok.com/webcast";
+    private static final String BASE_PARAMS = "aid=1988&app_name=tiktok_web&device_platform=web_pc&app_language=en"
+            + "&browser_language=en-US&browser_name=Mozilla&browser_platform=Win32&cookie_enabled=true"
+            + "&browser_online=true&user_is_login=false&webcast_language=en";
+
+    private TikTokApi() {}
+
+    /** A room for this @name: live with addresses, or status 4 when not live. Throws when TikTok would not say. */
+    public static Room byUser(String user) throws Exception {
+        user = Prefs.cleanUser(user);
+        if (user.isEmpty()) throw new IllegalArgumentException("no name");
+        Exception first = null;
+        try {
+            Net.Resp r = Net.get(WEB + "/api-live/user/room/?" + BASE_PARAMS + "&uniqueId=" + Net.enc(user)
+                    + "&sourceType=54", TIMEOUT, true);
+            JSONObject j = new JSONObject(r.body);
+            if ("user_not_found".equals(j.optString("message"))) throw new IllegalStateException("No such TikTok name");
+            JSONObject data = j.optJSONObject("data");
+            Room room = data == null ? null : Room.parseAny(data);
+            if (room != null) {
+                if (room.user.isEmpty()) room.user = user;
+                if (room.status == 2 && !room.hasStreams() && !room.roomId.isEmpty()) {
+                    Room full = byRoomId(room.roomId);
+                    if (full.hasStreams()) return keepNames(full, room);
+                }
+                Diag.log("api-live @" + user + ": status " + room.status + ", " + room.streams.size() + " streams");
+                if (room.status != 0) return room;
+            } else {
+                Diag.log("api-live @" + user + ": " + r.code + " " + trim(r.body));
+            }
+        } catch (IllegalStateException e) {
+            throw e;
+        } catch (Exception e) {
+            first = e;
+            Diag.log("api-live @" + user + " failed: " + e);
+        }
+        Room page = fromLivePage(user);
+        if (page != null) return page;
+        if (first != null) throw first;
+        throw new IllegalStateException("TikTok did not answer for @" + user);
+    }
+
+    public static Room byRoomId(String roomId) throws Exception {
+        Net.Resp r = Net.get(WEBCAST + "/room/info/?" + BASE_PARAMS + "&room_id=" + Net.enc(roomId), TIMEOUT, true);
+        JSONObject j = new JSONObject(r.body);
+        JSONObject data = j.optJSONObject("data");
+        Room room = data == null ? null : Room.parseAny(data);
+        if (room == null) {
+            Diag.log("room/info " + roomId + ": " + r.code + " " + trim(r.body));
+            throw new IllegalStateException("TikTok gave no details for that live");
+        }
+        if (room.roomId.isEmpty()) room.roomId = roomId;
+        Diag.log("room/info " + roomId + ": status " + room.status + ", " + room.streams.size() + " streams");
+        return room;
+    }
+
+    /** True/false per room id, from webcast room/check_alive; null when TikTok would not say. */
+    public static JSONArray checkAlive(String commaIds) {
+        try {
+            Net.Resp r = Net.get(WEBCAST + "/room/check_alive/?" + BASE_PARAMS + "&room_ids=" + Net.enc(commaIds),
+                    TIMEOUT, true);
+            return new JSONObject(r.body).optJSONArray("data");
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static Room fromLivePage(String user) {
+        try {
+            Net.Resp r = Net.get(WEB + "/@" + Net.enc(user) + "/live", TIMEOUT, true);
+            Matcher m = Pattern.compile("<script id=\"SIGI_STATE\" type=\"application/json\">(.*?)</script>",
+                    Pattern.DOTALL).matcher(r.body);
+            if (!m.find()) {
+                Diag.log("live page @" + user + ": " + r.code + ", no SIGI_STATE"
+                        + (r.body.contains("captcha") ? " (captcha)" : ""));
+                return null;
+            }
+            JSONObject sigi = new JSONObject(m.group(1));
+            JSONObject info = sigi.optJSONObject("LiveRoom");
+            if (info != null) info = info.optJSONObject("liveRoomUserInfo");
+            Room room = Room.parseAny(info);
+            if (room == null) return null;
+            if (room.user.isEmpty()) room.user = user;
+            if (room.status == 2 && !room.hasStreams() && !room.roomId.isEmpty()) {
+                try { return keepNames(byRoomId(room.roomId), room); } catch (Exception ignored) { }
+            }
+            Diag.log("live page @" + user + ": status " + room.status + ", " + room.streams.size() + " streams");
+            return room;
+        } catch (Exception e) {
+            Diag.log("live page @" + user + " failed: " + e);
+            return null;
+        }
+    }
+
+    private static Room keepNames(Room full, Room names) {
+        if (full.user.isEmpty()) full.user = names.user;
+        if (full.nick.isEmpty()) full.nick = names.nick;
+        if (full.title.isEmpty()) full.title = names.title;
+        if (full.viewers < 0) full.viewers = names.viewers;
+        if (full.status == 0) full.status = names.status;
+        return full;
+    }
+
+    /** What a shared text or link points at: a {@code @name} or a {@code #roomId}, or "" when nothing fits. */
+    public static String targetFromText(String text) throws Exception {
+        if (text == null) return "";
+        Matcher m = Pattern.compile("https?://[^\\s]+").matcher(text);
+        String url = m.find() ? m.group() : "";
+        if (url.isEmpty()) {
+            String u = Prefs.cleanUser(text);
+            return u.matches("[A-Za-z0-9._]{2,}") ? "@" + u : "";
+        }
+        String t = targetFromUrl(url);
+        if (!t.isEmpty()) return t;
+        if (url.contains("tiktok.com")) {          // vm.tiktok.com / vt.tiktok.com short links
+            String fin = Net.finalUrl(url, TIMEOUT);
+            Diag.log("share link went to " + fin);
+            return targetFromUrl(fin);
+        }
+        return "";
+    }
+
+    static String targetFromUrl(String url) {
+        Matcher room = Pattern.compile("[?&](?:room_id|roomId)=(\\d{6,})").matcher(url);
+        if (room.find()) return "#" + room.group(1);
+        Matcher user = Pattern.compile("tiktok\\.com/@([A-Za-z0-9._]+)").matcher(url);
+        if (user.find()) return "@" + user.group(1);
+        return "";
+    }
+
+    /** "@name" or "#roomId" to a room. */
+    public static Room resolve(String target) throws Exception {
+        if (target.startsWith("#")) return byRoomId(target.substring(1));
+        return byUser(target.startsWith("@") ? target.substring(1) : target);
+    }
+
+    private static String trim(String s) {
+        if (s == null) return "";
+        s = s.replace('\n', ' ');
+        return s.length() > 160 ? s.substring(0, 160) + "..." : s;
+    }
+}

@@ -1,0 +1,29 @@
+# TikLive handoff (read this first)
+
+## State (2026-12-18)
+- DONE, untested on devices and against TikTok: the whole first version (phone helper + tablet player, feed,
+  search, @name, favorites, share-from-phone, settings, log). Builds only on GitHub Actions (no Android SDK in the
+  Claude container; dl.google.com is blocked there).
+- Repo is PRIVATE: GitHub refused a visibility change through the Claude proxy. Tj switches it in
+  Settings → Danger Zone → Change visibility.
+
+## How it works
+- `TikTokBridge` (phone): hidden signed-out WebView on tiktok.com/live and /search/live?q=. `assets/bridge.js`
+  hooks fetch/XHR at document start and hands every room object with stream addresses to Java. "More" scrolls,
+  presses ArrowDown, and replays the page's last webcast feed URL through the page (so TikTok's page signs it).
+- `TikTokApi` (phone): unsigned lookups for one @name (api-live/user/room → webcast room/info → @user/live page).
+- `HelperService` (phone): foreground service, HTTP on port 8833 (LinkMeter uses 8765-8767, FastWifi 8797):
+  /ping /feed?from=&n= /search?q=&from=&n= /room?t=@name|#roomId /wait?since= (shares) /diag.
+- `PlayerActivity` (tablet): Media3 ExoPlayer, FLV first (H.264 only), HLS fallback; sources ordered by
+  `Room.sources(quality)`; stall >12 s or error → next source → fresh lookup → skip. Speeds up 8% to catch up
+  when more than 5 s behind.
+- `Room`: parses every TikTok shape seen; `RoomTest` covers it.
+
+## Next
+1. Tj installs the release on both devices and reports. The log (tablet ⚙ → Show log) has both devices' logs.
+2. Most likely first problems: TikTok's logged-out web feed may not load in the hidden page (check `seen` list in
+   /diag), or FLV streams refuse without some header (then HLS should play).
+
+## Resume
+`git log --oneline -5`, read this file, then the newest Actions run:
+`gh api repos/tjshea90/TikLive/actions/runs?per_page=3`.
