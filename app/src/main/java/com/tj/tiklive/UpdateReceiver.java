@@ -10,7 +10,7 @@ import android.widget.Toast;
 
 /**
  * Two jobs: the installer's answer to an update this app started, and (phone) bringing the helper back after the
- * app was replaced by an update, which stops its process.
+ * app was replaced by an update, which stops its process, or after the phone restarts (so the tablet can wake it).
  */
 public final class UpdateReceiver extends BroadcastReceiver {
     static final String ACTION = "com.tj.tiklive.INSTALL_RESULT";
@@ -19,7 +19,7 @@ public final class UpdateReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent i) {
         String a = i.getAction();
-        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) { restartHelper(c); return; }
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a) || Intent.ACTION_BOOT_COMPLETED.equals(a)) { restartHelper(c); return; }
         if (!ACTION.equals(a)) return;
 
         int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);

@@ -308,10 +308,21 @@ public final class PlayerActivity extends Activity {
             loadList(kind, query);
         }
         startShareWatch();
+        tellPhone("/wake");            // the phone helper opens its TikTok page now, so lives come quickly
+    }
+
+    /** Wakes the phone helper or lets it sleep (it sleeps a minute after /sleep unless the tablet asks again). */
+    private void tellPhone(String path) {
+        try {
+            bg.execute(() -> {
+                try { link.get(path, 5000); } catch (Exception e) { Diag.log("phone " + path + ": " + e.getMessage()); }
+            });
+        } catch (RuntimeException ignored) { /* shutting down */ }
     }
 
     @Override
     protected void onStop() {
+        tellPhone("/sleep");           // TikLive left the screen: the phone closes its TikTok page and rests
         started = false;
         playGen++;
         if (player != null) { player.release(); player = null; }

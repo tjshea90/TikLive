@@ -55,6 +55,17 @@ Deliberately NOT done: opSeq/"busy" (it would break feed paging after a profile 
 (kept 5), tiktok-host check on lastFeedUrl, Shizuku (phone is Android 17), live chat, automatic gender, signing-key
 rotation (key is public in the repo), pairing token.
 
+## Tablet wakes and rests the phone helper (Tj, 2026-12-18) - released, NOT tested on devices
+Tj: "the app on my tablet can start and stop the helper on the phone remotely over the hotspot ... without altering
+any other parts". Nothing can start a phone app from the network unless something there already listens, so the
+helper's foreground service (the listener, port 8833) stays on; "off" is **asleep**: TikTok page destroyed, wake lock
+released, notification says Asleep. Tablet `PlayerActivity.onStart` sends `/wake` (also preloads the LIVE page),
+`onStop` sends `/sleep` (phone sleeps after 60 s unless the tablet asks again). Any request wakes it; 3 minutes with no
+request (the tablet's `/wait` poll comes every ~25 s while open) puts it to sleep. Boot starts the helper
+(`UpdateReceiver` BOOT_COMPLETED). The phone screen asks once to let TikLive ignore battery optimisation (keeps the
+listener's network in Doze). Shizuku not used. "Turn helper off" on the phone still stops it fully (then the tablet
+cannot wake it).
+
 ## How it works
 - `TikTokBridge` (phone): hidden signed-out WebView on tiktok.com/live and /search/live?q=. `assets/bridge.js`
   hooks fetch/XHR at document start and hands every room object with stream addresses to Java. "More" scrolls,

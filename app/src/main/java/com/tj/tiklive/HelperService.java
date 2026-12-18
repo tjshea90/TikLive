@@ -65,7 +65,18 @@ public final class HelperService extends Service {
     private TikTokBridge bridge;
     private String lastNote = "";
 
+    // Asleep: the TikTok page is closed and nothing holds the phone awake; only the listener waits for the tablet.
+    // The tablet wakes the helper when TikLive opens there (/wake, or any request) and puts it to sleep when TikLive
+    // closes there (/sleep, after a minute's grace). Three minutes without hearing from the tablet does the same.
+    private static volatile boolean asleep;
+    private volatile long lastTablet = SystemClock.elapsedRealtime();
+    private static final long SLEEP_GRACE_MS = 60_000, NO_TABLET_MS = 3 * 60_000;
+    private final Runnable sleepNow = this::goToSleep;
+
     public static boolean isRunning() { return running != null; }
+
+    /** On, but resting until the tablet opens TikLive. */
+    public static boolean isAsleep() { return running != null && asleep; }
 
     /** Another app holds the port, so the tablet cannot connect even though the helper is on. */
     public static boolean portBusy() { return portBusy; }
@@ -106,6 +117,7 @@ public final class HelperService extends Service {
         acceptor = new Thread(this::acceptLoop, "helper-accept");
         acceptor.start();
         running = this;
+        asleep = false;
         main.postDelayed(tick, 60_000);
         Diag.log("helper started on port " + PORT);
     }
@@ -118,6 +130,7 @@ public final class HelperService extends Service {
         running = null;
         stopping = true;
         main.removeCallbacks(tick);
+        main.removeCallbacks(sleepNow);
         try { if (server != null) server.close(); } catch (Exception ignored) { }
         if (pool != null) pool.shutdownNow();
         if (wake != null && wake.isHeld()) wake.release();
@@ -132,6 +145,10 @@ public final class HelperService extends Service {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             bridge.idleCheck();
+            if (!asleep && SystemClock.elapsedRealtime() - lastTablet > NO_TABLET_MS) {
+                Diag.log("no word from the tablet for 3 minutes");
+                goToSleep();
+            }
             update();
             main.postDelayed(this, 60_000);
         }
@@ -141,6 +158,8 @@ public final class HelperService extends Service {
         if (running != this) return;
         String text = portBusy
                 ? "Port " + PORT + " is busy. Restart the phone."
+                : asleep
+                ? "Asleep. It wakes when you open TikLive on the tablet."
                 : bridge.captcha()
                 ? "TikTok wants a check. Open TikLive on the phone."
                 : "Ready for the tablet · " + served.get() + " requests · " + bridge.feedSize() + " lives found";
@@ -208,6 +227,7 @@ public final class HelperService extends Service {
             if (parts.length < 2) return;
             Uri u = Uri.parse("http://x" + parts[1]);
             String path = u.getPath() == null ? "/" : u.getPath();
+            tabletSeen(path);
             if (!"/wait".equals(path)) {
                 served.incrementAndGet();
                 lastClient = sock.getInetAddress().getHostAddress();
@@ -221,12 +241,21 @@ public final class HelperService extends Service {
             switch (path) {
                 case "/ping": body = new JSONObject().put("ok", true).put("app", "tiklive")
                         .put("version", BuildConfigVersion.name(this)).put("code", Updater.installedCode(this))
-                        .put("check", bridge.captcha()).toString(); break;
+                        .put("check", bridge.captcha()).put("asleep", asleep).toString(); break;
                 case "/feed":
                     body = stopped() ? err("the helper is stopping") : rooms(bridge.feed(from(u), count(u), 20000));
                     break;
                 case "/search": body = stopped() ? err("the helper is stopping") : search(u); break;
                 case "/room": body = room(u.getQueryParameter("t")); break;
+                case "/wake":
+                    wakeUp(true);
+                    body = new JSONObject().put("ok", true).toString();
+                    break;
+                case "/sleep":
+                    main.removeCallbacks(sleepNow);
+                    main.postDelayed(sleepNow, SLEEP_GRACE_MS);
+                    body = new JSONObject().put("ok", true).toString();
+                    break;
                 case "/wait": body = waitShare(num(u, "since", 0)); break;
                 case "/update": body = new JSONObject().put("ok", true).put("state", Updater.askFromHelper(this)).toString(); break;
                 case "/diag":
@@ -266,6 +295,34 @@ public final class HelperService extends Service {
     }
 
     /** True once the service is being stopped: no new page loads then (they would build a WebView nothing closes). */
+    /** Every request is the tablet in use: it cancels a pending sleep and wakes a sleeping helper. */
+    private void tabletSeen(String path) {
+        lastTablet = SystemClock.elapsedRealtime();
+        if ("/sleep".equals(path)) return;
+        main.removeCallbacks(sleepNow);
+        if (asleep && !"/wake".equals(path)) wakeUp(false);
+    }
+
+    /** TikLive opened on the tablet: back to work, and open the LIVE page early so the first lives come quickly. */
+    private void wakeUp(boolean preload) {
+        boolean was = asleep;
+        asleep = false;
+        if (was) Diag.log("helper woken by the tablet");
+        if (preload && !stopped()) bridge.showLive(false);
+        main.post(this::update);
+    }
+
+    /** TikLive closed on the tablet: close the TikTok page and let the phone sleep. The listener stays. */
+    private void goToSleep() {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(this::goToSleep); return; }
+        if (asleep || running != this) return;
+        asleep = true;
+        if (!bridge.shown()) bridge.destroy();     // the page stays only while someone looks at it on the phone
+        if (wake != null && wake.isHeld()) wake.release();
+        Diag.log("helper asleep until the tablet opens TikLive");
+        update();
+    }
+
     private boolean stopped() { return stopping || Thread.currentThread().isInterrupted(); }
 
     private String search(Uri u) throws Exception {

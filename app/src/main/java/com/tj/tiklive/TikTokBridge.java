@@ -230,6 +230,9 @@ public final class TikTokBridge {
         });
     }
 
+    /** True while the page is on the phone's screen (Show TikTok page). */
+    public boolean shown() { return web != null && web.getParent() != null; }
+
     public void destroy() {
         runOnMain(() -> {
             if (web != null) {

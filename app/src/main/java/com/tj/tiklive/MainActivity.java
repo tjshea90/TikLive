@@ -73,6 +73,7 @@ public final class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
         if (prefs.helperOn() && !HelperService.isRunning()) HelperService.start(this);
+        askBatteryOnce();
 
         LinearLayout col = column();
         col.addView(Ui.text(this, "TikLive helper", 26, Color.WHITE));
@@ -171,6 +172,23 @@ public final class MainActivity extends Activity {
         @Override public void run() { refresh(); main.postDelayed(this, 2000); }
     };
 
+    /**
+     * The tablet wakes the helper over the hotspot, so its small listener must stay alive while the phone sleeps.
+     * Asks once to let TikLive run in the background (Android otherwise cuts its network and may stop it).
+     */
+    private void askBatteryOnce() {
+        android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+        android.content.SharedPreferences sp = getSharedPreferences("tiklive", MODE_PRIVATE);
+        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName()) || sp.getBoolean("askedBattery", false)) return;
+        sp.edit().putBoolean("askedBattery", true).apply();
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    android.net.Uri.parse("package:" + getPackageName())));
+        } catch (RuntimeException e) {
+            Diag.log("battery setting screen missing: " + e);
+        }
+    }
+
     private void refresh() {
         if (status == null) return;
         boolean on = HelperService.isRunning();
@@ -178,6 +196,7 @@ public final class MainActivity extends Activity {
         String s = on ? "On · " + HelperService.served.get() + " requests from the tablet"
                 + (HelperService.lastClient.isEmpty() ? "" : " (" + HelperService.lastClient + ")")
                 : "Off. The tablet can't find lives while this is off.";
+        if (on && HelperService.isAsleep()) s += "\nAsleep: it wakes by itself when you open TikLive on the tablet.";
         if (on && HelperService.portBusy()) s += "\nPort " + HelperService.PORT + " is busy, so the tablet can't connect. Restart the phone.";
         if (on && br.captcha()) s += "\nTikTok wants a check: tap Show TikTok page.";
         status.setText(s);
