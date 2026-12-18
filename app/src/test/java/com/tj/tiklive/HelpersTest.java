@@ -37,6 +37,13 @@ public class HelpersTest {
         assertEquals("@amy", TikTokApi.targetFromText("amy"));
     }
 
+    @Test public void lookupBudgetIsCappedByTheDeadline() throws Exception {
+        assertEquals(10000, TikTokApi.budget(60000));      // plenty of time: the usual 10 s
+        assertEquals(4000, TikTokApi.budget(4000));        // little left: only that much
+        try { TikTokApi.budget(1000); org.junit.Assert.fail("should give up"); }
+        catch (java.io.IOException e) { assertEquals("TikTok is slow", e.getMessage()); }
+    }
+
     @Test public void viewersText() {
         assertEquals("999", Room.viewersText(999));
         assertEquals("1.5K", Room.viewersText(1500));

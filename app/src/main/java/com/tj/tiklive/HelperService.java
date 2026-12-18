@@ -14,6 +14,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,6 +51,7 @@ public final class HelperService extends Service {
     private static int shareSeq = (int) (System.currentTimeMillis() / 1000L);
     private static String shareTarget = "";
     private static Room shareRoom;
+    private static long shareAt;                       // System.currentTimeMillis() of the last share, 0 when none
     public static final AtomicInteger served = new AtomicInteger();
     public static volatile String lastClient = "";
     private static volatile boolean portBusy;
@@ -81,6 +83,7 @@ public final class HelperService extends Service {
             shareSeq++;
             shareTarget = target;
             shareRoom = room;
+            shareAt = System.currentTimeMillis();
             SHARE_LOCK.notifyAll();
         }
         Diag.log("shared to tablet: " + target);
@@ -208,7 +211,9 @@ public final class HelperService extends Service {
             if (!"/wait".equals(path)) {
                 served.incrementAndGet();
                 lastClient = sock.getInetAddress().getHostAddress();
-                wake.acquire(10 * 60 * 1000L);
+                // Only real work keeps the phone awake, and only for as long as such work can take (the tablet gives
+                // up on a request well before 2 minutes). /ping, /diag and unknown paths used to hold it for 10.
+                if (path.equals("/feed") || path.equals("/search") || path.equals("/room")) wake.acquire(2 * 60 * 1000L);
             }
             sock.setSoTimeout(0);
             String body;
@@ -216,8 +221,10 @@ public final class HelperService extends Service {
             switch (path) {
                 case "/ping": body = new JSONObject().put("ok", true).put("app", "tiklive")
                         .put("version", BuildConfigVersion.name(this)).put("check", bridge.captcha()).toString(); break;
-                case "/feed": body = rooms(bridge.feed(num(u, "from", 0), num(u, "n", 8), 20000)); break;
-                case "/search": body = search(u); break;
+                case "/feed":
+                    body = stopped() ? err("the helper is stopping") : rooms(bridge.feed(from(u), count(u), 20000));
+                    break;
+                case "/search": body = stopped() ? err("the helper is stopping") : search(u); break;
                 case "/room": body = room(u.getQueryParameter("t")); break;
                 case "/wait": body = waitShare(num(u, "since", 0)); break;
                 case "/diag":
@@ -256,16 +263,21 @@ public final class HelperService extends Service {
         }
     }
 
+    /** True once the service is being stopped: no new page loads then (they would build a WebView nothing closes). */
+    private boolean stopped() { return stopping || Thread.currentThread().isInterrupted(); }
+
     private String search(Uri u) throws Exception {
         String q = u.getQueryParameter("q");
         if (q == null || q.trim().isEmpty()) return err("empty search");
         q = q.trim();
-        List<Room> r = bridge.search(q, num(u, "from", 0), num(u, "n", 8), 18000);
-        if (r.isEmpty() && num(u, "from", 0) == 0) {
+        // The tablet waits 40 s for a search: the page gets 18 s, the @name fallback only what is left of 32 s.
+        long deadline = SystemClock.elapsedRealtime() + 32000;
+        List<Room> r = bridge.search(q, from(u), count(u), 18000);
+        if (r.isEmpty() && from(u) == 0 && !stopped() && deadline - SystemClock.elapsedRealtime() >= 5000) {
             // Search found nothing (or TikTok wants a login for it): try the words as a @name.
             String name = Prefs.cleanUser(q.replace(" ", ""));
             try {
-                Room one = TikTokApi.byUser(name);
+                Room one = TikTokApi.byUser(name, deadline);
                 if (one.isLive()) r.add(one);
             } catch (Exception ignored) { }
         }
@@ -276,12 +288,18 @@ public final class HelperService extends Service {
         if (t == null || t.isEmpty()) return err("no live named");
         Room r = null;
         String why = "";
-        try { r = TikTokApi.resolve(t); }
+        // The tablet waits 35 s for a lookup. Stop asking TikTok before that, so the phone's answer ("TikTok is
+        // slow") arrives in time instead of the tablet reporting a phone that is in fact fine.
+        long deadline = SystemClock.elapsedRealtime() + 28000;
+        try { r = TikTokApi.resolve(t, deadline); }
         catch (TikTokApi.NotFound e) { return err(e.getMessage()); }     // no such account: nothing to look for on its page
         catch (Exception e) { why = e.getMessage(); }
         if ((r == null || (r.status == 2 && !r.hasStreams())) && t.startsWith("@")) {
-            Room p = bridge.profile(t.substring(1), 15000);
-            if (p != null) r = p;
+            long rest = deadline - SystemClock.elapsedRealtime();
+            if (rest > 4000 && !stopped()) {
+                Room p = bridge.profile(t.substring(1), Math.min(15000, rest - 1000));
+                if (p != null) r = p;
+            }
         }
         if (r == null) return err(why == null || why.isEmpty() ? "TikTok did not answer" : why);
         JSONArray a = new JSONArray().put(r.toJson());
@@ -298,6 +316,7 @@ public final class HelperService extends Service {
             if (shareSeq > since) {
                 o.put("target", shareTarget);
                 if (shareRoom != null) o.put("room", shareRoom.toJson());
+                if (shareAt > 0) o.put("age", (System.currentTimeMillis() - shareAt) / 1000L);   // seconds since the share
             }
             return o.toString();
         }
@@ -313,6 +332,10 @@ public final class HelperService extends Service {
         try { return new JSONObject().put("ok", false).put("error", m).toString(); }
         catch (Exception e) { return "{\"ok\":false}"; }
     }
+
+    /** Paging numbers from the tablet, kept in range: a negative start or a huge page never reaches the page code. */
+    private static int from(Uri u) { return Math.max(0, num(u, "from", 0)); }
+    private static int count(Uri u) { return Math.max(1, Math.min(40, num(u, "n", 8))); }
 
     private static int num(Uri u, String k, int def) {
         try { return Integer.parseInt(u.getQueryParameter(k)); } catch (Exception e) { return def; }

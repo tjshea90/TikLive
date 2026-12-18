@@ -28,6 +28,8 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button toggle;
     private FrameLayout pageBox;
+    private Button pageBtn;
+    private TextView helpText;
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override
@@ -89,6 +91,7 @@ public final class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         Button page = Ui.button(this, "Show TikTok page", false);
+        pageBtn = page;
         Button log = Ui.button(this, "Log", false);
         Button other = Ui.button(this, "Switch to tablet", false);
         row.addView(page, weight());
@@ -111,14 +114,11 @@ public final class MainActivity extends Activity {
                 14, 0xFF999999);
         help.setPadding(0, Ui.dp(this, 14), 0, 0);
         col.addView(help);
+        helpText = help;
 
         page.setOnClickListener(v -> {
             if (pageBox.getVisibility() == View.VISIBLE) {
-                TikTokBridge.get(this).detach();
-                if (!HelperService.isRunning()) TikTokBridge.get(this).destroy();   // helper off: nothing else closes it
-                pageBox.setVisibility(View.GONE);
-                help.setVisibility(View.VISIBLE);
-                page.setText("Show TikTok page");
+                hidePage();
             } else {
                 TikTokBridge br = TikTokBridge.get(this);
                 br.attachTo(pageBox);
@@ -177,8 +177,23 @@ public final class MainActivity extends Activity {
         toggle.setText(on ? "Turn helper off" : "Turn helper on");
     }
 
+    /** Takes the TikTok page off the screen (it stays loaded for the helper, or is closed when the helper is off). */
+    private void hidePage() {
+        TikTokBridge.get(this).detach();
+        if (!HelperService.isRunning()) TikTokBridge.get(this).destroy();   // helper off: nothing else closes it
+        pageBox.setVisibility(View.GONE);
+        helpText.setVisibility(View.VISIBLE);
+        pageBtn.setText("Show TikTok page");
+    }
+
     @Override protected void onResume() { super.onResume(); main.post(tick); }
     @Override protected void onPause() { main.removeCallbacks(tick); super.onPause(); }
+
+    /** Leaving the screen with the page still attached would keep it running (and loading pictures) for good. */
+    @Override protected void onStop() {
+        if (pageBox != null && pageBox.getVisibility() == View.VISIBLE) hidePage();
+        super.onStop();
+    }
 
     @Override
     protected void onDestroy() {

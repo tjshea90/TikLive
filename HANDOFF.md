@@ -33,6 +33,22 @@
 - Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView
   destroy, wake-lock changes (see the audit message).
 
+## Fourth audit (AI Hub order, 2026-12-18) - IN PROGRESS, resume here
+Owner answers: phone is Android 17 (no Shizuku), manual female/male marks yes, open on Browse yes.
+Work branch `claude/tikhub-audit-findings-aofn3o` (same start commit 48f15c1 as `claude/tiklive-ai-audit-m6nzua` and `main`).
+Release = fast-forward `main` to the finished branch (build.yml releases only from main), then also fast-forward
+`claude/tiklive-ai-audit-m6nzua`. Never force-push.
+- [x] A. Phone side: wake lock only for /feed /search /room (2 min), paging clamped, no page loads while stopping,
+  lookup deadlines (phone answers "TikTok is slow" before the tablet's timeout), idle page destroyed (not blanked) and
+  check flag reset, TikTok page hidden when the phone screen stops.
+- [ ] B. Tablet: timeouts /room 35 s, search 40 s; no list work while stopped; shares survive a process restart;
+  long-press on a favorite.
+- [ ] C. Browse grid (most viewers, covers), female/male marks, open-on-Browse setting.
+- [ ] D. Settings (Test phone, Update), in-app updater + /update + phone version `pv`.
+- [ ] E. Tests, final build, release.
+Deliberately NOT done (reasons in the final message): opSeq/"busy" (breaks feed paging after a profile fallback),
+/bye lease, 3-minute idle (kept 5), tiktok-host check on lastFeedUrl, Shizuku, chat, auto gender, key rotation, token.
+
 ## How it works
 - `TikTokBridge` (phone): hidden signed-out WebView on tiktok.com/live and /search/live?q=. `assets/bridge.js`
   hooks fetch/XHR at document start and hands every room object with stream addresses to Java. "More" scrolls,

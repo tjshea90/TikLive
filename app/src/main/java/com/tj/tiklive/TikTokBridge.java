@@ -140,6 +140,7 @@ public final class TikTokBridge {
                     web = null;
                     synchronized (lock) { page = ""; lock.notifyAll(); }
                     state = "idle";
+                    captcha = false;      // the page that showed the check is gone
                 }
                 return true;
             }
@@ -213,7 +214,11 @@ public final class TikTokBridge {
         if (reload || !open) load("live", LIVE_URL);
     }
 
-    /** Called every minute by the helper service: a page left open for 5 minutes is closed to save battery. */
+    /**
+     * Called every minute by the helper service: a page left open for 5 minutes is closed to save battery. The
+     * WebView is destroyed, not just blanked, so its renderer process and memory go too; the next request builds
+     * a fresh one (a few seconds).
+     */
     public void idleCheck() {
         boolean idle;
         synchronized (lock) { idle = !page.isEmpty() && SystemClock.elapsedRealtime() - lastUse > IDLE_MS; }
@@ -221,9 +226,7 @@ public final class TikTokBridge {
         runOnMain(() -> {
             if (web == null || web.getParent() != null) return;   // being looked at
             Diag.log("helper page closed after 5 idle minutes");
-            web.loadUrl("about:blank");
-            synchronized (lock) { page = ""; }
-            state = "idle";
+            destroy();
         });
     }
 
@@ -234,7 +237,9 @@ public final class TikTokBridge {
                 web.destroy();
                 web = null;
             }
-            synchronized (lock) { page = ""; }
+            synchronized (lock) { page = ""; lock.notifyAll(); }
+            state = "idle";
+            captcha = false;      // "TikTok wants a check" belongs to the page that is now gone
         });
     }
 
@@ -323,6 +328,7 @@ public final class TikTokBridge {
 
     private static List<Room> slice(LinkedHashMap<String, Room> m, int from, int n) {
         List<Room> all = new ArrayList<>(m.values());
+        from = Math.max(0, from);
         if (from >= all.size()) return new ArrayList<>();
         return new ArrayList<>(all.subList(from, Math.min(all.size(), from + n)));
     }

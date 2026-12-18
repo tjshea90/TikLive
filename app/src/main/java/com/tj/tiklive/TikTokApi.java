@@ -1,8 +1,11 @@
 package com.tj.tiklive;
 
+import android.os.SystemClock;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -21,19 +24,35 @@ public final class TikTokApi {
 
     private TikTokApi() {}
 
+    /**
+     * How long one call may still take: the usual timeout, or what is left of the caller's budget. Throws when almost
+     * nothing is left, so a lookup the tablet has already given up on does not go on asking TikTok.
+     */
+    static int budget(long remainingMs) throws IOException {
+        if (remainingMs < 1500) throw new IOException("TikTok is slow");
+        return (int) Math.min(TIMEOUT, remainingMs);
+    }
+
+    /** {@code deadline} is an elapsedRealtime() time, or 0 for no deadline. */
+    private static int left(long deadline) throws IOException {
+        return deadline == 0 ? TIMEOUT : budget(deadline - SystemClock.elapsedRealtime());
+    }
+
     /** TikTok says there is no account with this name (so there is nothing more to look up). */
     public static final class NotFound extends IllegalStateException {
         NotFound(String m) { super(m); }
     }
 
     /** A room for this @name: live with addresses, or status 4 when not live. Throws when TikTok would not say. */
-    public static Room byUser(String user) throws Exception {
+    public static Room byUser(String user) throws Exception { return byUser(user, 0); }
+
+    public static Room byUser(String user, long deadline) throws Exception {
         user = Prefs.cleanUser(user);
         if (user.isEmpty()) throw new IllegalArgumentException("no name");
         Exception first = null;
         try {
             Net.Resp r = Net.get(WEB + "/api-live/user/room/?" + BASE_PARAMS + "&uniqueId=" + Net.enc(user)
-                    + "&sourceType=54", TIMEOUT, true);
+                    + "&sourceType=54", left(deadline), true);
             JSONObject j = new JSONObject(r.body);
             if ("user_not_found".equals(j.optString("message"))) throw new NotFound("No such TikTok name");
             JSONObject data = j.optJSONObject("data");
@@ -41,7 +60,7 @@ public final class TikTokApi {
             if (room != null) {
                 if (room.user.isEmpty()) room.user = user;
                 if (room.status == 2 && !room.hasStreams() && !room.roomId.isEmpty()) {
-                    Room full = byRoomId(room.roomId);
+                    Room full = byRoomId(room.roomId, deadline);
                     if (full.hasStreams()) return keepNames(full, room);
                 }
                 Diag.log("api-live @" + user + ": status " + room.status + ", " + room.streams.size() + " streams");
@@ -55,14 +74,16 @@ public final class TikTokApi {
             first = e;
             Diag.log("api-live @" + user + " failed: " + e);
         }
-        Room page = fromLivePage(user);
+        Room page = fromLivePage(user, deadline);
         if (page != null) return page;
         if (first != null) throw first;
         throw new IllegalStateException("TikTok did not answer for @" + user);
     }
 
-    public static Room byRoomId(String roomId) throws Exception {
-        Net.Resp r = Net.get(WEBCAST + "/room/info/?" + BASE_PARAMS + "&room_id=" + Net.enc(roomId), TIMEOUT, true);
+    public static Room byRoomId(String roomId) throws Exception { return byRoomId(roomId, 0); }
+
+    public static Room byRoomId(String roomId, long deadline) throws Exception {
+        Net.Resp r = Net.get(WEBCAST + "/room/info/?" + BASE_PARAMS + "&room_id=" + Net.enc(roomId), left(deadline), true);
         JSONObject j = new JSONObject(r.body);
         JSONObject data = j.optJSONObject("data");
         Room room = data == null ? null : Room.parseAny(data);
@@ -86,9 +107,9 @@ public final class TikTokApi {
         }
     }
 
-    private static Room fromLivePage(String user) {
+    private static Room fromLivePage(String user, long deadline) {
         try {
-            Net.Resp r = Net.get(WEB + "/@" + Net.enc(user) + "/live", TIMEOUT, true);
+            Net.Resp r = Net.get(WEB + "/@" + Net.enc(user) + "/live", left(deadline), true);
             Matcher m = Pattern.compile("<script id=\"SIGI_STATE\" type=\"application/json\">(.*?)</script>",
                     Pattern.DOTALL).matcher(r.body);
             if (!m.find()) {
@@ -103,7 +124,7 @@ public final class TikTokApi {
             if (room == null) return null;
             if (room.user.isEmpty()) room.user = user;
             if (room.status == 2 && !room.hasStreams() && !room.roomId.isEmpty()) {
-                try { return keepNames(byRoomId(room.roomId), room); } catch (Exception ignored) { }
+                try { return keepNames(byRoomId(room.roomId, deadline), room); } catch (Exception ignored) { }
             }
             Diag.log("live page @" + user + ": status " + room.status + ", " + room.streams.size() + " streams");
             return room;
@@ -163,9 +184,11 @@ public final class TikTokApi {
     }
 
     /** "@name" or "#roomId" to a room. */
-    public static Room resolve(String target) throws Exception {
-        if (target.startsWith("#")) return byRoomId(target.substring(1));
-        return byUser(target.startsWith("@") ? target.substring(1) : target);
+    public static Room resolve(String target) throws Exception { return resolve(target, 0); }
+
+    public static Room resolve(String target, long deadline) throws Exception {
+        if (target.startsWith("#")) return byRoomId(target.substring(1), deadline);
+        return byUser(target.startsWith("@") ? target.substring(1) : target, deadline);
     }
 
     private static String trim(String s) {
