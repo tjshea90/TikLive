@@ -36,8 +36,12 @@ public final class ShareActivity extends Activity {
                 } else {
                     Room r = null;
                     try { r = TikTokApi.resolve(target); } catch (Exception ignored) { }
-                    HelperService.share(target, r);
-                    msg = (r != null && r.status == 4) ? target + " isn't live right now." : "Playing " + target + " on the tablet.";
+                    if (r != null && r.status == 4) {
+                        msg = target + " isn't live right now.";      // confirmed ended: do not interrupt the tablet
+                    } else {
+                        HelperService.share(target, r);
+                        msg = "Sent " + target + " to the tablet.";
+                    }
                 }
             } catch (Exception e) {
                 msg = "Couldn't read that share: " + e.getMessage();

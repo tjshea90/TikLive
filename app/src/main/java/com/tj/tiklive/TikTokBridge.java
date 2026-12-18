@@ -26,12 +26,8 @@ import java.io.InputStream;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -64,7 +60,6 @@ public final class TikTokBridge {
     private String lastFeedUrl = "";
     private final ArrayDeque<String> seenUrls = new ArrayDeque<>();
     private final AtomicInteger ids = new AtomicInteger();
-    private final Map<String, String[]> replies = Collections.synchronizedMap(new HashMap<>());
 
     private TikTokBridge(Context c) {
         app = c.getApplicationContext();
@@ -153,6 +148,7 @@ public final class TikTokBridge {
         ensureWeb();
         ViewGroup old = (ViewGroup) web.getParent();
         if (old != null) old.removeView(web);
+        web.getSettings().setBlockNetworkImage(false);   // a check on the page needs its pictures
         parent.addView(web, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return web;
     }
@@ -161,6 +157,7 @@ public final class TikTokBridge {
         if (web == null) return;
         ViewGroup old = (ViewGroup) web.getParent();
         if (old != null) old.removeView(web);
+        web.getSettings().setBlockNetworkImage(true);    // hidden again: no pictures, as before
         web.layout(0, 0, 1280, 900);
     }
 
@@ -248,17 +245,18 @@ public final class TikTokBridge {
         touch();
         boolean fresh;
         synchronized (lock) {
-            fresh = !q.equals(query) || !("search:" + q).equals(page);
-            if (!q.equals(query)) { found.clear(); query = q; }
+            // A first page (from=0) is a new search: load it again so the rooms are current, not last time's.
+            fresh = from == 0 || !q.equals(query) || !("search:" + q).equals(page);
+            if (fresh) { found.clear(); query = q; }
         }
         if (fresh) load("search:" + q, "https://www.tiktok.com/search/live?q=" + Net.enc(q));
-        long end = SystemClock.elapsedRealtime() + waitMs;
+        long start = SystemClock.elapsedRealtime(), end = start + waitMs;
         boolean asked = false;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             synchronized (lock) { if (found.size() >= from + n) break; }
             if (!fresh && !asked) { js("window.__tlMore && window.__tlMore()"); asked = true; }
             sleepWait(1000);
-            synchronized (lock) { if (fresh && found.size() > from && SystemClock.elapsedRealtime() > end - waitMs / 3) break; }
+            synchronized (lock) { if (found.size() > from && SystemClock.elapsedRealtime() - start > 6000) break; }   // some now beats more later (as feed())
         }
         synchronized (lock) { return slice(found, from, n); }
     }
@@ -307,22 +305,6 @@ public final class TikTokBridge {
         synchronized (lock) { return String.join("\n", seenUrls); }
     }
 
-    /** One GET through the page (TikTok adds its own parameters); for checks from the Diagnostics screen. */
-    public String[] pageGet(String url, long waitMs) {
-        String id = Integer.toString(ids.incrementAndGet());
-        CountDownLatch done = new CountDownLatch(1);
-        replies.put(id, null);
-        js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(url) + ")");
-        long end = SystemClock.elapsedRealtime() + waitMs;
-        while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
-            String[] r = replies.get(id);
-            if (r != null) { replies.remove(id); return r; }
-            try { done.await(300, TimeUnit.MILLISECONDS); } catch (InterruptedException e) { break; }
-        }
-        replies.remove(id);
-        return null;
-    }
-
     // ---------------------------------------------------------------- called from the page's JavaScript
 
     final class Js {
@@ -367,14 +349,14 @@ public final class TikTokBridge {
             synchronized (lock) {
                 if (state.startsWith("loading")) state = cap ? "check" : "ready";
                 else if (cap) state = "check";
+                else if ("check".equals(state)) state = "ready";
                 lock.notifyAll();
             }
         }
 
         @JavascriptInterface
         public void reply(String id, int status, String body) {
-            if (replies.containsKey(id)) replies.put(id, new String[]{Integer.toString(status), body});
-            else if (status != 200) Diag.log("feed repeat answered " + status);
+            if (status != 200) Diag.log("feed repeat answered " + status);
         }
     }
 

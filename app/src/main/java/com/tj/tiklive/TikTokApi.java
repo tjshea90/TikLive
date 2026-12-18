@@ -21,6 +21,11 @@ public final class TikTokApi {
 
     private TikTokApi() {}
 
+    /** TikTok says there is no account with this name (so there is nothing more to look up). */
+    public static final class NotFound extends IllegalStateException {
+        NotFound(String m) { super(m); }
+    }
+
     /** A room for this @name: live with addresses, or status 4 when not live. Throws when TikTok would not say. */
     public static Room byUser(String user) throws Exception {
         user = Prefs.cleanUser(user);
@@ -30,7 +35,7 @@ public final class TikTokApi {
             Net.Resp r = Net.get(WEB + "/api-live/user/room/?" + BASE_PARAMS + "&uniqueId=" + Net.enc(user)
                     + "&sourceType=54", TIMEOUT, true);
             JSONObject j = new JSONObject(r.body);
-            if ("user_not_found".equals(j.optString("message"))) throw new IllegalStateException("No such TikTok name");
+            if ("user_not_found".equals(j.optString("message"))) throw new NotFound("No such TikTok name");
             JSONObject data = j.optJSONObject("data");
             Room room = data == null ? null : Room.parseAny(data);
             if (room != null) {
@@ -123,17 +128,30 @@ public final class TikTokApi {
         Matcher m = Pattern.compile("https?://[^\\s]+").matcher(text);
         String url = m.find() ? m.group() : "";
         if (url.isEmpty()) {
+            String trimmed = text.trim();
+            // Plain words ("hello there") are not a name; "@name please" and a bare name still are.
+            if (Pattern.compile("\\s").matcher(trimmed).find() && !trimmed.startsWith("@")) return "";
             String u = Prefs.cleanUser(text);
             return u.matches("[A-Za-z0-9._]{2,}") ? "@" + u : "";
         }
         String t = targetFromUrl(url);
         if (!t.isEmpty()) return t;
-        if (url.contains("tiktok.com")) {          // vm.tiktok.com / vt.tiktok.com short links
+        if (isTikTokHost(url)) {          // vm.tiktok.com / vt.tiktok.com short links
             String fin = Net.finalUrl(url, TIMEOUT);
             Diag.log("share link went to " + fin);
             return targetFromUrl(fin);
         }
         return "";
+    }
+
+    /** True only when the link's own host is tiktok.com or one of its subdomains. */
+    static boolean isTikTokHost(String url) {
+        try {
+            String h = new java.net.URL(url).getHost().toLowerCase(java.util.Locale.ROOT);
+            return h.equals("tiktok.com") || h.endsWith(".tiktok.com");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     static String targetFromUrl(String url) {

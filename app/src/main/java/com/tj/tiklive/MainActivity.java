@@ -170,6 +170,7 @@ public final class MainActivity extends Activity {
         String s = on ? "On · " + HelperService.served.get() + " requests from the tablet"
                 + (HelperService.lastClient.isEmpty() ? "" : " (" + HelperService.lastClient + ")")
                 : "Off. The tablet can't find lives while this is off.";
+        if (on && HelperService.portBusy()) s += "\nPort " + HelperService.PORT + " is busy, so the tablet can't connect. Restart the phone.";
         if (on && br.captcha()) s += "\nTikTok wants a check: tap Show TikTok page.";
         status.setText(s);
         toggle.setText(on ? "Turn helper off" : "Turn helper on");

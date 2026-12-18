@@ -15,6 +15,14 @@
   first page of 3, paging offset (`fetched`), icon-only buttons so ⚙ fits, pressed feedback, settings saved on
   dismiss, `http://` stripped from the phone address, helper errors shown as the phone's words, notification
   churn, request-line cap, spin after shutdown, short links no longer download bodies.
+- Second audit (AI Hub order, built + unit tests green locally): stale pendingStep no longer jumps a live, a phone
+  outage no longer burns through Favorites, search returns partial pages after 6 s and re-searches on page 1,
+  mistyped @name answers at once, captcha page shows images (hidden page still blocks them), repeat feed request no
+  longer copies its body, port-busy notice stays, accept loop can't spin, share target only follows tiktok.com
+  hosts, ended lives aren't shared to the tablet, one toast at a time, screen may sleep after 60 s without playing,
+  quality pills in two rows, Copy on the tablet log, address change reloads, unit tests for the helpers.
+- Left out on purpose (second audit): phone-screen page/helper hand-off (L8), "TikTok page" button rename (L7),
+  Test-connection button (I2 part), serialising WebView requests, audio focus, wake-lock changes.
 - Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView
   destroy, wake-lock changes (see the audit message).
 

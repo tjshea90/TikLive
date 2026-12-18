@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -48,6 +49,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
@@ -107,10 +109,27 @@ public final class PlayerActivity extends Activity {
         super.onCreate(b);
         prefs = new Prefs(this);
         link = new PhoneLink(this);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        keepAwake(false);
         buildUi();
         Diag.log("tablet player opened; phone at " + link.base());
         loadList("feed", "");
+    }
+
+    /** The screen stays on while a live plays; on an error or empty screen it may sleep after a minute. */
+    private final Runnable letSleep = () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+    private void keepAwake(boolean playing) {
+        main.removeCallbacks(letSleep);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (!playing) main.postDelayed(letSleep, 60_000);
+    }
+
+    private Toast toast;
+
+    private void toast(String s) {
+        if (toast != null) toast.cancel();
+        toast = Toast.makeText(this, s, Toast.LENGTH_SHORT);
+        toast.show();
     }
 
     // ---------------------------------------------------------------- screen
@@ -134,8 +153,12 @@ public final class PlayerActivity extends Activity {
 
         where = Ui.text(this, "", 13, 0xFFCCCCCC);
         where.setShadowLayer(5, 0, 0, Color.BLACK);
+        where.setMaxLines(1);
+        where.setEllipsize(TextUtils.TruncateAt.END);
         headline = Ui.text(this, "", 17, Color.WHITE);
         headline.setShadowLayer(6, 0, 0, Color.BLACK);
+        headline.setMaxLines(2);
+        headline.setEllipsize(TextUtils.TruncateAt.END);
         title = Ui.text(this, "", 14, 0xFFEEEEEE);
         title.setShadowLayer(6, 0, 0, Color.BLACK);
         title.setMaxLines(2);
@@ -256,6 +279,7 @@ public final class PlayerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
+        keepAwake(false);
         makePlayer();
         if (room != null) playRoom(room);
         startShareWatch();
@@ -321,6 +345,7 @@ public final class PlayerActivity extends Activity {
                     failSource("the stream ended");
                 }
             }
+            @Override public void onIsPlayingChanged(boolean p) { keepAwake(p); }
             @Override public void onRenderedFirstFrame() { autoSkips = 0; say(""); }
             @Override public void onPlayerError(PlaybackException e) {
                 Diag.log("play error on " + label() + ": " + e.getErrorCodeName() + " " + e.getMessage());
@@ -388,7 +413,15 @@ public final class PlayerActivity extends Activity {
             final boolean phoneSaid = said;
             main.post(() -> {
                 if (gen != playGen || !started) return;
-                if (f == null) { skip(phoneSaid ? "The phone says: " + w : phoneProblem(w)); return; }
+                if (f == null) {
+                    if (!phoneSaid && kind.equals("favorites")) {   // the link is down; that says nothing about this creator
+                        autoSkips = 0;
+                        say(phoneProblem(w) + "\n\nSwipe up to try the next favorite.");
+                        return;
+                    }
+                    skip(phoneSaid ? "The phone says: " + w : phoneProblem(w));
+                    return;
+                }
                 if (f.status == 4 || (!f.hasStreams() && !f.isLive())) { skip(who(r) + " isn't live now."); return; }
                 if (!f.hasStreams()) { skip("TikTok didn't give a stream for " + who(r) + "."); return; }
                 copyInto(r, f);
@@ -474,7 +507,7 @@ public final class PlayerActivity extends Activity {
     private void skip(String why) {
         Diag.log("skip: " + why);
         if (room != null) deadUntil.put(room.key(), SystemClock.elapsedRealtime() + 120_000);
-        Toast.makeText(this, why, Toast.LENGTH_SHORT).show();
+        toast(why);
         autoSkips++;
         if (kind.equals("shared") || list.size() <= 1 || autoSkips >= 12) {
             autoSkips = 0;
@@ -487,6 +520,7 @@ public final class PlayerActivity extends Activity {
     /** A swipe, button or key from the user: the automatic-skip count starts again. */
     private void userStep(int d) {
         autoSkips = 0;
+        if (d < 0) pendingStep = false;
         step(d);
     }
 
@@ -505,7 +539,7 @@ public final class PlayerActivity extends Activity {
         if (room == null) { headline.setText(""); title.setText(""); favBtn.setText("☆"); return; }
         headline.setText(room.headline());
         title.setText(room.title);
-        favBtn.setText(prefs.favorites().contains(room.user.toLowerCase()) ? "★" : "☆");
+        favBtn.setText(prefs.favorites().contains(room.user.toLowerCase(Locale.ROOT)) ? "★" : "☆");
     }
 
     private void loadList(String k, String q) {
@@ -517,6 +551,7 @@ public final class PlayerActivity extends Activity {
         pos = -1;
         endOfList = false;
         loadingMore = false;
+        pendingStep = false;
         fetched = 0;
         fromShare = false;
         autoSkips = 0;
@@ -577,7 +612,7 @@ public final class PlayerActivity extends Activity {
         });
     }
 
-    private static String keyOf(Room r) { return r.user.isEmpty() ? r.key() : "@" + r.user.toLowerCase(); }
+    private static String keyOf(Room r) { return r.user.isEmpty() ? r.key() : "@" + r.user.toLowerCase(Locale.ROOT); }
 
     private void addRoom(Room r) {
         if (r.status == 4) return;
@@ -591,7 +626,7 @@ public final class PlayerActivity extends Activity {
         boolean found = false;
         for (int tries = 0; tries < list.size(); tries++) {
             n += d;
-            if (n < 0) { Toast.makeText(this, "This is the first one.", Toast.LENGTH_SHORT).show(); return; }
+            if (n < 0) { toast("This is the first one."); return; }
             if (n >= list.size()) {
                 if (endOfList) { n = 0; if (list.size() == 1) break; }
                 else { say("Finding more lives…"); fetchMore(listGen, false); pendingStep = true; return; }
@@ -649,6 +684,7 @@ public final class PlayerActivity extends Activity {
         if (!started) return;
         Diag.log("share from phone: " + who(r));
         autoSkips = 0;
+        pendingStep = false;
         String k = keyOf(r);
         if (kind.equals("feed") || kind.equals("search")) {
             // Put it next in the current list, so swiping goes on from there (or jump to it when it is already there).
@@ -702,9 +738,12 @@ public final class PlayerActivity extends Activity {
         q = q.trim();
         if (q.isEmpty()) return;
         if (q.startsWith("@")) {
+            String name = Prefs.cleanUser(q);
+            if (name.isEmpty()) return;
             Room r = new Room();
-            r.user = Prefs.cleanUser(q);
+            r.user = name;
             listGen++;
+            pendingStep = false;
             kind = "shared";
             fromShare = false;
             autoSkips = 0;
@@ -721,20 +760,20 @@ public final class PlayerActivity extends Activity {
 
     private void toggleFavorite() {
         if (room == null || room.user.isEmpty()) return;
-        String u = room.user.toLowerCase();
+        String u = room.user.toLowerCase(Locale.ROOT);
         if (prefs.favorites().contains(u)) {
             prefs.removeFavorite(u);
-            Toast.makeText(this, "Removed @" + room.user + " from favorites", Toast.LENGTH_SHORT).show();
+            toast("Removed @" + room.user + " from favorites");
         } else {
             prefs.addFavorite(u);
-            Toast.makeText(this, "Saved @" + room.user, Toast.LENGTH_SHORT).show();
+            toast("Saved @" + room.user);
         }
         showInfo();
     }
 
     private void showFavorites() {
         List<String> favs = prefs.favorites();
-        if (favs.isEmpty()) { loadList("favorites", ""); return; }
+        if (favs.isEmpty()) { toast("No favorites yet. Tap ☆ or double-tap the video to save one."); return; }
         String[] items = new String[favs.size() + 1];
         items[0] = "▶ Swipe through all favorites (offline ones are skipped)";
         for (int i = 0; i < favs.size(); i++) items[i + 1] = "@" + favs.get(i);
@@ -756,25 +795,32 @@ public final class PlayerActivity extends Activity {
         col.addView(Ui.text(this, "Picture quality (lower is smoother)", 15, Color.WHITE));
         int[] qs = {360, 480, 540, 720, 1080, 0};
         String[] names = {"360p", "480p", "540p", "720p", "1080p", "Best"};
-        LinearLayout qrow = new LinearLayout(this);
+        LinearLayout qcol = new LinearLayout(this);       // two rows of three, so "Best" is never cut off
+        qcol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout qrow = null;
         List<Button> qbtns = new ArrayList<>();
         for (int i = 0; i < qs.length; i++) {
             final int q = qs[i];
             Button b = Ui.pill(this, names[i]);
             qbtns.add(b);
             b.setOnClickListener(v -> {
+                if (q == prefs.quality()) return;
                 prefs.setQuality(q);
                 for (int j = 0; j < qbtns.size(); j++) Ui.select(qbtns.get(j), qs[j] == q);
                 if (room != null && room.hasStreams()) playRoom(room);
             });
             Ui.select(b, prefs.quality() == q);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i % 3 == 0) {
+                qrow = new LinearLayout(this);
+                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) rlp.topMargin = Ui.dp(this, 6);
+                qcol.addView(qrow, rlp);
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
             lp.setMarginEnd(Ui.dp(this, 6));
             qrow.addView(b, lp);
         }
-        HorizontalScrollView qs2 = new HorizontalScrollView(this);
-        qs2.addView(qrow);
-        col.addView(qs2);
+        col.addView(qcol);
 
         TextView addrLabel = Ui.text(this, "\nPhone address (leave empty to find it by itself). Now: " + link.host(), 15, Color.WHITE);
         col.addView(addrLabel);
@@ -800,7 +846,16 @@ public final class PlayerActivity extends Activity {
                 .setTitle("Settings").setView(sv)
                 .setPositiveButton("Done", null)
                 .create();
-        d.setOnDismissListener(di -> prefs.setPhoneAddress(addr.getText().toString()));
+        final String original = prefs.phoneAddress();
+        d.setOnDismissListener(di -> {
+            prefs.setPhoneAddress(addr.getText().toString());
+            if (!original.equals(prefs.phoneAddress()) && started && !destroyed) {
+                // A different phone: forget the old share counter and, if nothing loaded yet, try the feed again.
+                shareSeq = -1;
+                startShareWatch();
+                if (list.isEmpty()) loadList("feed", "");
+            }
+        });
         diag.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); d.dismiss(); showLog(); });
         mode.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setMessage("Use this device as the phone helper? It stops being the player.")
@@ -823,7 +878,11 @@ public final class PlayerActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.addView(t);
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("TikLive log").setView(sv).setPositiveButton("Close", null).show();
+                .setTitle("TikLive log").setView(sv).setPositiveButton("Close", null)
+                .setNeutralButton("Copy", (di, w) -> {      // the text is filled in later, so read it at click time
+                    android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                    cm.setPrimaryClip(android.content.ClipData.newPlainText("TikLive log", t.getText()));
+                }).show();
         String mine = "TABLET\nphone address: " + link.base() + "\nplaying: " + label() + "\n\n" + Diag.dump();
         t.setText(mine + "\n\nPHONE\nAsking the phone…");
         // Its own thread: the shared pool may be busy waiting on the phone, which is when the log is needed.

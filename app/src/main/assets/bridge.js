@@ -103,7 +103,7 @@
       var x = new XMLHttpRequest();
       x.open('GET', url, true);
       x.withCredentials = true;
-      x.onload = function () { try { B.reply(id, x.status, x.responseText || ''); } catch (e) {} };
+      x.onload = function () { try { B.reply(id, x.status, ''); } catch (e) {} };
       x.onerror = function () { try { B.reply(id, 0, ''); } catch (e) {} };
       x.send();
     } catch (e) { try { B.reply(id, -1, String(e)); } catch (e2) {} }

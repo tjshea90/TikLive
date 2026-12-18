@@ -52,8 +52,10 @@ public final class HelperService extends Service {
     private static Room shareRoom;
     public static final AtomicInteger served = new AtomicInteger();
     public static volatile String lastClient = "";
+    private static volatile boolean portBusy;
 
-    private ServerSocket server;
+    private volatile ServerSocket server;
+    private volatile boolean stopping;
     private ExecutorService pool;
     private Thread acceptor;
     private PowerManager.WakeLock wake;
@@ -62,6 +64,9 @@ public final class HelperService extends Service {
     private String lastNote = "";
 
     public static boolean isRunning() { return running != null; }
+
+    /** Another app holds the port, so the tablet cannot connect even though the helper is on. */
+    public static boolean portBusy() { return portBusy; }
 
     public static void start(Context c) {
         Intent i = new Intent(c, HelperService.class);
@@ -85,6 +90,7 @@ public final class HelperService extends Service {
     public void onCreate() {
         super.onCreate();
         bridge = TikTokBridge.get(this);
+        portBusy = false;
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Tablet helper", NotificationManager.IMPORTANCE_LOW));
         Notification n = note("Ready for the tablet");
@@ -107,6 +113,7 @@ public final class HelperService extends Service {
     @Override
     public void onDestroy() {
         running = null;
+        stopping = true;
         main.removeCallbacks(tick);
         try { if (server != null) server.close(); } catch (Exception ignored) { }
         if (pool != null) pool.shutdownNow();
@@ -129,7 +136,9 @@ public final class HelperService extends Service {
 
     private void update() {
         if (running != this) return;
-        String text = bridge.captcha()
+        String text = portBusy
+                ? "Port " + PORT + " is busy. Restart the phone."
+                : bridge.captcha()
                 ? "TikTok wants a check. Open TikLive on the phone."
                 : "Ready for the tablet · " + served.get() + " requests · " + bridge.feedSize() + " lives found";
         if (text.equals(lastNote)) return;
@@ -158,23 +167,33 @@ public final class HelperService extends Service {
             server.bind(new InetSocketAddress(PORT));
         } catch (Exception e) {
             Diag.log("port " + PORT + " busy: " + e.getMessage());
+            portBusy = true;
+            try { if (server != null) server.close(); } catch (Exception ignored) { }
             main.post(() -> getSystemService(NotificationManager.class).notify(NOTE_ID, note("Port " + PORT + " is busy. Restart the phone.")));
             return;
         }
+        if (stopping) {      // the service was stopped while the port was being bound
+            try { server.close(); } catch (Exception ignored) { }
+            return;
+        }
         while (!server.isClosed()) {
+            Socket s = null;
             try {
-                Socket s = server.accept();
+                s = server.accept();
                 InetAddress a = s.getInetAddress();
                 if (!(a.isSiteLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress())) { s.close(); continue; }
-                pool.execute(() -> handle(s));
+                final Socket accepted = s;
+                pool.execute(() -> handle(accepted));
             } catch (Exception e) {
-                if (!server.isClosed()) Diag.log("accept: " + e);
+                if (s != null) { try { s.close(); } catch (Exception ignored) { } }   // never handed to a worker
+                if (server.isClosed()) break;
+                Diag.log("accept: " + e);
+                try { Thread.sleep(200); } catch (InterruptedException ie) { return; }   // no busy loop on a repeating error
             }
         }
     }
 
     private void handle(Socket s) {
-        boolean waiting = false;
         try (Socket sock = s) {
             sock.setSoTimeout(15000);
             BufferedReader in = new BufferedReader(new InputStreamReader(new Capped(sock.getInputStream(), 16 * 1024), StandardCharsets.UTF_8));
@@ -192,7 +211,6 @@ public final class HelperService extends Service {
                 wake.acquire(10 * 60 * 1000L);
             }
             sock.setSoTimeout(0);
-            waiting = "/wait".equals(path);
             String body;
             String type = "application/json";
             switch (path) {
@@ -218,7 +236,6 @@ public final class HelperService extends Service {
         } catch (Exception e) {
             Diag.log("request failed: " + e);
         }
-        if (Looper.myLooper() == null && !waiting) main.post(this::update);
     }
 
     /** Reads at most {@code max} bytes, then looks like the end of the stream (a request line has no business being longer). */
@@ -259,7 +276,9 @@ public final class HelperService extends Service {
         if (t == null || t.isEmpty()) return err("no live named");
         Room r = null;
         String why = "";
-        try { r = TikTokApi.resolve(t); } catch (Exception e) { why = e.getMessage(); }
+        try { r = TikTokApi.resolve(t); }
+        catch (TikTokApi.NotFound e) { return err(e.getMessage()); }     // no such account: nothing to look for on its page
+        catch (Exception e) { why = e.getMessage(); }
         if ((r == null || (r.status == 2 && !r.hasStreams())) && t.startsWith("@")) {
             Room p = bridge.profile(t.substring(1), 15000);
             if (p != null) r = p;
