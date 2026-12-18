@@ -50,6 +50,11 @@ android {
         abortOnError false
         checkReleaseBuilds false
     }
+
+    testOptions {
+        // Robolectric needs the app's resources and manifest to start screens in the unit tests.
+        unitTests.includeAndroidResources = true
+    }
 }
 
 // Media3 (ExoPlayer): hardware MediaCodec playback of FLV and HLS. Nothing else: the tablet has 2 GB.
@@ -59,4 +64,5 @@ dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
+    testImplementation 'org.robolectric:robolectric:4.14.1'     // screen smoke tests only; not part of the APK
 }

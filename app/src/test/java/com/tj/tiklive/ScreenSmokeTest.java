@@ -1,0 +1,122 @@
+package com.tj.tiklive;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import android.app.Activity;
+import android.content.Context;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+
+import org.robolectric.RuntimeEnvironment;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Starts the real screens in the JVM, so a crash on start or a broken layout shows up before a build is released. */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34)
+public class ScreenSmokeTest {
+    private Context app;
+
+    @Before public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        app.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().clear().commit();
+        // A phone address that refuses at once, so nothing waits on a network.
+        new Prefs(app).setPhoneAddress("127.0.0.1:9");
+    }
+
+    private static Room room(String user, long viewers) {
+        Room r = new Room();
+        r.user = user;
+        r.nick = user.toUpperCase();
+        r.roomId = "id" + user;
+        r.status = 2;
+        r.viewers = viewers;
+        return r;
+    }
+
+    private static int countCells(View v) {
+        if (v instanceof android.widget.GridView) return ((ViewGroup) v).getChildCount();
+        if (!(v instanceof ViewGroup)) return 0;
+        int n = 0;
+        ViewGroup g = (ViewGroup) v;
+        for (int i = 0; i < g.getChildCount(); i++) n += countCells(g.getChildAt(i));
+        return n;
+    }
+
+    @Test public void browseViewSortsFiltersAndDrawsCards() {
+        Prefs prefs = new Prefs(app);
+        prefs.mark("b", Prefs.MALE);
+        prefs.mark("c", Prefs.FEMALE);
+        final int[] picked = {-1};
+        BrowseView bv = new BrowseView(app, prefs, new BrowseView.Listener() {
+            @Override public void onPick(List<Room> shown, int index) { picked[0] = index; }
+            @Override public void onRefresh() { }
+            @Override public void onMore() { }
+            @Override public void onClose() { }
+            @Override public void onSettings() { }
+            @Override public void onHold(Room r) { }
+        });
+        List<Room> rooms = new ArrayList<>();
+        rooms.add(room("a", 10));
+        rooms.add(room("b", 9000));      // marked male: hidden by the default filter
+        rooms.add(room("c", 300));
+        rooms.add(room("d", -1));
+        bv.addAll(rooms);
+        bv.onShow();
+
+        List<Room> shown = bv.shownRooms();
+        assertEquals(3, shown.size());
+        assertEquals("c", shown.get(0).user);
+        assertEquals("a", shown.get(1).user);
+        assertEquals("d", shown.get(2).user);
+
+        FrameLayout host = new FrameLayout(app);
+        host.addView(bv, new FrameLayout.LayoutParams(600, 973));
+        host.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(973, View.MeasureSpec.EXACTLY));
+        host.layout(0, 0, 600, 973);
+        assertTrue("the grid draws cards", countCells(bv) >= 3);
+
+        prefs.setBrowseFilter(2);        // All
+        bv.rebuild();
+        assertEquals(4, bv.shownRooms().size());
+        assertEquals("b", bv.shownRooms().get(0).user);
+        prefs.setBrowseFilter(1);        // female only
+        bv.rebuild();
+        assertEquals(1, bv.shownRooms().size());
+        bv.onHide();
+    }
+
+    @Test public void tabletOpensOnBrowseWithoutCrashing() {
+        ActivityController<PlayerActivity> c = Robolectric.buildActivity(PlayerActivity.class).create().start().resume();
+        Activity a = c.get();
+        assertFalse(a.isFinishing());
+        c.pause().stop().start().resume();      // leave and come back
+        c.pause().stop().destroy();
+    }
+
+    @Test public void tabletWithBrowseOffStartsTheFeedWithoutCrashing() {
+        new Prefs(app).setOpenOnBrowse(false);
+        ActivityController<PlayerActivity> c = Robolectric.buildActivity(PlayerActivity.class).create().start().resume();
+        assertFalse(c.get().isFinishing());
+        c.pause().stop().destroy();
+    }
+
+    @Test public void phoneScreenStartsWithoutCrashing() {
+        new Prefs(app).setMode(Prefs.MODE_PHONE);
+        ActivityController<MainActivity> c = Robolectric.buildActivity(MainActivity.class).create().start().resume();
+        assertFalse(c.get().isFinishing());
+        c.pause().stop().destroy();
+    }
+}

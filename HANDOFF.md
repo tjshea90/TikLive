@@ -33,21 +33,27 @@
 - Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView
   destroy, wake-lock changes (see the audit message).
 
-## Fourth audit (AI Hub order, 2026-12-18) - IN PROGRESS, resume here
+## Fourth audit (AI Hub order, 2026-12-18) - DONE, released (see git tags / Actions)
 Owner answers: phone is Android 17 (no Shizuku), manual female/male marks yes, open on Browse yes.
-Work branch `claude/tikhub-audit-findings-aofn3o` (same start commit 48f15c1 as `claude/tiklive-ai-audit-m6nzua` and `main`).
-Release = fast-forward `main` to the finished branch (build.yml releases only from main), then also fast-forward
-`claude/tiklive-ai-audit-m6nzua`. Never force-push.
-- [x] A. Phone side: wake lock only for /feed /search /room (2 min), paging clamped, no page loads while stopping,
-  lookup deadlines (phone answers "TikTok is slow" before the tablet's timeout), idle page destroyed (not blanked) and
-  check flag reset, TikTok page hidden when the phone screen stops.
-- [x] B. Tablet: timeouts /room 35 s, search 40 s; no list work while stopped; shares survive a process restart;
-  long-press on a favorite.
-- [x] C. Browse grid (most viewers, covers), female/male marks, open-on-Browse setting.
-- [x] D. Settings (Test phone, Update), in-app updater + /update + phone version `pv`.
-- [ ] E. Tests, final build, release.
-Deliberately NOT done (reasons in the final message): opSeq/"busy" (breaks feed paging after a profile fallback),
-/bye lease, 3-minute idle (kept 5), tiktok-host check on lastFeedUrl, Shizuku, chat, auto gender, key rotation, token.
+Started from 48f15c1 (= `main` = `claude/tiklive-ai-audit-m6nzua`), worked on `claude/tikhub-audit-findings-aofn3o`,
+released by fast-forwarding `main` (build.yml releases only from main) and the audit branch. Never force-push.
+- A. Phone: wake lock only for /feed /search /room /update (2 min, was 10 for every request), paging clamped, no page
+  loads while stopping, lookup deadlines (phone says "TikTok is slow" before the tablet's timeout: /room 35 s,
+  search 40 s), idle page destroyed (not blanked) + check flag reset, TikTok page hidden when the phone screen stops.
+- B. Tablet: no list work while stopped (onStart resumes), shares survive a process restart (seq in prefs, age <= 10
+  min on the first answer), hold a favorite to remove it.
+- C. Browse grid (`BrowseView`, `CoverLoader`): most viewers first, covers, ♀/♂ marks (`Prefs.mark`), filter chip,
+  open on Browse (setting, default on). The ExoPlayer is made only when something plays (`playRoom`), released while
+  the grid is open.
+- D. `Updater` + `UpdateReceiver`: GitHub releases/latest redirect -> download -> PackageInstaller. Phone endpoint
+  `/update`, phone version `pv` in `/wait`, tablet offers to update once per newer phone version, helper restarts after
+  an update (MY_PACKAGE_REPLACED). Settings: Test the phone, Update.
+- E. Tests: 13 unit tests + 4 Robolectric screen smoke tests (`ScreenSmokeTest`, test-only dependency).
+NOT tested on the devices: Browse layout width (8 toolbar pills, estimated to fit 600 px), cover loading from TikTok's CDN,
+the install flow, silent update on the phone, helper restart after an update, wake lock 2 min on a sleeping phone.
+Deliberately NOT done: opSeq/"busy" (it would break feed paging after a profile fallback), /bye lease, 3-minute idle
+(kept 5), tiktok-host check on lastFeedUrl, Shizuku (phone is Android 17), live chat, automatic gender, signing-key
+rotation (key is public in the repo), pairing token.
 
 ## How it works
 - `TikTokBridge` (phone): hidden signed-out WebView on tiktok.com/live and /search/live?q=. `assets/bridge.js`
@@ -62,7 +68,8 @@ Deliberately NOT done (reasons in the final message): opSeq/"busy" (breaks feed 
 - `Room`: parses every TikTok shape seen; `RoomTest` covers it.
 
 ## Next
-0. Check the newest release installs; the fixes above were not run on a device.
+0. Install the newest release on both devices (the first update by hand; later ones with the Update button) and check
+   the list under "NOT tested on the devices" above.
 1. Tj installs the release on both devices and reports. The log (tablet ⚙ → Show log) has both devices' logs.
 2. Most likely first problems: TikTok's logged-out web feed may not load in the hidden page (check `seen` list in
    /diag), or FLV streams refuse without some header (then HLS should play).

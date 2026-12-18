@@ -127,6 +127,9 @@ final class BrowseView extends LinearLayout {
 
     boolean isEmpty() { return all.isEmpty(); }
 
+    /** The rooms in the order the grid shows them. */
+    List<Room> shownRooms() { return new ArrayList<>(shown); }
+
     void clear() { all.clear(); rebuild(); }
 
     void addAll(List<Room> rooms) {

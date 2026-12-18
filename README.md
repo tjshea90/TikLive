@@ -20,6 +20,12 @@ type its address in the tablet's ⚙ Settings.
 
 ## Using it
 
+- The tablet opens on **Browse**: a grid of the lives the phone found, most viewers first, with cover pictures.
+  Tap one to watch it; swiping then goes through the grid in that order. ⟳ reloads, **More lives** asks for more,
+  the chip (♀ + new / ♀ only / All) filters by your own marks. Turn "Open on Browse" off in ⚙ to start on the feed.
+- **Hold** a card or the video to mark that creator ♀ or ♂ (or save them). TikTok gives no gender, so these are your
+  own labels, kept only on the tablet. Creators marked ♂ are hidden from Browse's default filter and from the LIVE
+  feed and search (⚙ has a switch to show them).
 - **Swipe up** for the next live, **swipe down** for the one before (or the ▲ button, or the d-pad).
 - **Search** finds lives by words; `@name` opens that person's live directly.
 - **☆** (Save; or double-tap the video) adds the person to Favorites. Favorites can be swiped through; ones that
@@ -27,8 +33,12 @@ type its address in the tablet's ⚙ Settings.
 - **LIVE** reloads the LIVE feed; 🔊/🔇 turns the sound on or off.
 - **Tap** the video to hide or show the buttons.
 - **From the phone:** in the TikTok app, open a live, tap Share, then **TikLive**. The tablet plays it next.
-- ⚙ Settings: picture quality (720p by default; lower is smoother), the phone's address, and a log to send if
-  something doesn't work.
+- Hold a name in **Favorites** to remove it.
+- ⚙ Settings: picture quality (720p by default; lower is smoother), the phone's address, **Test the phone**,
+  **Update TikLive**, and a log to send if something doesn't work.
+- **Updating:** press Update on the tablet (it also asks the phone to update) or on the phone. The first time,
+  Android asks to allow TikLive to install apps. The tablet (Android 10) always shows its own install screen; a recent
+  phone may update without one. When the phone has a newer version, the tablet offers to update once.
 
 If TikTok shows the helper a check ("verify you're human"), the phone's notification says so: open TikLive on the
 phone, tap **Show TikTok page** and do the check there.
