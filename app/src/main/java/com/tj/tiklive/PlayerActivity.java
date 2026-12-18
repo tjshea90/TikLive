@@ -83,20 +83,24 @@ public final class PlayerActivity extends Activity {
     private final Set<String> keys = new HashSet<>();
     private int pos = -1;
     private boolean loadingMore, endOfList;
-    private int listGen;                 // bumps when the list is replaced, so late answers are dropped
+    private volatile int listGen;        // bumps when the list is replaced, so late answers are dropped
+    private int fetched;                 // rooms the phone has handed out for this list (the next page starts here)
+    private boolean fromShare;           // the one-item list came from a share on the phone
+    private int autoSkips;               // rooms skipped in a row without the user asking
 
     // Playing.
     private Room room;
     private List<Room.Source> sources = new ArrayList<>();
     private int sourceIdx;
     private boolean reResolved;
-    private int playGen;
+    private volatile int playGen;
     private long bufferingSince;
     private final Map<String, Long> deadUntil = new HashMap<>();
 
     private volatile boolean started;
-    private int shareSeq = -1;
-    private Thread shareThread;
+    private volatile boolean destroyed;
+    private volatile int shareSeq = -1;
+    private volatile int shareGen;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -144,13 +148,18 @@ public final class PlayerActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        Button forYou = Ui.pill(this, "LIVE feed");
+        Button forYou = Ui.pill(this, "LIVE");
         Button search = Ui.pill(this, "Search");
         Button favs = Ui.pill(this, "Favorites");
-        favBtn = Ui.pill(this, "☆ Save");
+        favBtn = Ui.pill(this, "☆");
         muteBtn = Ui.pill(this, "");
-        Button next = Ui.pill(this, "Next ▲");
+        Button next = Ui.pill(this, "▲");
         Button settings = Ui.pill(this, "⚙");
+        forYou.setContentDescription("LIVE feed");
+        favBtn.setContentDescription("Save to favorites");
+        muteBtn.setContentDescription("Sound");
+        next.setContentDescription("Next live");
+        settings.setContentDescription("Settings");
         for (Button x : new Button[]{forYou, search, favs, favBtn, muteBtn, next, settings}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMarginEnd(Ui.dp(this, 8));
@@ -168,7 +177,7 @@ public final class PlayerActivity extends Activity {
         favs.setOnClickListener(v -> showFavorites());
         favBtn.setOnClickListener(v -> toggleFavorite());
         muteBtn.setOnClickListener(v -> setMuted(!prefs.muted()));
-        next.setOnClickListener(v -> step(1));
+        next.setOnClickListener(v -> userStep(1));
         settings.setOnClickListener(v -> showSettings());
         updateMute();
 
@@ -183,7 +192,7 @@ public final class PlayerActivity extends Activity {
                 if (a == null) return false;
                 float dy = e.getY() - a.getY(), dx = e.getX() - a.getX();
                 if (Math.abs(dy) > Ui.dp(PlayerActivity.this, 60) && Math.abs(dy) > Math.abs(dx)) {
-                    step(dy < 0 ? 1 : -1);
+                    userStep(dy < 0 ? 1 : -1);
                     return true;
                 }
                 return false;
@@ -232,7 +241,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void updateMute() {
-        muteBtn.setText(prefs.muted() ? "🔇 Sound off" : "🔊 Sound on");
+        muteBtn.setText(prefs.muted() ? "🔇" : "🔊");
     }
 
     private void setMuted(boolean m) {
@@ -258,20 +267,24 @@ public final class PlayerActivity extends Activity {
         playGen++;
         if (player != null) { player.release(); player = null; }
         main.removeCallbacks(watchdog);
-        if (shareThread != null) shareThread.interrupt();
+        shareGen++;
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        destroyed = true;
+        listGen++;
+        playGen++;
+        main.removeCallbacksAndMessages(null);
         bg.shutdownNow();
         super.onDestroy();
     }
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_PAGE_DOWN || code == KeyEvent.KEYCODE_MEDIA_NEXT) { step(1); return true; }
-        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_PAGE_UP || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) { step(-1); return true; }
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_PAGE_DOWN || code == KeyEvent.KEYCODE_MEDIA_NEXT) { userStep(1); return true; }
+        if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_PAGE_UP || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) { userStep(-1); return true; }
         return super.onKeyDown(code, e);
     }
 
@@ -308,7 +321,7 @@ public final class PlayerActivity extends Activity {
                     failSource("the stream ended");
                 }
             }
-            @Override public void onRenderedFirstFrame() { say(""); }
+            @Override public void onRenderedFirstFrame() { autoSkips = 0; say(""); }
             @Override public void onPlayerError(PlaybackException e) {
                 Diag.log("play error on " + label() + ": " + e.getErrorCodeName() + " " + e.getMessage());
                 failSource(e.getErrorCodeName());
@@ -353,7 +366,7 @@ public final class PlayerActivity extends Activity {
         if (r.hasStreams()) {
             startSources(gen);
         } else {
-            say("Opening @" + r.user + "…");
+            say("Opening " + who(r) + "…");
             resolve(r, gen);
         }
     }
@@ -361,25 +374,31 @@ public final class PlayerActivity extends Activity {
     private void resolve(Room r, int gen) {
         String t = !r.user.isEmpty() ? "@" + r.user : "#" + r.roomId;
         bg.execute(() -> {
+            if (gen != playGen) return;
             Room fresh = null;
             String why = "";
+            boolean said = false;
             try {
                 List<Room> got = link.rooms("/room?t=" + Uri.encode(t), 30000);
                 if (!got.isEmpty()) fresh = got.get(0);
+            } catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true;
             } catch (Exception e) { why = e.getMessage(); }
             final Room f = fresh;
             final String w = why;
+            final boolean phoneSaid = said;
             main.post(() -> {
                 if (gen != playGen || !started) return;
-                if (f == null) { skip(phoneProblem(w)); return; }
-                if (f.status == 4 || (!f.hasStreams() && !f.isLive())) { skip("@" + r.user + " isn't live now."); return; }
-                if (!f.hasStreams()) { skip("TikTok didn't give a stream for @" + r.user + "."); return; }
+                if (f == null) { skip(phoneSaid ? "The phone says: " + w : phoneProblem(w)); return; }
+                if (f.status == 4 || (!f.hasStreams() && !f.isLive())) { skip(who(r) + " isn't live now."); return; }
+                if (!f.hasStreams()) { skip("TikTok didn't give a stream for " + who(r) + "."); return; }
                 copyInto(r, f);
                 showInfo();
                 startSources(gen);
             });
         });
     }
+
+    private static String who(Room r) { return !r.user.isEmpty() ? "@" + r.user : "#" + r.roomId; }
 
     private static void copyInto(Room to, Room from) {
         if (!from.roomId.isEmpty()) to.roomId = from.roomId;
@@ -395,7 +414,7 @@ public final class PlayerActivity extends Activity {
     private void startSources(int gen) {
         sources = room.sources(prefs.quality());
         sourceIdx = 0;
-        if (sources.isEmpty()) { skip("No stream this tablet can play for @" + room.user + "."); return; }
+        if (sources.isEmpty()) { skip("No stream this tablet can play for " + who(room) + "."); return; }
         playSource(gen);
     }
 
@@ -403,7 +422,7 @@ public final class PlayerActivity extends Activity {
         if (gen != playGen || player == null) return;
         Room.Source s = sources.get(sourceIdx);
         Diag.log("play @" + room.user + " " + s.label);
-        say("Loading @" + room.user + "…");
+        say("Loading " + who(room) + "…");
         player.setPlaybackParameters(PlaybackParameters.DEFAULT);
         player.setMediaSource(mediaFor(s));
         player.prepare();
@@ -423,11 +442,11 @@ public final class PlayerActivity extends Activity {
         } else if (!reResolved) {
             reResolved = true;
             player.stop();
-            say("Reconnecting @" + room.user + "…");
+            say("Reconnecting " + who(room) + "…");
             room.streams.clear();
             resolve(room, gen);
         } else {
-            skip("@" + room.user + " won't play (" + why + ").");
+            skip(who(room) + " won't play (" + why + ").");
         }
     }
 
@@ -447,6 +466,7 @@ public final class PlayerActivity extends Activity {
                 Diag.log("stalled: " + label());
                 failSource("it stalled");
             }
+            main.removeCallbacks(this);
             main.postDelayed(this, 1000);
         }
     };
@@ -455,8 +475,19 @@ public final class PlayerActivity extends Activity {
         Diag.log("skip: " + why);
         if (room != null) deadUntil.put(room.key(), SystemClock.elapsedRealtime() + 120_000);
         Toast.makeText(this, why, Toast.LENGTH_SHORT).show();
-        if (kind.equals("shared") || list.size() <= 1) { say(why + "\nSwipe up for the LIVE feed."); return; }
+        autoSkips++;
+        if (kind.equals("shared") || list.size() <= 1 || autoSkips >= 12) {
+            autoSkips = 0;
+            say(why + (list.size() <= 1 ? "\nSwipe up for the LIVE feed." : "\nSwipe up to try again."));
+            return;
+        }
         step(1);
+    }
+
+    /** A swipe, button or key from the user: the automatic-skip count starts again. */
+    private void userStep(int d) {
+        autoSkips = 0;
+        step(d);
     }
 
     // ---------------------------------------------------------------- the list
@@ -466,15 +497,15 @@ public final class PlayerActivity extends Activity {
         switch (kind) {
             case "search": w = "Search: " + query; break;
             case "favorites": w = "Favorites"; break;
-            case "shared": w = "From your phone"; break;
+            case "shared": w = fromShare ? "From your phone" : "Direct lookup"; break;
             default: w = "LIVE feed";
         }
         if (pos >= 0 && !list.isEmpty()) w += "  ·  " + (pos + 1) + (endOfList ? " of " + list.size() : "");
         where.setText(w);
-        if (room == null) { headline.setText(""); title.setText(""); favBtn.setText("☆ Save"); return; }
+        if (room == null) { headline.setText(""); title.setText(""); favBtn.setText("☆"); return; }
         headline.setText(room.headline());
         title.setText(room.title);
-        favBtn.setText(prefs.favorites().contains(room.user.toLowerCase()) ? "★ Saved" : "☆ Save");
+        favBtn.setText(prefs.favorites().contains(room.user.toLowerCase()) ? "★" : "☆");
     }
 
     private void loadList(String k, String q) {
@@ -486,6 +517,9 @@ public final class PlayerActivity extends Activity {
         pos = -1;
         endOfList = false;
         loadingMore = false;
+        fetched = 0;
+        fromShare = false;
+        autoSkips = 0;
         room = null;
         playGen++;
         if (player != null) player.stop();
@@ -502,28 +536,36 @@ public final class PlayerActivity extends Activity {
     }
 
     private void fetchMore(int gen, boolean playFirst) {
-        if (loadingMore || endOfList) return;
+        if (loadingMore || endOfList || destroyed) return;
         loadingMore = true;
+        int n = fetched == 0 ? 3 : 8;      // a small first page, so the first live starts sooner
         String path = kind.equals("search")
-                ? "/search?q=" + Uri.encode(query) + "&from=" + list.size() + "&n=8"
-                : "/feed?from=" + list.size() + "&n=8";
+                ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n
+                : "/feed?from=" + fetched + "&n=" + n;
         bg.execute(() -> {
+            if (gen != listGen) return;
             List<Room> got = null;
             String why = "";
-            try { got = link.rooms(path, 35000); } catch (Exception e) { why = e.getMessage(); }
+            boolean said = false;
+            try { got = link.rooms(path, 35000); }
+            catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
+            catch (Exception e) { why = e.getMessage(); }
             final List<Room> g = got;
             final String w = why;
+            final String problem = said ? "The phone says: " + why : phoneProblem(why);
             main.post(() -> {
                 if (gen != listGen) return;
                 loadingMore = false;
                 if (g == null) {
-                    if (pendingStep) { pendingStep = false; say(phoneProblem(w)); }
-                    if (list.isEmpty()) say(phoneProblem(w) + "\n\nTap ⚙ for settings, or LIVE feed to try again.");
+                    if (pendingStep) { pendingStep = false; say(problem); }
+                    if (list.isEmpty()) say(problem + "\n\nTap ⚙ for settings, or LIVE to try again.");
                     return;
                 }
                 int before = list.size();
                 for (Room r : g) addRoom(r);
-                if (list.size() == before) endOfList = true;
+                fetched += g.size();
+                if (g.isEmpty()) endOfList = true;
+                else if (list.size() == before && (list.isEmpty() || pendingStep)) { fetchMore(gen, playFirst); return; }
                 if (list.isEmpty()) {
                     say(kind.equals("search") ? "No lives found for “" + query + "”." : "The phone found no lives. TikTok may want a check: open TikLive on the phone.");
                     return;
@@ -535,15 +577,18 @@ public final class PlayerActivity extends Activity {
         });
     }
 
+    private static String keyOf(Room r) { return r.user.isEmpty() ? r.key() : "@" + r.user.toLowerCase(); }
+
     private void addRoom(Room r) {
         if (r.status == 4) return;
-        String k = r.user.isEmpty() ? r.key() : "@" + r.user.toLowerCase();
-        if (keys.add(k)) list.add(r);
+        if (keys.add(keyOf(r))) list.add(r);
     }
 
     private void step(int d) {
         if (list.isEmpty()) { if (!kind.equals("favorites")) loadList("feed", ""); return; }
+        if (d > 0 && pos >= 0 && endOfList && list.size() == 1) { loadList("feed", ""); return; }
         int n = pos;
+        boolean found = false;
         for (int tries = 0; tries < list.size(); tries++) {
             n += d;
             if (n < 0) { Toast.makeText(this, "This is the first one.", Toast.LENGTH_SHORT).show(); return; }
@@ -552,7 +597,12 @@ public final class PlayerActivity extends Activity {
                 else { say("Finding more lives…"); fetchMore(listGen, false); pendingStep = true; return; }
             }
             Long dead = deadUntil.get(list.get(n).key());
-            if (dead == null || dead < SystemClock.elapsedRealtime()) break;
+            if (dead == null || dead < SystemClock.elapsedRealtime()) { found = true; break; }
+        }
+        if (!found && autoSkips > 0) {
+            autoSkips = 0;
+            say("None of these are live right now.\nSwipe up to try again.");
+            return;
         }
         pos = Math.max(0, Math.min(n, list.size() - 1));
         playRoom(list.get(pos));
@@ -569,43 +619,54 @@ public final class PlayerActivity extends Activity {
     // ---------------------------------------------------------------- shares from the phone
 
     private void startShareWatch() {
-        if (shareThread != null && shareThread.isAlive()) return;
-        shareThread = new Thread(() -> {
-            while (started && !Thread.currentThread().isInterrupted()) {
+        final int g = ++shareGen;       // an older watcher still waiting on the phone sees this change and stops
+        new Thread(() -> {
+            while (started && g == shareGen) {
                 try {
                     JSONObject o = link.get("/wait?since=" + Math.max(0, shareSeq), 30000);
+                    if (g != shareGen) return;
                     int seq = o.optInt("seq", 0);
                     if (shareSeq < 0) { shareSeq = seq; continue; }      // first answer: only learn where we are
                     if (seq > shareSeq) {
                         shareSeq = seq;
                         JSONObject ro = o.optJSONObject("room");
                         String target = o.optString("target", "");
+                        if (ro == null && target.isEmpty()) continue;    // nothing to play (the phone restarted)
                         Room r = ro != null ? Room.fromJson(ro) : new Room();
                         if (r.user.isEmpty() && target.startsWith("@")) r.user = target.substring(1);
                         if (r.roomId.isEmpty() && target.startsWith("#")) r.roomId = target.substring(1);
                         main.post(() -> playShared(r));
                     }
                 } catch (Exception e) {
+                    if (g != shareGen) return;
                     try { Thread.sleep(5000); } catch (InterruptedException ie) { return; }
                 }
             }
-        }, "share-watch");
-        shareThread.start();
+        }, "share-watch").start();
     }
 
     private void playShared(Room r) {
         if (!started) return;
-        Diag.log("share from phone: @" + r.user);
+        Diag.log("share from phone: " + who(r));
+        autoSkips = 0;
+        String k = keyOf(r);
         if (kind.equals("feed") || kind.equals("search")) {
-            // Put it next in the current list, so swiping goes on from there.
-            int at = Math.max(0, pos + 1);
-            list.add(at, r);
-            keys.add("@" + r.user.toLowerCase());
+            // Put it next in the current list, so swiping goes on from there (or jump to it when it is already there).
+            int at = -1;
+            for (int i = 0; i < list.size(); i++) if (k.equals(keyOf(list.get(i)))) { at = i; break; }
+            if (at >= 0) {
+                list.set(at, r);
+            } else {
+                at = Math.max(0, pos + 1);
+                list.add(at, r);
+                keys.add(k);
+            }
             pos = at;
             playRoom(r);
         } else {
             listGen++;
             kind = "shared";
+            fromShare = true;
             list.clear();
             keys.clear();
             list.add(r);
@@ -633,6 +694,7 @@ public final class PlayerActivity extends Activity {
                 .setPositiveButton("Search", (di, w) -> doSearch(e.getText().toString()))
                 .setNegativeButton("Cancel", null).create();
         e.setOnEditorActionListener((v, a, ev) -> { doSearch(e.getText().toString()); d.dismiss(); return true; });
+        d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         d.show();
     }
 
@@ -644,6 +706,8 @@ public final class PlayerActivity extends Activity {
             r.user = Prefs.cleanUser(q);
             listGen++;
             kind = "shared";
+            fromShare = false;
+            autoSkips = 0;
             list.clear();
             keys.clear();
             list.add(r);
@@ -700,10 +764,10 @@ public final class PlayerActivity extends Activity {
             qbtns.add(b);
             b.setOnClickListener(v -> {
                 prefs.setQuality(q);
-                for (int j = 0; j < qbtns.size(); j++) qbtns.get(j).setAlpha(qs[j] == q ? 1f : 0.5f);
+                for (int j = 0; j < qbtns.size(); j++) Ui.select(qbtns.get(j), qs[j] == q);
                 if (room != null && room.hasStreams()) playRoom(room);
             });
-            b.setAlpha(prefs.quality() == q ? 1f : 0.5f);
+            Ui.select(b, prefs.quality() == q);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMarginEnd(Ui.dp(this, 6));
             qrow.addView(b, lp);
@@ -734,15 +798,20 @@ public final class PlayerActivity extends Activity {
         sv.addView(col);
         AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Settings").setView(sv)
-                .setPositiveButton("Done", (di, w) -> prefs.setPhoneAddress(addr.getText().toString()))
+                .setPositiveButton("Done", null)
                 .create();
+        d.setOnDismissListener(di -> prefs.setPhoneAddress(addr.getText().toString()));
         diag.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); d.dismiss(); showLog(); });
-        mode.setOnClickListener(v -> {
-            d.dismiss();
-            prefs.setMode("phone");
-            startActivity(new Intent(this, MainActivity.class));
-            finish();
-        });
+        mode.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage("Use this device as the phone helper? It stops being the player.")
+                .setPositiveButton("Switch", (di, w) -> {
+                    d.dismiss();
+                    prefs.setMode("phone");
+                    prefs.setHelperOn(true);
+                    startActivity(new Intent(this, MainActivity.class));
+                    finish();
+                })
+                .setNegativeButton("Cancel", null).show());
         d.show();
     }
 
@@ -756,11 +825,13 @@ public final class PlayerActivity extends Activity {
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("TikLive log").setView(sv).setPositiveButton("Close", null).show();
         String mine = "TABLET\nphone address: " + link.base() + "\nplaying: " + label() + "\n\n" + Diag.dump();
-        bg.execute(() -> {
+        t.setText(mine + "\n\nPHONE\nAsking the phone…");
+        // Its own thread: the shared pool may be busy waiting on the phone, which is when the log is needed.
+        new Thread(() -> {
             String phone;
             try { phone = link.getText("/diag", 8000); } catch (Exception e) { phone = "Couldn't reach the phone: " + e.getMessage(); }
             final String all = mine + "\n\nPHONE\n" + phone;
             main.post(() -> t.setText(all));
-        });
+        }, "log-fetch").start();
     }
 }

@@ -9,6 +9,14 @@
   No live stream was played yet anywhere.
 - Repo is PRIVATE: GitHub refused a visibility change through the Claude proxy. Tj switches it in
   Settings → Danger Zone → Change visibility.
+- Audit fixes (AI Hub order, built + unit tests green locally and in CI): endless skip loop capped, crash after Back
+  during a list request, stale network tasks, share watcher after quick Home/back, shares after phone restart
+  (time-seeded counter), empty/non-TikTok shares, one-item swipe goes to the LIVE feed, feed refreshes on `from=0`,
+  first page of 3, paging offset (`fetched`), icon-only buttons so ⚙ fits, pressed feedback, settings saved on
+  dismiss, `http://` stripped from the phone address, helper errors shown as the phone's words, notification
+  churn, request-line cap, spin after shutdown, short links no longer download bodies.
+- Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView
+  destroy, wake-lock changes (see the audit message).
 
 ## How it works
 - `TikTokBridge` (phone): hidden signed-out WebView on tiktok.com/live and /search/live?q=. `assets/bridge.js`
@@ -23,6 +31,7 @@
 - `Room`: parses every TikTok shape seen; `RoomTest` covers it.
 
 ## Next
+0. Check the newest release installs; the fixes above were not run on a device.
 1. Tj installs the release on both devices and reports. The log (tablet ⚙ → Show log) has both devices' logs.
 2. Most likely first problems: TikTok's logged-out web feed may not load in the hidden page (check `seen` list in
    /diag), or FLV streams refuse without some header (then HLS should play).

@@ -22,6 +22,11 @@ public final class Net {
     }
 
     public static Resp get(String url, int timeoutMs, boolean tiktokHeaders) throws IOException {
+        return get(url, timeoutMs, tiktokHeaders, true);
+    }
+
+    /** {@code readBody} false is for redirect hops: only the status and Location are used, so the page is not downloaded. */
+    public static Resp get(String url, int timeoutMs, boolean tiktokHeaders, boolean readBody) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {
             c.setConnectTimeout(timeoutMs);
@@ -39,7 +44,7 @@ public final class Net {
             String loc = c.getHeaderField("Location");
             InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
             String body = "";
-            if (in != null) {
+            if (in != null && readBody) {
                 if ("gzip".equalsIgnoreCase(c.getContentEncoding())) in = new GZIPInputStream(in);
                 body = readAll(in, 8 * 1024 * 1024);
             }
@@ -53,7 +58,7 @@ public final class Net {
     public static String finalUrl(String url, int timeoutMs) throws IOException {
         String u = url;
         for (int i = 0; i < 6; i++) {
-            Resp r = get(u, timeoutMs, true);
+            Resp r = get(u, timeoutMs, true, false);
             if (r.code >= 300 && r.code < 400 && r.location != null) {
                 u = new URL(new URL(u), r.location).toString();
             } else {

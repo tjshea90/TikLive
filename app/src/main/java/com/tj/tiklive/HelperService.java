@@ -19,6 +19,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetAddress;
@@ -43,7 +46,8 @@ public final class HelperService extends Service {
 
     private static volatile HelperService running;
     private static final Object SHARE_LOCK = new Object();
-    private static int shareSeq;
+    // Seeded from the clock so a restarted helper never goes back to a number the tablet has already seen.
+    private static int shareSeq = (int) (System.currentTimeMillis() / 1000L);
     private static String shareTarget = "";
     private static Room shareRoom;
     public static final AtomicInteger served = new AtomicInteger();
@@ -55,6 +59,7 @@ public final class HelperService extends Service {
     private PowerManager.WakeLock wake;
     private final Handler main = new Handler(Looper.getMainLooper());
     private TikTokBridge bridge;
+    private String lastNote = "";
 
     public static boolean isRunning() { return running != null; }
 
@@ -123,9 +128,12 @@ public final class HelperService extends Service {
     };
 
     private void update() {
+        if (running != this) return;
         String text = bridge.captcha()
                 ? "TikTok wants a check. Open TikLive on the phone."
                 : "Ready for the tablet · " + served.get() + " requests · " + bridge.feedSize() + " lives found";
+        if (text.equals(lastNote)) return;
+        lastNote = text;
         getSystemService(NotificationManager.class).notify(NOTE_ID, note(text));
     }
 
@@ -166,9 +174,10 @@ public final class HelperService extends Service {
     }
 
     private void handle(Socket s) {
+        boolean waiting = false;
         try (Socket sock = s) {
             sock.setSoTimeout(15000);
-            BufferedReader in = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
+            BufferedReader in = new BufferedReader(new InputStreamReader(new Capped(sock.getInputStream(), 16 * 1024), StandardCharsets.UTF_8));
             String line = in.readLine();
             if (line == null) return;
             String h;
@@ -183,6 +192,7 @@ public final class HelperService extends Service {
                 wake.acquire(10 * 60 * 1000L);
             }
             sock.setSoTimeout(0);
+            waiting = "/wait".equals(path);
             String body;
             String type = "application/json";
             switch (path) {
@@ -208,7 +218,25 @@ public final class HelperService extends Service {
         } catch (Exception e) {
             Diag.log("request failed: " + e);
         }
-        if (Looper.myLooper() == null) main.post(this::update);
+        if (Looper.myLooper() == null && !waiting) main.post(this::update);
+    }
+
+    /** Reads at most {@code max} bytes, then looks like the end of the stream (a request line has no business being longer). */
+    private static final class Capped extends FilterInputStream {
+        private int left;
+        Capped(InputStream in, int max) { super(in); left = max; }
+        @Override public int read() throws IOException {
+            if (left <= 0) return -1;
+            int c = super.read();
+            if (c >= 0) left--;
+            return c;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (left <= 0) return -1;
+            int n = super.read(b, off, Math.min(len, left));
+            if (n > 0) left -= n;
+            return n;
+        }
     }
 
     private String search(Uri u) throws Exception {

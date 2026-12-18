@@ -20,10 +20,11 @@ type its address in the tablet's ⚙ Settings.
 
 ## Using it
 
-- **Swipe up** for the next live, **swipe down** for the one before (or the Next button, or the d-pad).
+- **Swipe up** for the next live, **swipe down** for the one before (or the ▲ button, or the d-pad).
 - **Search** finds lives by words; `@name` opens that person's live directly.
-- **☆ Save** (or double-tap the video) adds the person to Favorites. Favorites can be swiped through; ones that
+- **☆** (Save; or double-tap the video) adds the person to Favorites. Favorites can be swiped through; ones that
   aren't live are skipped.
+- **LIVE** reloads the LIVE feed; 🔊/🔇 turns the sound on or off.
 - **Tap** the video to hide or show the buttons.
 - **From the phone:** in the TikTok app, open a live, tap Share, then **TikLive**. The tablet plays it next.
 - ⚙ Settings: picture quality (720p by default; lower is smoother), the phone's address, and a log to send if

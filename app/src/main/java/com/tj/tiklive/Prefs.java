@@ -24,7 +24,19 @@ public final class Prefs {
 
     /** Empty means: use the Wi-Fi gateway, which is the phone when the tablet is on its hotspot. */
     public String phoneAddress() { return p.getString("phone", ""); }
-    public void setPhoneAddress(String a) { p.edit().putString("phone", a == null ? "" : a.trim()).apply(); }
+    public void setPhoneAddress(String a) { p.edit().putString("phone", cleanAddress(a)).apply(); }
+
+    /** What was typed, without a leading http:// or https:// and without anything after the host (and port). */
+    static String cleanAddress(String a) {
+        if (a == null) return "";
+        a = a.trim();
+        String l = a.toLowerCase();
+        if (l.startsWith("http://")) a = a.substring(7);
+        else if (l.startsWith("https://")) a = a.substring(8);
+        int slash = a.indexOf('/');
+        if (slash >= 0) a = a.substring(0, slash);
+        return a.trim();
+    }
 
     public boolean helperOn() { return p.getBoolean("helper", false); }
     public void setHelperOn(boolean on) { p.edit().putBoolean("helper", on).apply(); }

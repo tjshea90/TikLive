@@ -59,9 +59,14 @@ public final class PhoneLink {
         return new JSONObject(getText(path, timeoutMs));
     }
 
+    /** The phone answered, but said no (for example, no such TikTok name). */
+    public static final class HelperError extends IllegalStateException {
+        HelperError(String m) { super(m); }
+    }
+
     public List<Room> rooms(String path, int timeoutMs) throws Exception {
         JSONObject o = get(path, timeoutMs);
-        if (!o.optBoolean("ok")) throw new IllegalStateException(o.optString("error", "the phone said no"));
+        if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         JSONArray a = o.optJSONArray("rooms");
         List<Room> out = new ArrayList<>();
         if (a != null) for (int i = 0; i < a.length(); i++) out.add(Room.fromJson(a.getJSONObject(i)));

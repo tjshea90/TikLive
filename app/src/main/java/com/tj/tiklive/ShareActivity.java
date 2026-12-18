@@ -12,6 +12,11 @@ public final class ShareActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (Prefs.MODE_TABLET.equals(new Prefs(this).mode())) {
+            Toast.makeText(this, "This is the tablet. Share from the phone.", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         Intent i = getIntent();
         String text = i == null ? null : i.getStringExtra(Intent.EXTRA_TEXT);
         if (text == null && i != null && i.getData() != null) text = i.getData().toString();
@@ -26,7 +31,7 @@ public final class ShareActivity extends Activity {
             String msg;
             try {
                 String target = TikTokApi.targetFromText(shared);
-                if (target == null) {
+                if (target == null || target.isEmpty()) {
                     msg = "That share has no TikTok live in it.";
                 } else {
                     Room r = null;

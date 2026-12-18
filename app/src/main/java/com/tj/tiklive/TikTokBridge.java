@@ -221,11 +221,16 @@ public final class TikTokBridge {
     public List<Room> feed(int from, int n, long waitMs) {
         touch();
         boolean onPage;
-        synchronized (lock) { onPage = "live".equals(page); }
+        synchronized (lock) {
+            // from=0 is the tablet starting a new browsing session: forget the lives seen earlier (many have ended)
+            // and open the LIVE page again, so the list is today's and does not grow for as long as the helper runs.
+            if (from == 0) { feed.clear(); page = ""; }
+            onPage = "live".equals(page);
+        }
         if (!onPage) load("live", LIVE_URL);
         long start = SystemClock.elapsedRealtime(), end = start + waitMs, lastAsk = 0;
         int asked = 0;
-        while (SystemClock.elapsedRealtime() < end) {
+        while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             long now = SystemClock.elapsedRealtime();
             boolean ready;
             synchronized (lock) {
@@ -249,7 +254,7 @@ public final class TikTokBridge {
         if (fresh) load("search:" + q, "https://www.tiktok.com/search/live?q=" + Net.enc(q));
         long end = SystemClock.elapsedRealtime() + waitMs;
         boolean asked = false;
-        while (SystemClock.elapsedRealtime() < end) {
+        while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             synchronized (lock) { if (found.size() >= from + n) break; }
             if (!fresh && !asked) { js("window.__tlMore && window.__tlMore()"); asked = true; }
             sleepWait(1000);
@@ -264,7 +269,7 @@ public final class TikTokBridge {
         synchronized (lock) { found.clear(); query = ""; }
         load("user:" + user, "https://www.tiktok.com/@" + Net.enc(user) + "/live");
         long end = SystemClock.elapsedRealtime() + waitMs;
-        while (SystemClock.elapsedRealtime() < end) {
+        while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             synchronized (lock) {
                 for (Room r : found.values()) if (r.user.equalsIgnoreCase(user)) return r;
             }
@@ -309,7 +314,7 @@ public final class TikTokBridge {
         replies.put(id, null);
         js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(url) + ")");
         long end = SystemClock.elapsedRealtime() + waitMs;
-        while (SystemClock.elapsedRealtime() < end) {
+        while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             String[] r = replies.get(id);
             if (r != null) { replies.remove(id); return r; }
             try { done.await(300, TimeUnit.MILLISECONDS); } catch (InterruptedException e) { break; }

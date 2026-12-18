@@ -3,6 +3,7 @@ package com.tj.tiklive;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.widget.Button;
@@ -24,16 +25,34 @@ final class Ui {
         return t;
     }
 
+    /** A rounded fill that gets lighter while pressed (a plain GradientDrawable shows no tap at all). */
+    private static StateListDrawable shape(int radius, int fill, int pressed) {
+        GradientDrawable n = new GradientDrawable();
+        n.setCornerRadius(radius);
+        n.setColor(fill);
+        GradientDrawable p = new GradientDrawable();
+        p.setCornerRadius(radius);
+        p.setColor(pressed);
+        StateListDrawable sl = new StateListDrawable();
+        sl.addState(new int[]{android.R.attr.state_pressed}, p);
+        sl.addState(new int[]{}, n);
+        return sl;
+    }
+
+    /** Marks a pill as the chosen one (bright with dark text) or not. */
+    static void select(Button b, boolean on) {
+        Context c = b.getContext();
+        b.setBackground(shape(dp(c, 20), on ? 0xFF25F4EE : 0x66000000, on ? 0xFF8CF9F5 : 0xCC444444));
+        b.setTextColor(on ? Color.BLACK : Color.WHITE);
+    }
+
     static Button button(Context c, String label, boolean primary) {
         Button b = new Button(c);
         b.setText(label);
         b.setAllCaps(false);
         b.setTextSize(16);
         b.setTextColor(primary ? Color.BLACK : Color.WHITE);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(c, 24));
-        bg.setColor(primary ? 0xFF25F4EE : 0x33FFFFFF);
-        b.setBackground(bg);
+        b.setBackground(shape(dp(c, 24), primary ? 0xFF25F4EE : 0x33FFFFFF, primary ? 0xFF8CF9F5 : 0x66FFFFFF));
         b.setMinHeight(dp(c, 48));
         b.setPadding(dp(c, 18), 0, dp(c, 18), 0);
         b.setGravity(Gravity.CENTER);
@@ -47,10 +66,7 @@ final class Ui {
         b.setAllCaps(false);
         b.setTextSize(14);
         b.setTextColor(Color.WHITE);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(c, 20));
-        bg.setColor(0x66000000);
-        b.setBackground(bg);
+        b.setBackground(shape(dp(c, 20), 0x66000000, 0xCC444444));
         b.setMinHeight(dp(c, 44));
         b.setMinimumHeight(dp(c, 44));
         b.setMinWidth(0);
