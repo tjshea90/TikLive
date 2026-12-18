@@ -1,0 +1,208 @@
+package com.tj.tiklive;
+
+import android.content.Context;
+import android.graphics.Color;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.GridView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Tablet: the Browse screen. A grid of the lives the phone found, most viewers first, each with its cover picture.
+ * Nothing plays while it is open. It only draws and keeps the list; the activity does the asking and playing.
+ */
+final class BrowseView extends LinearLayout {
+    interface Listener {
+        /** A card was tapped: play it, and let the swipe list be {@code shown} (already in the order on screen). */
+        void onPick(List<Room> shown, int index);
+        void onRefresh();
+        void onMore();
+        void onClose();
+        void onSettings();
+        void onHold(Room r);
+    }
+
+    private static final String[] FILTERS = {"♀ + new", "♀ only", "All"};
+
+    private final Prefs prefs;
+    private final Listener listener;
+    private final LinkedHashMap<String, Room> all = new LinkedHashMap<>();
+    private final List<Room> shown = new ArrayList<>();
+    private final TextView info;
+    private final Button filterBtn, refreshBtn, moreBtn;
+    private final BaseAdapter adapter;
+    private CoverLoader covers;
+    private boolean loading;
+    private String message = "";
+
+    BrowseView(Context c, Prefs prefs, Listener listener) {
+        super(c);
+        this.prefs = prefs;
+        this.listener = listener;
+        setOrientation(VERTICAL);
+        setBackgroundColor(Color.BLACK);
+        setClickable(true);                       // swallow touches, so the video gestures under it stay quiet
+        int p = Ui.dp(c, 10);
+        setPadding(p, Ui.dp(c, 12), p, p);
+
+        LinearLayout bar = new LinearLayout(c);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = Ui.text(c, "Browse", 20, Color.WHITE);
+        title.setSingleLine(true);
+        bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        filterBtn = Ui.pill(c, "");
+        refreshBtn = Ui.pill(c, "⟳");
+        Button settings = Ui.pill(c, "⚙");
+        Button close = Ui.pill(c, "✕");
+        refreshBtn.setContentDescription("Refresh");
+        settings.setContentDescription("Settings");
+        close.setContentDescription("Close Browse");
+        filterBtn.setContentDescription("Which creators to show");
+        for (Button b : new Button[]{filterBtn, refreshBtn, settings, close}) {
+            b.setPadding(Ui.dp(c, 11), 0, Ui.dp(c, 11), 0);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginStart(Ui.dp(c, 6));
+            bar.addView(b, lp);
+        }
+        addView(bar);
+
+        info = Ui.text(c, "", 13, 0xFFAAAAAA);
+        info.setPadding(Ui.dp(c, 2), Ui.dp(c, 6), 0, Ui.dp(c, 6));
+        addView(info);
+
+        GridView grid = new GridView(c);
+        grid.setNumColumns(3);
+        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+        grid.setHorizontalSpacing(Ui.dp(c, 6));
+        grid.setVerticalSpacing(Ui.dp(c, 8));
+        grid.setSelector(new android.graphics.drawable.ColorDrawable(0x33FFFFFF));
+        adapter = new BaseAdapter() {
+            @Override public int getCount() { return shown.size(); }
+            @Override public Object getItem(int i) { return shown.get(i); }
+            @Override public long getItemId(int i) { return i; }
+            @Override public View getView(int i, View cv, ViewGroup parent) {
+                Cell cell = cv instanceof Cell ? (Cell) cv : new Cell(parent.getContext());
+                cell.bind(shown.get(i));
+                return cell;
+            }
+        };
+        grid.setAdapter(adapter);
+        addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        moreBtn = Ui.button(c, "More lives", false);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = Ui.dp(c, 8);
+        addView(moreBtn, mlp);
+
+        grid.setOnItemClickListener((parent, v, pos, id) -> listener.onPick(new ArrayList<>(shown), pos));
+        grid.setOnItemLongClickListener((parent, v, pos, id) -> { listener.onHold(shown.get(pos)); return true; });
+        filterBtn.setOnClickListener(v -> { prefs.setBrowseFilter((prefs.browseFilter() + 1) % FILTERS.length); rebuild(); });
+        refreshBtn.setOnClickListener(v -> listener.onRefresh());
+        moreBtn.setOnClickListener(v -> listener.onMore());
+        settings.setOnClickListener(v -> listener.onSettings());
+        close.setOnClickListener(v -> listener.onClose());
+        rebuild();
+    }
+
+    // ---------------------------------------------------------------- what the activity tells it
+
+    /** Shown again: pictures may load. */
+    void onShow() { if (covers == null) covers = new CoverLoader(); adapter.notifyDataSetChanged(); }
+
+    /** Hidden: stop the picture work and give back its memory. */
+    void onHide() { if (covers != null) { covers.shutdown(); covers = null; } }
+
+    boolean isEmpty() { return all.isEmpty(); }
+
+    void clear() { all.clear(); rebuild(); }
+
+    void addAll(List<Room> rooms) {
+        for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
+        rebuild();
+    }
+
+    void setLoading(boolean on, String text) {
+        loading = on;
+        message = text == null ? "" : text;
+        refreshBtn.setEnabled(!on);
+        moreBtn.setEnabled(!on);
+        moreBtn.setText(on ? "Loading…" : "More lives");
+        updateInfo();
+    }
+
+    /** Draws again after a mark or a filter changed. */
+    void rebuild() {
+        shown.clear();
+        int f = prefs.browseFilter();
+        for (Room r : all.values()) {
+            if (r.isLive() && Prefs.visible(f, prefs.markOf(r.user))) shown.add(r);
+        }
+        Collections.sort(shown, Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
+        filterBtn.setText(FILTERS[f]);
+        adapter.notifyDataSetChanged();
+        updateInfo();
+    }
+
+    private void updateInfo() {
+        if (!message.isEmpty()) { info.setText(message); return; }
+        int hidden = all.size() - shown.size();
+        String t = shown.isEmpty() && !loading ? "No lives to show." : shown.size() + " lives · most viewers first";
+        if (hidden > 0) t += " (" + hidden + " hidden by the filter)";
+        info.setText(t);
+    }
+
+    // ---------------------------------------------------------------- one card
+
+    private final class Cell extends LinearLayout {
+        private final FrameLayout art;
+        private final ImageView img;
+        private final TextView letter, name, sub;
+
+        Cell(Context c) {
+            super(c);
+            setOrientation(VERTICAL);
+            art = new FrameLayout(c);
+            letter = Ui.text(c, "", 30, 0x88FFFFFF);
+            letter.setGravity(Gravity.CENTER);
+            art.addView(letter, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            img = new ImageView(c);
+            img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            art.addView(img, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            addView(art, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 150)));
+            name = Ui.text(c, "", 13, Color.WHITE);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.END);
+            sub = Ui.text(c, "", 11, 0xFFAAAAAA);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            addView(name);
+            addView(sub);
+        }
+
+        void bind(Room r) {
+            String who = !r.user.isEmpty() ? r.user : r.nick;
+            float hue = Math.abs(who.hashCode() % 360);
+            art.setBackgroundColor(Color.HSVToColor(new float[]{hue, 0.45f, 0.35f}));
+            letter.setText(who.isEmpty() ? "?" : who.substring(0, 1).toUpperCase(Locale.ROOT));
+            name.setText(r.nick.isEmpty() ? "@" + r.user : r.nick);
+            int mark = prefs.markOf(r.user);
+            sub.setText((r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
+                    + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : ""));
+            if (covers != null) covers.load(r.cover, img, Ui.dp(getContext(), 130));
+            else { img.setTag(r.cover); img.setImageDrawable(null); }
+        }
+    }
+}

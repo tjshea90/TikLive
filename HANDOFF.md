@@ -43,7 +43,7 @@ Release = fast-forward `main` to the finished branch (build.yml releases only fr
   check flag reset, TikTok page hidden when the phone screen stops.
 - [x] B. Tablet: timeouts /room 35 s, search 40 s; no list work while stopped; shares survive a process restart;
   long-press on a favorite.
-- [ ] C. Browse grid (most viewers, covers), female/male marks, open-on-Browse setting.
+- [x] C. Browse grid (most viewers, covers), female/male marks, open-on-Browse setting.
 - [ ] D. Settings (Test phone, Update), in-app updater + /update + phone version `pv`.
 - [ ] E. Tests, final build, release.
 Deliberately NOT done (reasons in the final message): opSeq/"busy" (breaks feed paging after a profile fallback),

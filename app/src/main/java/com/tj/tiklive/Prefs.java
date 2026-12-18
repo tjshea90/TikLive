@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.List;
 
 public final class Prefs {
@@ -68,6 +69,62 @@ public final class Prefs {
         set.remove(user);
         p.edit().putString("favs", String.join(",", set)).apply();
     }
+
+    // ---------------------------------------------------------------- marks (the owner's own labels; nothing leaves the tablet)
+
+    public static final int NONE = 0, FEMALE = 1, MALE = 2;
+    private LinkedHashSet<String> female, male;
+
+    private void loadMarks() {
+        if (female != null) return;
+        female = csv(p.getString("female", ""));
+        male = csv(p.getString("male", ""));
+    }
+
+    private static LinkedHashSet<String> csv(String s) {
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (String u : s.split(",")) if (!u.trim().isEmpty()) out.add(u.trim());
+        return out;
+    }
+
+    public synchronized int markOf(String user) {
+        if (user == null || user.isEmpty()) return NONE;
+        loadMarks();
+        String u = user.toLowerCase(Locale.ROOT);
+        return female.contains(u) ? FEMALE : male.contains(u) ? MALE : NONE;
+    }
+
+    public synchronized void mark(String user, int mark) {
+        String u = cleanUser(user).toLowerCase(Locale.ROOT);
+        if (u.isEmpty()) return;
+        loadMarks();
+        female.remove(u);
+        male.remove(u);
+        if (mark == FEMALE) female.add(u);
+        else if (mark == MALE) male.add(u);
+        p.edit().putString("female", String.join(",", female)).putString("male", String.join(",", male)).apply();
+    }
+
+    /** Browse filter: 0 = female + unmarked (male hidden), 1 = female only, 2 = all. */
+    public int browseFilter() { return p.getInt("browseFilter", 0); }
+    public void setBrowseFilter(int f) { p.edit().putInt("browseFilter", f).apply(); }
+
+    /** Whether a creator with this mark shows under that Browse filter. */
+    static boolean visible(int filter, int mark) {
+        switch (filter) {
+            case 1: return mark == FEMALE;
+            case 2: return true;
+            default: return mark != MALE;
+        }
+    }
+
+    /** Off by default: lists from the LIVE feed and search leave out creators marked male. */
+    public boolean showMarkedMale() { return p.getBoolean("showMale", false); }
+    public void setShowMarkedMale(boolean on) { p.edit().putBoolean("showMale", on).apply(); }
+
+    /** On by default: the tablet opens on the Browse grid instead of playing a random live. */
+    public boolean openOnBrowse() { return p.getBoolean("openBrowse", true); }
+    public void setOpenOnBrowse(boolean on) { p.edit().putBoolean("openBrowse", on).apply(); }
 
     public static String cleanUser(String u) {
         if (u == null) return "";

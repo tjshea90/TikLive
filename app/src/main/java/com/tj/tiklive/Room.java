@@ -60,6 +60,9 @@ public final class Room {
         @Override public String toString() { return label; }
     }
 
+    /** Most viewers first; a room whose count TikTok did not give (-1) goes last. Used with a stable sort. */
+    static final java.util.Comparator<Room> BY_VIEWERS = (a, b) -> Long.compare(b.viewers, a.viewers);
+
     public boolean isLive() { return status == 2 || (status == 0 && !streams.isEmpty()); }
     public boolean hasStreams() { return !streams.isEmpty(); }
     public String key() { return !roomId.isEmpty() ? roomId : "@" + user; }

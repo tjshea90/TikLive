@@ -21,6 +21,7 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -99,6 +100,12 @@ public final class PlayerActivity extends Activity {
     private long bufferingSince;
     private final Map<String, Long> deadUntil = new HashMap<>();
 
+    // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
+    private BrowseView browse;
+    private boolean browseOpen, browseLoading;
+    private int browseFetched;                // rooms the phone has handed out for the grid (More starts here)
+    private long browseAt;
+
     private volatile boolean started;
     private volatile boolean destroyed;
     private volatile int shareSeq = -1;
@@ -114,7 +121,7 @@ public final class PlayerActivity extends Activity {
         keepAwake(false);
         buildUi();
         Diag.log("tablet player opened; phone at " + link.base());
-        loadList("feed", "");
+        if (prefs.openOnBrowse()) openBrowse(); else loadList("feed", "");
     }
 
     /** The screen stays on while a live plays; on an error or empty screen it may sleep after a minute. */
@@ -173,21 +180,25 @@ public final class PlayerActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
+        Button browseBtn = Ui.pill(this, "Browse");
         Button forYou = Ui.pill(this, "LIVE");
-        Button search = Ui.pill(this, "Search");
+        Button search = Ui.pill(this, "🔍");
         Button favs = Ui.pill(this, "Favorites");
         favBtn = Ui.pill(this, "☆");
         muteBtn = Ui.pill(this, "");
         Button next = Ui.pill(this, "▲");
         Button settings = Ui.pill(this, "⚙");
+        browseBtn.setContentDescription("Browse lives by viewers");
         forYou.setContentDescription("LIVE feed");
+        search.setContentDescription("Search");
         favBtn.setContentDescription("Save to favorites");
         muteBtn.setContentDescription("Sound");
         next.setContentDescription("Next live");
         settings.setContentDescription("Settings");
-        for (Button x : new Button[]{forYou, search, favs, favBtn, muteBtn, next, settings}) {
+        for (Button x : new Button[]{browseBtn, forYou, search, favs, favBtn, muteBtn, next, settings}) {
+            x.setPadding(Ui.dp(this, 11), 0, Ui.dp(this, 11), 0);     // eight pills: a little tighter so they fit the 600 px screen
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.setMarginEnd(Ui.dp(this, 8));
+            lp.setMarginEnd(Ui.dp(this, 6));
             bar.addView(x, lp);
         }
         HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -197,6 +208,7 @@ public final class PlayerActivity extends Activity {
         overlay = ov;
         root.addView(ov, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        browseBtn.setOnClickListener(v -> openBrowse());
         forYou.setOnClickListener(v -> loadList("feed", ""));
         search.setOnClickListener(v -> askSearch());
         favs.setOnClickListener(v -> showFavorites());
@@ -213,6 +225,7 @@ public final class PlayerActivity extends Activity {
                 return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e) { toggleFavorite(); return true; }
+            @Override public void onLongPress(MotionEvent e) { markMenu(room); }
             @Override public boolean onFling(MotionEvent a, MotionEvent e, float vx, float vy) {
                 if (a == null) return false;
                 float dy = e.getY() - a.getY(), dx = e.getX() - a.getX();
@@ -282,10 +295,15 @@ public final class PlayerActivity extends Activity {
         super.onStart();
         started = true;
         keepAwake(false);
-        makePlayer();
-        if (room != null) playRoom(room);
-        else if (!list.isEmpty() && pos < 0) step(1);      // the first page arrived while the app was in the background
-        else if (list.isEmpty() && !loadingMore && (kind.equals("feed") || kind.equals("search"))) loadList(kind, query);
+        if (browseOpen) {
+            browse.onShow();           // the player is made only when something plays (see playRoom)
+        } else if (room != null) {
+            playRoom(room);
+        } else if (!list.isEmpty() && pos < 0) {
+            step(1);                   // the first page arrived while the app was in the background
+        } else if (list.isEmpty() && !loadingMore && (kind.equals("feed") || kind.equals("search"))) {
+            loadList(kind, query);
+        }
         startShareWatch();
     }
 
@@ -296,12 +314,20 @@ public final class PlayerActivity extends Activity {
         if (player != null) { player.release(); player = null; }
         main.removeCallbacks(watchdog);
         shareGen++;
+        if (browse != null) browse.onHide();        // no picture work in the background
         super.onStop();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (browseOpen && room != null) { closeBrowse(true); return; }     // back to the live that was playing
+        super.onBackPressed();
     }
 
     @Override
     protected void onDestroy() {
         destroyed = true;
+        if (browse != null) browse.onHide();
         listGen++;
         playGen++;
         main.removeCallbacksAndMessages(null);
@@ -390,6 +416,8 @@ public final class PlayerActivity extends Activity {
         reResolved = false;
         int gen = ++playGen;
         showInfo();
+        if (browseOpen) return;                              // the grid is open: nothing plays behind it
+        if (player == null && started) makePlayer();         // made when first needed, so opening on Browse costs no decoder
         if (player == null) return;
         player.stop();
         player.clearMediaItems();
@@ -537,6 +565,7 @@ public final class PlayerActivity extends Activity {
         switch (kind) {
             case "search": w = "Search: " + query; break;
             case "favorites": w = "Favorites"; break;
+            case "browse": w = "Browse (most viewers)"; break;
             case "shared": w = fromShare ? "From your phone" : "Direct lookup"; break;
             default: w = "LIVE feed";
         }
@@ -604,7 +633,8 @@ public final class PlayerActivity extends Activity {
                     return;
                 }
                 int before = list.size();
-                for (Room r : g) addRoom(r);
+                boolean showMale = prefs.showMarkedMale();
+                for (Room r : g) if (showMale || prefs.markOf(r.user) != Prefs.MALE) addRoom(r);
                 fetched += g.size();
                 if (g.isEmpty()) endOfList = true;
                 // The user left the app while this was loading: keep the rooms, but start nothing (no playing, no
@@ -622,7 +652,7 @@ public final class PlayerActivity extends Activity {
         });
     }
 
-    private static String keyOf(Room r) { return r.user.isEmpty() ? r.key() : "@" + r.user.toLowerCase(Locale.ROOT); }
+    static String keyOf(Room r) { return r.user.isEmpty() ? r.key() : "@" + r.user.toLowerCase(Locale.ROOT); }
 
     private void addRoom(Room r) {
         if (r.status == 4) return;
@@ -659,6 +689,130 @@ public final class PlayerActivity extends Activity {
     private String phoneProblem(String why) {
         return "Can't reach the phone at " + link.host() + ".\nIs the TikLive helper on, and is this tablet on the phone's hotspot?"
                 + (why == null || why.isEmpty() ? "" : "\n(" + why + ")");
+    }
+
+    // ---------------------------------------------------------------- Browse
+
+    private void openBrowse() {
+        if (browse == null) {
+            browse = new BrowseView(this, prefs, new BrowseView.Listener() {
+                @Override public void onPick(List<Room> shown, int index) { browsePick(shown, index); }
+                @Override public void onRefresh() { loadBrowse(true); }
+                @Override public void onMore() { loadBrowse(false); }
+                @Override public void onClose() { closeBrowse(true); }
+                @Override public void onSettings() { showSettings(); }
+                @Override public void onHold(Room r) { markMenu(r); }
+            });
+            root.addView(browse, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        browseOpen = true;
+        playGen++;                                    // a lookup still on its way must not start a stream behind the grid
+        main.removeCallbacks(watchdog);
+        bufferingSince = 0;
+        if (player != null) { player.release(); player = null; }     // frees the decoder while browsing
+        keepAwake(false);                             // the screen may sleep again after a minute
+        say("");
+        browse.setVisibility(View.VISIBLE);
+        browse.onShow();
+        if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+    }
+
+    /** {@code resume}: go back to the live that was playing (or say how to start one). */
+    private void closeBrowse(boolean resume) {
+        if (!browseOpen) return;
+        browseOpen = false;
+        browse.setVisibility(View.GONE);
+        browse.onHide();
+        if (!resume) return;
+        if (room != null) playRoom(room);
+        else say("Tap Browse to pick a live, or LIVE for the feed.");
+    }
+
+    /** The first page of the grid (from the start of the phone's feed) or the next one. */
+    private void loadBrowse(boolean fresh) {
+        if (browseLoading || destroyed || browse == null) return;
+        browseLoading = true;
+        final int from = fresh ? 0 : browseFetched;
+        browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
+        bg.execute(() -> {
+            List<Room> got = null;
+            String why = "";
+            boolean said = false;
+            try { got = link.rooms("/feed?from=" + from + "&n=24", 35000); }
+            catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
+            catch (Exception e) { why = e.getMessage(); }
+            final List<Room> g = got;
+            final String problem = said ? "The phone says: " + why : phoneProblem(why);
+            main.post(() -> {
+                browseLoading = false;
+                if (destroyed) return;
+                if (g == null) { browse.setLoading(false, problem + "\n(⟳ tries again)"); return; }
+                if (fresh) { browse.clear(); browseFetched = 0; }
+                browse.addAll(g);
+                browseFetched += g.size();
+                browseAt = SystemClock.elapsedRealtime();
+                browse.setLoading(false, g.isEmpty() && !fresh ? "No more lives right now." : "");
+            });
+        });
+    }
+
+    /** A card was tapped: the grid, in the order shown, becomes the swipe list and the card plays. */
+    private void browsePick(List<Room> shown, int index) {
+        if (index < 0 || index >= shown.size()) return;
+        listGen++;
+        kind = "browse";
+        query = "";
+        list.clear();
+        keys.clear();
+        for (Room r : shown) if (keys.add(keyOf(r))) list.add(r);
+        pos = Math.max(0, Math.min(index, list.size() - 1));
+        endOfList = true;                  // the grid is the whole list; swiping wraps round at the end
+        fetched = list.size();
+        loadingMore = false;
+        pendingStep = false;
+        fromShare = false;
+        autoSkips = 0;
+        Room r = list.get(pos);
+        closeBrowse(false);
+        playRoom(r);
+        overlay.setVisibility(View.VISIBLE);
+    }
+
+    // ---------------------------------------------------------------- marks (female / male)
+
+    /** Long-press on the video or on a card: mark the creator, or save them. */
+    private void markMenu(Room r) {
+        if (r == null || r.user.isEmpty()) return;
+        final String u = r.user.toLowerCase(Locale.ROOT);
+        final boolean fav = prefs.favorites().contains(u);
+        String[] items = {"♀  Mark as female", "♂  Mark as male (hide from the feed and search)", "Clear the mark",
+                fav ? "Remove from favorites" : "Save to favorites"};
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("@" + r.user)
+                .setItems(items, (d, w) -> {
+                    switch (w) {
+                        case 0: prefs.mark(u, Prefs.FEMALE); break;
+                        case 1: prefs.mark(u, Prefs.MALE); break;
+                        case 2: prefs.mark(u, Prefs.NONE); break;
+                        default: if (fav) prefs.removeFavorite(u); else prefs.addFavorite(u);
+                    }
+                    if (browse != null) browse.rebuild();
+                    showInfo();
+                    if (w == 1 && !browseOpen && r == room && !prefs.showMarkedMale()) {
+                        deadUntil.put(r.key(), SystemClock.elapsedRealtime() + 3_600_000L);   // not again soon, even in this list
+                        userStep(1);
+                    }
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private CheckBox check(String label, boolean on, java.util.function.Consumer<Boolean> set) {
+        CheckBox cb = new CheckBox(this);
+        cb.setText(label);
+        cb.setTextColor(Color.WHITE);
+        cb.setChecked(on);
+        cb.setOnCheckedChangeListener((b, v) -> set.accept(v));
+        return cb;
     }
 
     // ---------------------------------------------------------------- shares from the phone
@@ -698,6 +852,7 @@ public final class PlayerActivity extends Activity {
 
     private void playShared(Room r) {
         if (!started) return;
+        closeBrowse(false);                          // a share wins over the grid
         Diag.log("share from phone: " + who(r));
         autoSkips = 0;
         pendingStep = false;
@@ -861,6 +1016,9 @@ public final class PlayerActivity extends Activity {
         addr.setText(prefs.phoneAddress());
         col.addView(addr);
 
+        col.addView(check("\nOpen on Browse (instead of playing a random live)", prefs.openOnBrowse(), prefs::setOpenOnBrowse));
+        col.addView(check("Show creators I marked ♂ in the LIVE feed and search", prefs.showMarkedMale(), prefs::setShowMarkedMale));
+
         Button diag = Ui.button(this, "Show log (tablet and phone)", false);
         Button mode = Ui.button(this, "Use this device as the phone helper", false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -886,7 +1044,8 @@ public final class PlayerActivity extends Activity {
                 prefs.setShareSeq(-1);
                 shareFirst = true;
                 startShareWatch();
-                if (list.isEmpty()) loadList("feed", "");
+                if (browseOpen) loadBrowse(true);
+                else if (list.isEmpty()) loadList("feed", "");
             }
         });
         diag.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); d.dismiss(); showLog(); });

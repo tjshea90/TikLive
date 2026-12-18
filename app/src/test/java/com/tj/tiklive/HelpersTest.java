@@ -44,6 +44,45 @@ public class HelpersTest {
         catch (java.io.IOException e) { assertEquals("TikTok is slow", e.getMessage()); }
     }
 
+    private static Room room(String user, long viewers) {
+        Room r = new Room();
+        r.user = user;
+        r.viewers = viewers;
+        return r;
+    }
+
+    @Test public void browseSortsMostViewersFirstAndKeepsTiesInOrder() {
+        java.util.List<Room> l = new java.util.ArrayList<>();
+        l.add(room("a", 10));
+        l.add(room("unknown", -1));
+        l.add(room("b", 500));
+        l.add(room("c", 10));
+        java.util.Collections.sort(l, Room.BY_VIEWERS);
+        assertEquals("b", l.get(0).user);
+        assertEquals("a", l.get(1).user);      // tied with c: TikTok's order is kept
+        assertEquals("c", l.get(2).user);
+        assertEquals("unknown", l.get(3).user);
+    }
+
+    @Test public void browseFilterShowsWhatItSays() {
+        // 0: female + unmarked (male hidden)
+        assertTrue(Prefs.visible(0, Prefs.FEMALE));
+        assertTrue(Prefs.visible(0, Prefs.NONE));
+        assertFalse(Prefs.visible(0, Prefs.MALE));
+        // 1: female only
+        assertTrue(Prefs.visible(1, Prefs.FEMALE));
+        assertFalse(Prefs.visible(1, Prefs.NONE));
+        assertFalse(Prefs.visible(1, Prefs.MALE));
+        // 2: everything
+        assertTrue(Prefs.visible(2, Prefs.MALE));
+    }
+
+    @Test public void coverIsDecodedNoBiggerThanNeeded() {
+        assertEquals(1, CoverLoader.sampleSize(150, 130));     // already small
+        assertEquals(4, CoverLoader.sampleSize(720, 130));     // 720 -> 180 wide, still >= 130
+        assertEquals(1, CoverLoader.sampleSize(720, 0));       // unknown target: do not shrink
+    }
+
     @Test public void viewersText() {
         assertEquals("999", Room.viewersText(999));
         assertEquals("1.5K", Room.viewersText(1500));
