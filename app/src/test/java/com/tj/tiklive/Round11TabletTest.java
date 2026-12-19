@@ -126,6 +126,17 @@ public class Round11TabletTest {
         }
     }
 
+    // ---------------------------------------------------------------- the first grid (T10)
+
+    @Test public void theColdStartShowsTheKeptListWhileThePhoneAnswers() {
+        assertTrue(PlayerActivity.showSavedFirst(true, 0, true, "quick"));      // the cold start (it was left out)
+        assertTrue(PlayerActivity.showSavedFirst(true, 0, true, ""));           // a topic chosen, an empty grid
+        assertFalse(PlayerActivity.showSavedFirst(true, 0, true, "kept"));      // the phone's own list again
+        assertFalse(PlayerActivity.showSavedFirst(true, 1, true, ""));          // a retry: it is already showing
+        assertFalse(PlayerActivity.showSavedFirst(true, 0, false, "quick"));    // the grid has cards
+        assertFalse(PlayerActivity.showSavedFirst(false, 0, true, ""));         // a next page
+    }
+
     @Test public void aPhoneThatCannotBeReachedIsAskedLessAndLessOften() {
         assertEquals(6000, PlayerActivity.chatLinkWait(1));
         assertEquals(12000, PlayerActivity.chatLinkWait(2));

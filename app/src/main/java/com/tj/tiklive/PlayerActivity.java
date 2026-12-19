@@ -1255,11 +1255,14 @@ public final class PlayerActivity extends Activity {
 
     private void openBrowse(boolean viaBack) {
         browseViaBack = viaBack;
+        final boolean made = browse == null;     // a new grid has just built its chips and cards itself
         if (browse == null) {
             browse = new BrowseView(this, prefs, new BrowseView.Listener() {
                 @Override public void onPick(List<Room> shown, int index) { browsePick(shown, index); }
                 @Override public void onRefresh() { forceSearch = true; loadBrowse(true); }
-                @Override public void onMore() { loadBrowse(false); }
+                // Scrolling, or a page that showed nothing new: only while TikLive is on the screen (a fling that
+                // ends after Home, or an ask queued just before onStop, must not load a page in the background).
+                @Override public void onMore() { if (started) loadBrowse(false); }
                 // Round 10: Browse is TikLive's home screen; its ✕ closes TikLive and lets the phone helper rest at once.
                 @Override public void onClose() { closeApp(); }
                 @Override public void onSettings() { showSettings(); }
@@ -1287,7 +1290,9 @@ public final class PlayerActivity extends Activity {
         keepAwake(false);                             // the screen may sleep again after a minute
         say("");
         browse.setVisibility(View.VISIBLE);
-        if (!viaBack) { browse.buildChips(); browse.rebuild(); }    // the busiest topics move to the front (not under a finger)
+        // The busiest topics move to the front (not under a finger). A grid made just now did this already (round 11:
+        // the cold start built every chip twice).
+        if (!viaBack && !made) { browse.buildChips(); browse.rebuild(); }
         browse.onShow();
         if (browse.isEmpty()) loadBrowse(true, 0, "quick");
         else if (SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
@@ -1370,6 +1375,17 @@ public final class PlayerActivity extends Activity {
         });
     }
 
+    /**
+     * Whether an empty grid shows the list kept on the tablet while the phone answers (round 11; pure, unit-tested): a
+     * first fresh load does, the cold start's "quick" one included. Before round 11 the quick load was left out, so on
+     * every cold start the grid stayed empty for the phone's whole first load (up to 26 s when the phone had rested and
+     * kept nothing), although the README says the last list shows at once. Not a retry, a "kept" reload, or a grid with
+     * cards; the phone's answer replaces it in place, and it is never shown over an answer that came first.
+     */
+    static boolean showSavedFirst(boolean fresh, int attempt, boolean gridEmpty, String how) {
+        return fresh && attempt == 0 && gridEmpty && (how.isEmpty() || "quick".equals(how));
+    }
+
     /** A kept list is shown when it is under 6 hours old (older ones are mostly ended lives). */
     static boolean savedListUsable(long at, long now) { return at > 0 && now >= at && now - at < 6 * 3_600_000L; }
 
@@ -1427,7 +1443,7 @@ public final class PlayerActivity extends Activity {
         // The phone's reason for an empty list, where a topic's lives came from, then (All) its count, still looking, kept.
         final String[] meta = {"", "", "", "", ""};
         final String extra = !all || !fresh ? "" : "kept".equals(how) ? "&kept=1" : "quick".equals(how) ? "&quick=1" : "";
-        if (fresh && attempt == 0 && browse.isEmpty() && how.isEmpty()) paintSavedList(topic, gen);
+        if (showSavedFirst(fresh, attempt, browse.isEmpty(), how)) paintSavedList(topic, gen);
         final int sort = prefs.browseFewest() ? 2 : 1;
         final boolean force = fresh && forceSearch;
         forceSearch = false;
