@@ -636,7 +636,7 @@ final class TikTokWeb {
                 : "TikTok refused the phone";
         return cause + ", so TikLive waits " + min + " more minute" + (min == 1 ? "" : "s")
                 + " before opening profiles, searching accounts or following, so your account is not flagged."
-                + (check ? " To go on now, open TikLive on the phone and pass the check (Show TikTok page)." : "");
+                + (check ? " To go on now, open TikLive on the phone, tap Show TikTok page, pass the check there and hide the page again." : "");
     }
 
     /**

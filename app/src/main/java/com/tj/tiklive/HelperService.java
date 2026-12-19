@@ -1096,8 +1096,8 @@ public final class HelperService extends Service {
                 String next = TikTokWeb.nextHop(at, c.getHeaderField("Location"));
                 c.disconnect();
                 c = null;
-                if (next == null || hop + 1 >= MEDIA_HOPS) {
-                    Diag.log("media " + kind + ": TikTok sent the file " + (next == null ? "away from its own file hosts" : "through too many redirects") + "; not fetched");
+                if (next == null || hop >= MEDIA_HOPS) {            // hop: redirects followed so far
+                    Diag.log("media " + kind + ": TikTok sent the file " + (next == null ? "to an address TikLive does not fetch" : "through too many redirects") + "; not fetched");
                     return false;
                 }
                 at = next;

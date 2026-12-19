@@ -1773,7 +1773,7 @@ public final class PlayerActivity extends Activity {
                     final String press = java.util.UUID.randomUUID().toString();
                     toast("Sending…");
                     new Thread(() -> {
-                        String r;
+                        String r = "The phone did not answer.";
                         boolean sent = false;
                         try {
                             // The room id lets the phone use TikTok's own chat request (round 10); one send per press.
@@ -1781,10 +1781,14 @@ public final class PlayerActivity extends Activity {
                                     + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)) + "&n=" + press, 60000);
                             sent = o.optBoolean("ok") && "sent".equals(o.optString("result"));
                             r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
-                        } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
-                        final String msg = r + (sent ? "" : " (Your message is kept: tap 💬 to try again.)");
-                        final boolean ok = sent;
-                        main.post(() -> { chatSending = false; if (ok && text.equals(chatDraft)) chatDraft = ""; toast(msg); });
+                        } catch (Exception e) {
+                            r = "Can't reach the phone (" + e.getMessage() + ").";
+                        } finally {
+                            final String msg = r + (sent ? "" : " (Your message is kept: tap 💬 to try again.)");
+                            final boolean ok = sent;
+                            // Always: 💬 never stays waiting for an answer that will not come.
+                            main.post(() -> { chatSending = false; if (ok && text.equals(chatDraft)) chatDraft = ""; toast(msg); });
+                        }
                     }, "chat-send").start();
                 })
                 .setNegativeButton("Cancel", null).show();

@@ -80,6 +80,8 @@ public final class TikTokBridge {
     private final TikTokWeb.Backoff backoff = new TikTokWeb.Backoff();
     /** The page is on the phone's screen (Show TikTok page): a check passed there by hand ends the pause. */
     private volatile boolean onScreen;
+    /** When the owner last hid the page on the phone (the page is looked at again then, as the owner left it). */
+    private volatile long ownerSawAt = -60_000;
     /** Sign-in mode ends by itself after this long, so a forgotten sign-in never blocks the tablet for good. */
     static final long MANUAL_MS = 10 * 60 * 1000L;
     /** A topic whose searches loaded and came back empty is not searched again for this long (that topic only). */
@@ -407,6 +409,12 @@ public final class TikTokBridge {
     }
 
     public void detach() {
+        if (onScreen && web != null) {
+            // The owner hides the page they looked at (maybe after passing TikTok's check by hand): it is looked at
+            // once more now, and what that finds counts as seen by them (see Js.state).
+            ownerSawAt = SystemClock.elapsedRealtime();
+            web.evaluateJavascript("window.__tlScanPage && window.__tlScanPage()", null);
+        }
         onScreen = false;
         if (web == null) return;
         ViewGroup old = (ViewGroup) web.getParent();
@@ -1757,7 +1765,6 @@ public final class TikTokBridge {
         if (manualBusy()) return "busy";
         if (backoffActive()) return "backoff";
         long end = SystemClock.elapsedRealtime() + waitMs;
-        String key = user.toLowerCase(java.util.Locale.ROOT);
         enter();                         // chat() never takes the page during the follow
         try {
             // This account's own page, loaded now: its data and its button say how things are now (H1, M3, M4).
@@ -2499,7 +2506,7 @@ public final class TikTokBridge {
             // A check: TikLive's own asks pause (so the account is not flagged). Passed by hand on the phone's screen:
             // the owner is there and the page is fine, so they go on.
             if (cap) noteRefused("check", "a page");
-            else if (onScreen) liftCheck();
+            else if (onScreen || SystemClock.elapsedRealtime() - ownerSawAt < 5000) liftCheck();
             synchronized (lock) {
                 if (state.startsWith("loading")) state = cap ? "check" : "ready";
                 else if (cap) state = "check";
