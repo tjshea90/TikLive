@@ -60,11 +60,17 @@ jobs:
       - name: Same package and signing key as the installed TikLive
         run: |
           aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -n 1)
-          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
           pkg=$("$aapt2" dump badging TikLive.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
           echo "package: $pkg"
           test "$pkg" = "com.tj.tiklive"
-          cert=$("$apksigner" verify --print-certs TikLive.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr -d ':' | tr 'a-f' 'A-F')
+          # The newest build-tools' apksigner may need a newer Java than this job's 17: try each, newest first, until one answers.
+          cert=""
+          for apksigner in $(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -Vr); do
+            out=$("$apksigner" verify --print-certs TikLive.apk 2>&1 || true)
+            cert=$(printf '%s\n' "$out" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -n 1 | tr -d ': ' | tr 'a-f' 'A-F')
+            if [ -n "$cert" ]; then echo "checked with $apksigner"; break; fi
+            echo "$apksigner gave no certificate:"; printf '%s\n' "$out" | head -n 3
+          done
           echo "signing certificate SHA-256: $cert"
           test "$cert" = "B6C1E84FE9199EAD27F018DD11FB7A2F93B279EF13CC54D8165D34CD2E0B0B02"
           prev=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null | sed -n 's/^v[0-9]*\.[0-9]*\.//p' || true)
