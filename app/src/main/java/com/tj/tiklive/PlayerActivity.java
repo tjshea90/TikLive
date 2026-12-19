@@ -457,7 +457,12 @@ public final class PlayerActivity extends Activity {
                     main.postDelayed(onNewLink, 1500);          // let the address settle first
                 }
             };
-            cm.registerNetworkCallback(new android.net.NetworkRequest.Builder().build(), netWatch);
+            // Wi-Fi (the phone's hotspot, Wi-Fi Direct) and Bluetooth tether, with or without internet.
+            cm.registerNetworkCallback(new android.net.NetworkRequest.Builder()
+                    .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    .addTransportType(android.net.NetworkCapabilities.TRANSPORT_BLUETOOTH)
+                    .build(), netWatch);
         } catch (Exception e) {
             netWatch = null;
             Diag.log("network watch off: " + e);

@@ -225,4 +225,48 @@ public class ScreenSmokeTest {
         assertFalse(c.get().isFinishing());
         c.pause().stop().destroy();
     }
+
+    /**
+     * The tablet: 600 x 973 px at 170 dpi with font size 1.2. The chat column, full of two-line messages, keeps its
+     * height cap and its newest (last) row is inside it, at the bottom, fully drawn.
+     */
+    @Test @Config(sdk = 29, qualifiers = "w564dp-h915dp-port-170dpi")
+    public void tabletChatShowsTheNewestRowAt170DpiAndFont12() {
+        RuntimeEnvironment.setFontScale(1.2f);
+        Context c = RuntimeEnvironment.getApplication();
+        PlayerActivity.CappedColumn col = new PlayerActivity.CappedColumn(c);
+        List<android.widget.TextView> rows = new ArrayList<>();
+        for (int i = 0; i < PlayerActivity.CHAT_LINES_BIG; i++) {
+            android.widget.TextView t = Ui.text(c, "", 13, 0xFFFFFFFF);
+            t.setMaxLines(2);
+            t.setText(PlayerActivity.chatLine("viewer" + i, "a long message that wraps onto a second line in the narrow column #" + i));
+            col.addView(t, new android.widget.LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            rows.add(t);
+        }
+        col.maxH = rows.get(0).getLineHeight() * PlayerActivity.CHAT_LINES;
+        int w = View.MeasureSpec.makeMeasureSpec(Ui.dp(c, 230), View.MeasureSpec.EXACTLY);
+        col.measure(w, View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        assertTrue(col.getMeasuredHeight() <= col.maxH);
+        col.layout(0, 0, col.getMeasuredWidth(), col.getMeasuredHeight());
+        android.widget.TextView last = rows.get(rows.size() - 1);
+        assertTrue("newest row has height", last.getHeight() > 0);
+        assertEquals("newest row ends at the bottom", col.getHeight(), last.getBottom());
+        assertTrue("newest row fully inside", last.getTop() >= 0);
+        assertEquals(1.2f, c.getResources().getConfiguration().fontScale, 0.001f);
+        RuntimeEnvironment.setFontScale(1.0f);
+    }
+
+    /** F2: Browse loading, then Home: back on the screen, ⟳ and More are usable again. */
+    @Test public void browseButtonsWorkAfterLeavingWhileLoading() throws Exception {
+        ActivityController<PlayerActivity> c = Robolectric.buildActivity(PlayerActivity.class).create().start().resume();
+        java.lang.reflect.Field f = PlayerActivity.class.getDeclaredField("browse");
+        f.setAccessible(true);
+        BrowseView b = (BrowseView) f.get(c.get());
+        b.setLoading(true, "Finding lives…");
+        c.pause().stop();
+        java.lang.reflect.Field rf = BrowseView.class.getDeclaredField("refreshBtn");
+        rf.setAccessible(true);
+        assertTrue(((View) rf.get(b)).isEnabled());
+        c.destroy();
+    }
 }

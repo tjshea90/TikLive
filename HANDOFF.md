@@ -1,6 +1,49 @@
 # TikLive handoff (read this first)
 
-## ROUND 8 IN PROGRESS (AI Hub merged report, 2026-12-19) - resume here
+## ROUND 9 (AI Hub merged report, 2026-12-19) - resume here
+Order: W1-W10 wishes + fix list F1-F35 (A F1-F22, B F23-F26, C F27-F29, D F30-F34, E F35).
+Started from 0cbd877 (v1.0.15 + 1 commit, = claude/aihub-access-check-hf4t22 = main). Work branch: claude/aihub-access-check-2bhy6b.
+Release: merge work branch into claude/aihub-access-check-hf4t22, then fast-forward main (CI releases only from main).
+Build locally: Maven relay first (`python3 ~/.aihub/maven/mvnproxy.py ensure`), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+- [x] A  - [x] B  - [x] C  - [x] D  - [x] E  - [x] tests green (81 unit/screen tests, sdk 29 + 34; one at 170 dpi, font 1.2)
+Next: Tj installs the new build on BOTH devices (new endpoints /loginqr, /feedinfo; /ping full=1; /feed total/busy/fresh/quick/kept;
+/chat ep; /topic sort/force; /chatprobe video). Lock the helper to the tablet once (posting, update and the QR code need it).
+Then send the phone log (phone: Show log) and the tablet log (⚙ Show log). Look for: `ws opened`, `ws frames N, chat M, dom K`,
+`kept looking for lives: N asks, M more`, `topic X: N lives via`, `source done:`, `phone found at … (route)`, `phone woke`,
+`stepped down`, `network link up`, `sign-in page:`, `QR`.
+
+## Round 9 - built + tests green locally. NOT tested on a device or against TikTok (nothing here was run on the tablet or phone).
+- **Wake/sleep (W4, W5, F1, F9-F11, F30, F31):** every open sends /wake (p=0 right after a list ask), reads `ok`, retries 0/3/8 s;
+  /sleep tried twice. "Helper not running" said plainly (connection refused). A network link coming up (Wi-Fi/Bluetooth)
+  wakes the phone and retries a Browse that could not reach it. Sleep closes the page and ends waiting work; bounded helper
+  queue (16), 6 s header read; /update holds the wake lock 2 min. Settings PHONE block: state, memory/threads (/ping?full=1),
+  resting time, battery-exemption warning, last wake error.
+- **Topics (W8, F4-F8):** no more unrelated "newest lives"; hashtags match whole tags (or -s/-oftiktok/-lover…); 🐾 only pets;
+  chat/gaming/asmr words cleaned; topic pages take only search answers (not LIVE-feed answers); search rooms count as live;
+  first page waits for more than one search word; ⟳ clears the "search empty" latch; topic paging is a stable snapshot sorted
+  most/fewest. Empty topic says why (sign-in hint).
+- **Chat (W2, W9, F12, F14-F17):** bottom-anchored rows (8 / 15), newest always visible; WebSocket protobuf reader (primary) with the
+  DOM reader as fallback, counters in the log; states with words (connecting, none, busy, sign-in, check, error, phone, n/a);
+  long-press hides, tap shows; prefetch waits 12 s while chat starts; chat test with video (25 s) in Settings.
+- **Sign-in (W3, W10, F18-F21):** login page is tiktok.com/login; in sign-in mode Google/Apple/Facebook pages may open (popups too,
+  max 3), X-Requested-With removed where supported; Google refusal shown on the phone; Reload sign-in page; QR sign-in shown on the
+  tablet (scan with the TikTok app on the phone), needs the Lock; chat draft kept until sent; 150-character cut by characters.
+- **Browse (W1, F23-F28, F33, F34):** phone found on all routes at once (default route, Wi-Fi gateway, Wi-Fi Direct 192.168.49.1,
+  last three good, tethers); phone keeps up to 2500 lives with 4 streams each (evicts oldest); covers on a 10 MB disk cache (covers
+  only), decoded for the real cell width, ≤1 MP; while Browse "All" is open the phone keeps asking for more (every 3 s, 1 min per ask,
+  3 min max) and the line says "still looking"; one reload when it stops (near the top only); quick first page from kept lives,
+  fresh list 8 s later; the last list is kept on the tablet and shown with its age; "♀ first (♂ hidden)" is the default for new
+  installs; a cleared mark stays cleared under auto ♀; up to 3 pages asked by themselves when one adds nothing visible; topic
+  chips by viewers; opt-in name guess for "♀ first" (dim ♀?) with its agreement shown in Settings.
+- **Video (W6, F13, F32):** a quality change fetches the full stream list first; 3 stalls in 45 s step down to a smaller picture
+  (only logs when there is none: a choppy live is not skipped); audio focus; "Paused. Tap to resume."; Settings "Last live" line.
+- **Small (F22, F26, F27, F35):** Updater keeps its commit time across restarts; share redirects never leave TikTok; share checks the
+  helper switch; bridge replies only from tiktok.com; isFavorite without copies; Browse title 16 sp, fading edges, Next and ⚙ first;
+  unused pruneAll removed.
+- **Not built (owner/outside repo):** starting a STOPPED phone helper from the tablet (needs a LinkMeter action, outside this repo:
+  Tj's say); signing key rotation (Tj's decision + a secret); VPN 100.64 candidate (not in LinkMeter's docs).
+
+## ROUND 8 (done, released v1.0.15)
 Order: W1-W10 wishes + fix list F1-F39 (groups A F1-F15, B F16-F22, C F23-F27, D F28-F36, E F37-F39).
 Started from bcdc37e (= v1.0.14 = main = claude/aihub-access-check-hf4t22). Work branch: claude/aihub-tikhive-review-y4deri.
 Release: merge work branch into claude/aihub-access-check-hf4t22, then fast-forward main (CI releases only from main).

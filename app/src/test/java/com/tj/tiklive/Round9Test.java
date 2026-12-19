@@ -262,4 +262,24 @@ public class Round9Test {
         assertTrue(BrowseView.infoText(40, 0, false, "All", false, "", true).contains("still looking"));
         assertFalse(BrowseView.infoText(40, 0, false, "All", false, "", false).contains("still looking"));
     }
+
+    @Test public void redirectsLeavingTikTokAreNotFollowed() throws Exception {
+        try (java.net.ServerSocket ss = new java.net.ServerSocket(0, 5, java.net.InetAddress.getLoopbackAddress())) {
+            final int[] hits = {0};
+            Thread t = new Thread(() -> {
+                try (java.net.Socket so = ss.accept()) {
+                    hits[0]++;
+                    java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(so.getInputStream()));
+                    while (true) { String l = in.readLine(); if (l == null || l.isEmpty()) break; }
+                    so.getOutputStream().write(("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:" + ss.getLocalPort()
+                            + "/second\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").getBytes("UTF-8"));
+                } catch (Exception ignored) { }
+            });
+            t.start();
+            String end = Net.finalUrl("http://127.0.0.1:" + ss.getLocalPort() + "/first", 3000);
+            t.join(3000);
+            assertEquals("http://127.0.0.1:" + ss.getLocalPort() + "/second", end);
+            assertEquals(1, hits[0]);          // the second, non-TikTok address was never fetched
+        }
+    }
 }
