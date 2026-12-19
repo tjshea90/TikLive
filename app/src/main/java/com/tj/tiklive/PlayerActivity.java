@@ -522,6 +522,7 @@ public final class PlayerActivity extends Activity {
                     }
                     wakeError = "";
                     Diag.log(wake ? "phone woke: " + o.optString("state", "?") + " (try " + (i + 1) + ")" : "phone told to rest");
+                    if (wake) phoneAnswered = g;
                     if (wake && helped) main.post(this::phoneBack);
                     return;
                 } catch (InterruptedException e) {
@@ -531,7 +532,9 @@ public final class PlayerActivity extends Activity {
                     Diag.log("phone " + path + " try " + (i + 1) + ": " + e.getMessage());
                     // Round 10: the phone did not answer at all (its helper was ended, or its hotspot is down after
                     // airplane mode): ask LinkMeter, once per opening, to bring the helper (and the hotspot) back.
-                    if (wake && !helped && started && g == shareGen) helped = askLinkMeter(g);
+                    // Not on the very first failure: the tablet often joins the hotspot a moment after TikLive opens,
+                    // and the second try (3 s later) then answers by itself.
+                    if (wake && i >= 1 && !helped && started && g == shareGen) helped = askLinkMeter(g);
                 }
             }
         }, "tell-phone").start();
@@ -554,7 +557,7 @@ public final class PlayerActivity extends Activity {
     private boolean askLinkMeter(int g) {
         if (linkAskedGen == g) return false;
         linkAskedGen = g;
-        LinkMeterLink.Answer a = LinkMeterLink.start(this);
+        LinkMeterLink.Answer a = LinkMeterLink.start(getApplicationContext());
         linkNote = a.text;
         Diag.log("asked LinkMeter to bring the phone helper back: " + (a.ok ? a.state : "no") + (a.text.isEmpty() ? "" : " (" + a.text + ")"));
         if (!a.ok) return false;
@@ -562,13 +565,37 @@ public final class PlayerActivity extends Activity {
             if (!started || destroyed || g != shareGen || !browseOpen || browse == null || !browseLinkDown) return;
             browse.setLoading(browseLoading, "Waking the phone through LinkMeter (hotspot and helper)… this can take a minute.");
         });
-        // Its job's last words for Settings and the log, a little later (it answers at once and works on its own).
+        // LinkMeter answers at once and works on its own: its words are read every 5 s while TikLive waits for the phone (2.5 min
+        // at most, only while TikLive is on the screen), for Settings and the log, and to open Android's Wi-Fi switch when the
+        // tablet's Wi-Fi is off and LinkMeter could not switch it on by itself.
+        final android.content.Context app = getApplicationContext();     // the thread outlives a closed screen: no Activity in it
         new Thread(() -> {
-            try { Thread.sleep(45_000); } catch (InterruptedException e) { return; }
-            LinkMeterLink.Answer s = LinkMeterLink.state(this);
-            if (s.ok && !s.text.isEmpty()) { linkNote = s.text; Diag.log("LinkMeter: " + s.state + ": " + s.text); }
+            String lastText = "";
+            for (int k = 0; k < 30; k++) {
+                try { Thread.sleep(5000); } catch (InterruptedException e) { return; }
+                if (!started || g != shareGen || phoneAnswered == g) return;
+                LinkMeterLink.Answer s = LinkMeterLink.state(app);
+                if (!s.text.isEmpty() && !s.text.equals(lastText)) { lastText = s.text; linkNote = s.text; Diag.log("LinkMeter: " + s.state + ": " + s.text); }
+                if ("off".equals(s.tabletWifi)) { main.post(() -> openWifiSwitch(g)); return; }
+                if (!s.running()) return;
+            }
         }, "linkmeter-state").start();
         return true;
+    }
+
+    /** The opening (shareGen) in which the phone last answered /wake: LinkMeter's words are no longer read then. */
+    private volatile int phoneAnswered = -1;
+
+    /** Android's own Wi-Fi switch (the panel), once per opening: the tablet must be on the phone's hotspot to reach it. */
+    private void openWifiSwitch(int g) {
+        if (!started || destroyed || g != shareGen || phoneAnswered == g) return;
+        Diag.log("the tablet's Wi-Fi is off: opening Android's Wi-Fi switch");
+        toast("Switch the tablet's Wi-Fi on to reach the phone's hotspot.");
+        try {
+            startActivity(new Intent(android.provider.Settings.Panel.ACTION_WIFI));
+        } catch (RuntimeException e) {
+            try { startActivity(new Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)); } catch (RuntimeException ignored) { }
+        }
     }
 
     /** The phone answered again after LinkMeter brought it back: a Browse that was waiting for it loads now. */

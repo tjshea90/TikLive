@@ -1,5 +1,28 @@
 # TikLive handoff (read this first)
 
+## ROUND 10 (Tj's 7 asks + the remote wake, 2026-12-19) - resume here
+Branch `claude/tiklive-round10` (from main 0714520 = v1.0.17). Release = fast-forward `main` (CI releases only from main pushes).
+No Android SDK in this container (dl.google.com 403): type-check with javac (`/home/claude/tlcheck/strict.sh`, android-all 34 + small
+androidx stubs; rebuild them if the container is new) and let CI build. A branch build without release: `gh api -X POST
+repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
+Docs of this round: `docs/ROUND10_DATA.md` (asks 2, 3, 5, 6: TikTok endpoints, what is proven/unproven), `docs/ROUND10_REVIEW_FIXES.md`
+(the fresh review's 21 findings, verdicts and fixes). LinkMeter's half of the wake: LinkMeter repo `docs/TIKLIVE_WAKE.md` (round 54).
+- [x] Ask 1 sign-in kept: cookies saved (`TikTokBridge.saveCookies`) when the page closes, the helper sleeps or stops, and before an
+      update installs (phone only); CI step "Same package and signing key" refuses a build whose package, certificate SHA-256
+      (B6C1E84F...0B0B02) or versionCode (must be above the newest release's) differs. allowBackup=false and the repo keystore unchanged.
+- [x] Wake/sleep: phone `WakeReceiver` (exported, action com.tj.tiklive.action.WAKE_HELPER: starts a helper that is switched on;
+      answers started/running/off/not-phone/not-allowed). Tablet: /wake tries 3 alone, then (when the 2nd fails) asks LinkMeter's tablet
+      door (`LinkMeterLink`, content://com.tj.linkmeter.tiklive wake_start/wake_state) and keeps trying about 2.5 min; reads LinkMeter's
+      words every 5 s, opens Android's Wi-Fi panel when LinkMeter says the tablet's Wi-Fi is off; Browse reloads when the phone is back.
+      `/sleep?now=1` rests at once.
+- [x] X (ask 4): ✕ top right of a live, profile or post goes home (Browse); ✕ on Browse closes TikLive and sends /sleep?now=1. Back
+      still steps back one screen.
+- [x] Asks 2, 3, 5, 6 (data worker): see docs/ROUND10_DATA.md. [x] Review + fixes (docs/ROUND10_REVIEW_FIXES.md; L9/L11/L12 on the
+      wake path fixed here: app context in the LinkMeter thread, LinkMeter asked from the 2nd failed /wake, null answer = "did not answer").
+- [ ] CI branch build green, then release (ff main), then Tj tests on BOTH devices with the new LinkMeter on BOTH devices.
+Device checks and log lines: the report in the task; logs `asked LinkMeter`, `LinkMeter:`, `phone back after LinkMeter's help`,
+`wake from LinkMeter:` (phone), `closed with ✕`, `chat send`, `profile @`, `follow @`, `TikTok refused the phone`.
+
 ## ROUND 9 (AI Hub merged report, 2026-12-19) - resume here
 Order: W1-W10 wishes + fix list F1-F35 (A F1-F22, B F23-F26, C F27-F29, D F30-F34, E F35).
 Started from 0cbd877 (v1.0.15 + 1 commit, = claude/aihub-access-check-hf4t22 = main). Work branch: claude/aihub-access-check-2bhy6b.

@@ -25,7 +25,12 @@ final class LinkMeterLink {
         final boolean ok;
         final String state;      // IDLE / RUNNING / DONE / FAILED (LinkMeter's own words for its job)
         final String text;
-        Answer(boolean ok, String state, String text) { this.ok = ok; this.state = state; this.text = text; }
+        /** "off": the tablet's Wi-Fi is off and LinkMeter could not switch it on without a screen (TikLive opens the panel). */
+        final String tabletWifi;
+        Answer(boolean ok, String state, String text) { this(ok, state, text, ""); }
+        Answer(boolean ok, String state, String text, String tabletWifi) {
+            this.ok = ok; this.state = state; this.text = text; this.tabletWifi = tabletWifi == null ? "" : tabletWifi;
+        }
         boolean running() { return "RUNNING".equals(state); }
     }
 
@@ -45,7 +50,8 @@ final class LinkMeterLink {
         } catch (RuntimeException e) {
             return new Answer(false, "", "LinkMeter did not answer (" + e.getClass().getSimpleName() + ").");
         }
-        if (b == null) return new Answer(false, "", "LinkMeter on this tablet does not offer this yet (install or update LinkMeter).");
-        return new Answer(b.getBoolean("ok", false), b.getString("state", ""), b.getString("text", ""));
+        // null: LinkMeter's process ended in the middle of the call (Android swallows that RemoteException), not a missing door.
+        if (b == null) return new Answer(false, "", "LinkMeter did not answer (its app stopped during the call).");
+        return new Answer(b.getBoolean("ok", false), b.getString("state", ""), b.getString("text", ""), b.getString("tabletWifi", ""));
     }
 }
