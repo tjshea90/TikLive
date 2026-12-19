@@ -14,6 +14,11 @@ final class Topics {
     private Topics() {}
 
     static final String ALL = "all";
+    /**
+     * Round 10: the lives of accounts the owner follows on TikTok (as the phone's signed-in page shows them) and their
+     * favorites that are live. Not a search: the phone answers it from /following, so it has no words.
+     */
+    static final String FOLLOWING = "following";
     static final String[] IDS = {ALL, "gta", "cats", "chat", "gaming", "music", "dance", "sports", "asmr", "cooking", "pets", "fitness"};
     /** Topics the owner typed: id "w:" + the words (letters, digits and spaces, at most 30). */
     static final String CUSTOM = "w:";
@@ -32,6 +37,7 @@ final class Topics {
             case "cooking": return "Cooking";
             case "pets": return "Pets";
             case "fitness": return "Fitness";
+            case FOLLOWING: return "Following";
             default:
                 if (isCustom(id)) {
                     String w = id.substring(CUSTOM.length());
@@ -43,6 +49,7 @@ final class Topics {
 
     static boolean known(String id) {
         if (id == null) return false;
+        if (FOLLOWING.equals(id)) return true;
         for (String s : IDS) if (s.equals(id)) return true;
         return isCustom(id);
     }

@@ -325,6 +325,8 @@ public final class PlayerActivity extends Activity {
         next.setOnClickListener(v -> userStep(1));
         settings.setOnClickListener(v -> showSettings());
         chatBtn.setOnClickListener(v -> askChat());
+        // Round 10: the creator's name opens their profile (posts, photos, Favorite), live or not.
+        headline.setOnClickListener(v -> { if (room != null && !room.user.isEmpty()) openProfile(room.user); });
         updateMute();
 
         GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
@@ -539,6 +541,7 @@ public final class PlayerActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (profileOpen()) { profile.back(); return; }          // round 10: the profile screen's own Back first
         switch (backAction(browseOpen, room != null, browseViaBack, kind.equals("browse") && browse != null)) {
             case BACK_RESUME: closeBrowse(true); return;                    // back to the live that was playing
             case BACK_GRID: openBrowse(true); return;                       // a live picked in the grid: back to the grid
@@ -692,7 +695,7 @@ public final class PlayerActivity extends Activity {
         reResolved = false;
         int gen = ++playGen;
         showInfo();
-        if (browseOpen) return;                              // the grid is open: nothing plays behind it
+        if (browseOpen || profileOpen()) return;             // the grid or a profile is open: nothing plays behind it
         if (!r.user.equalsIgnoreCase(chatUser)) stopChat();  // the last live's chat goes at once; this one's starts once known
         if (player == null && started) makePlayer();         // made when first needed, so opening on Browse costs no decoder
         if (player == null) return;
@@ -1276,7 +1279,7 @@ public final class PlayerActivity extends Activity {
                 String qs = "&quality=" + prefs.quality();
                 got = all ? link.rooms("/feed?from=" + from + "&n=40&keep=1&sort=" + sort + qs + extra, 35000, meta, handle)
                           : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40&sort=" + sort
-                                  + (force ? "&force=1" : "") + qs, 45000, meta, handle);
+                                  + (force ? "&force=1" : "") + qs + followingExtra(topic), 45000, meta, handle);
             }
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
@@ -1428,7 +1431,8 @@ public final class PlayerActivity extends Activity {
         final String u = r.user.toLowerCase(Locale.ROOT);
         final boolean fav = prefs.isFavorite(u);
         String[] items = {"♀  Mark as female", "♂  Mark as male (hide from the feed and search)", "Clear the mark",
-                fav ? "Remove from favorites" : "Save to favorites", "Open in the TikTok app on the phone (to chat there)"};
+                fav ? "Remove from favorites" : "Save to favorites", "Open in the TikTok app on the phone (to chat there)",
+                "Profile, videos and photos"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("@" + r.user)
                 .setItems(items, (d, w) -> {
@@ -1437,7 +1441,8 @@ public final class PlayerActivity extends Activity {
                         case 1: prefs.mark(u, Prefs.MALE); break;
                         case 2: prefs.mark(u, Prefs.NONE); break;
                         case 4: openOnPhone(r.user); return;
-                        default: if (fav) prefs.removeFavorite(u); else prefs.addFavorite(u);
+                        case 5: openProfile(r.user); return;
+                        default: if (fav) prefs.removeFavorite(u); else prefs.addFavorite(u); favoriteChanged(r.user, !fav);
                     }
                     if (browse != null) browse.rebuild();
                     showInfo();
@@ -1651,6 +1656,7 @@ public final class PlayerActivity extends Activity {
     private void askChat() {
         if (room == null || room.user.isEmpty()) { toast("Play a live first."); return; }
         final String user = room.user;
+        final String roomId = room.roomId;
         EditText in = new EditText(this);
         in.setSingleLine(true);
         in.setHint("Message");
@@ -1669,7 +1675,9 @@ public final class PlayerActivity extends Activity {
                         String r;
                         boolean sent = false;
                         try {
-                            JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text), 20000);
+                            // The room id lets the phone use TikTok's own chat request (round 10); one send per press.
+                            JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text)
+                                    + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)), 45000);
                             sent = o.optBoolean("ok") && "sent".equals(o.optString("result"));
                             r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
                         } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
@@ -1739,6 +1747,7 @@ public final class PlayerActivity extends Activity {
     private void playShared(Room r) {
         if (!started) return;
         closeBrowse(false);                          // a share wins over the grid
+        closeProfile(false);                         // and over a profile (round 10)
         Diag.log("share from phone: " + who(r));
         autoSkips = 0;
         pendingStep = false;
@@ -1785,6 +1794,7 @@ public final class PlayerActivity extends Activity {
         AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Search lives").setView(box)
                 .setPositiveButton("Search", (di, w) -> doSearch(e.getText().toString()))
+                .setNeutralButton("Accounts", (di, w) -> openAccounts(e.getText().toString()))
                 .setNegativeButton("Cancel", null).create();
         e.setOnEditorActionListener((v, a, ev) -> { doSearch(e.getText().toString()); d.dismiss(); return true; });
         d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
@@ -1821,9 +1831,11 @@ public final class PlayerActivity extends Activity {
         if (prefs.isFavorite(u)) {
             prefs.removeFavorite(u);
             toast("Removed @" + room.user + " from favorites");
+            favoriteChanged(room.user, false);
         } else {
             prefs.addFavorite(u);
             toast("Saved @" + room.user);
+            favoriteChanged(room.user, true);
         }
         showInfo();
     }
@@ -1838,7 +1850,7 @@ public final class PlayerActivity extends Activity {
                 .setTitle("Favorites (hold a name to remove it)")
                 .setItems(items, (d, w) -> {
                     if (w == 0) { loadList("favorites", ""); return; }
-                    doSearch("@" + favs.get(w - 1));
+                    openProfile(favs.get(w - 1));           // round 10: their profile (Watch live is there when live)
                 })
                 .setNegativeButton("Close", null).create();
         fd.show();
@@ -1849,6 +1861,7 @@ public final class PlayerActivity extends Activity {
                     .setMessage("Remove @" + u + " from favorites?")
                     .setPositiveButton("Remove", (d2, w2) -> {
                         prefs.removeFavorite(u);
+                        favoriteChanged(u, false);
                         fd.dismiss();
                         showInfo();
                         showFavorites();      // the shorter list (or a note when it is now empty)
@@ -1964,6 +1977,8 @@ public final class PlayerActivity extends Activity {
             prefs.setShowChat(on);
             if (on) startChat(); else stopChat();
         }));
+        col.addView(check("Also follow on TikTok when I add a favorite (and unfollow when I remove one TikLive followed). "
+                + "Needs the phone signed in and locked to this tablet.", prefs.followOnFavorite(), prefs::setFollowOnFavorite));
         col.addView(check("Let me send chat (only works if you signed in to TikTok on the phone)", prefs.sendChat(), on -> {
             prefs.setSendChat(on);
             chatBtn.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -2259,5 +2274,101 @@ public final class PlayerActivity extends Activity {
             final String all = mine + "\n\nPHONE\n" + phone;
             main.post(() -> t.setText(all));
         }, "log-fetch").start();
+    }
+
+    // ---------------------------------------------------------------- round 10: profiles, accounts, follow on favorite
+
+    private ProfileView profile;
+
+    private boolean profileOpen() { return profile != null && profile.getVisibility() == View.VISIBLE; }
+
+    /** A creator's profile (live or not): their posts and photos, Favorite, and Watch live when they are live. */
+    private void openProfile(String user) {
+        String u = Prefs.cleanUser(user);
+        if (u.isEmpty()) return;
+        showProfileScreen();
+        profile.showProfile(u, false);
+    }
+
+    /** The accounts TikTok finds for these words (the search dialog's Accounts button). */
+    private void openAccounts(String q) {
+        q = q == null ? "" : q.trim();
+        if (q.isEmpty()) return;
+        if (q.startsWith("@") && !q.contains(" ")) { openProfile(q); return; }      // a @name is one account
+        showProfileScreen();
+        profile.showAccounts(q);
+    }
+
+    /** Shows the profile screen over everything; nothing plays behind it (as with Browse: the live and its chat stop). */
+    private void showProfileScreen() {
+        if (profile == null) {
+            profile = new ProfileView(this, prefs, link, new ProfileView.Listener() {
+                @Override public void onWatchLive(String user) {
+                    closeProfile(false);
+                    if (browseOpen) closeBrowse(false);
+                    doSearch("@" + user);
+                }
+                @Override public void onClose() { closeProfile(true); }
+                @Override public void onFavorite(String user, boolean added) {
+                    favoriteChanged(user, added);
+                    showInfo();
+                    if (browse != null) browse.rebuild();
+                }
+            });
+            root.addView(profile, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        profile.bringToFront();
+        profile.setVisibility(View.VISIBLE);
+        stopChat();
+        playGen++;                                    // a lookup still on its way must not start a stream behind it
+        main.removeCallbacks(watchdog);
+        bufferingSince = 0;
+        if (player != null) { player.release(); player = null; }
+        keepAwake(false);
+        say("");
+    }
+
+    /** Closes the profile screen (✕, Back from its first page, or another screen taking over). */
+    void closeProfile(boolean resume) {
+        if (profile == null || profile.getVisibility() != View.VISIBLE) return;
+        profile.release();
+        profile.setVisibility(View.GONE);
+        if (!resume || browseOpen) return;            // Browse under it shows again by itself
+        if (room != null && started) playRoom(room);
+        else say("Tap Browse to pick a live, or LIVE for the feed.");
+    }
+
+    /** Browse "Following": the favorites go along, so the phone can say which of them are live. */
+    private String followingExtra(String topic) {
+        if (!Topics.FOLLOWING.equals(topic)) return "";
+        List<String> f = prefs.favorites();
+        return "&fav=" + Uri.encode(TextUtils.join(",", f.subList(0, Math.min(40, f.size()))));
+    }
+
+    /**
+     * A favorite was added or removed (by the owner's own press). With "Also follow on TikTok" on, the phone follows
+     * them on TikTok too; removing one unfollows only when TikLive itself made that follow. One request per press.
+     */
+    private void favoriteChanged(String user, boolean added) {
+        final String u = Prefs.cleanUser(user);
+        if (u.isEmpty() || !prefs.followOnFavorite()) return;
+        if (!added && !prefs.followedByApp(u)) return;      // followed by hand (or never): left as it is
+        toast(added ? "Following @" + u + " on TikTok…" : "Unfollowing @" + u + " on TikTok…");
+        new Thread(() -> {
+            String msg;
+            try {
+                JSONObject o = link.get("/follow?u=" + Uri.encode(u) + "&on=" + (added ? 1 : 0), 45000);
+                if (!o.optBoolean("ok")) msg = phoneSays(o.optString("error"));
+                else {
+                    String r = o.optString("result");
+                    msg = o.optString("note", r);
+                    if (added && ("following".equals(r) || "requested".equals(r))) prefs.setFollowedByApp(u, true);
+                    if (!added && "not-following".equals(r)) prefs.setFollowedByApp(u, false);
+                }
+            } catch (Exception e) { msg = "Can't reach the phone to follow on TikTok (" + e.getMessage() + ")."; }
+            Diag.log("follow on favorite @" + u + ": " + msg);
+            final String m = msg;
+            main.post(() -> { if (!destroyed) toast(m); });
+        }, "follow").start();
     }
 }

@@ -66,8 +66,15 @@ public final class TikTokBridge {
     static final long KEEP_MS = 30 * 60 * 1000L;
     /** No list grows past this many lives (memory on the phone, and the tablet's grid); a full list drops its oldest. */
     static final int MAX_LIST = 1500;
-    /** The LIVE feed's kept list (Browse "All") may hold more: each live keeps only 4 streams now (Room.trimStreams). */
-    static final int MAX_FEED = 2500;
+    /**
+     * The LIVE feed's kept list (Browse "All") may hold more: each live keeps only 4 streams now (Room.trimStreams),
+     * about 8 KB a live with its addresses, so 4000 lives are about 32 MB of the phone's heap (its limit is 256 MB or
+     * more on the A15). The tablet only ever gets pages of 40.
+     */
+    static final int MAX_FEED = 4000;
+    /** After TikTok refused a feed repeat (403/429), the phone does not ask it for more for this long. */
+    static final long FEED_REFUSED_MS = 10 * 60_000L;
+    private volatile long feedRefusedUntil;
     /** Sign-in mode ends by itself after this long, so a forgotten sign-in never blocks the tablet for good. */
     static final long MANUAL_MS = 10 * 60 * 1000L;
     /** A topic whose searches loaded and came back empty is not searched again for this long (that topic only). */
@@ -742,6 +749,7 @@ public final class TikTokBridge {
      * "signin".
      */
     public String harvestStep() {
+        if (SystemClock.elapsedRealtime() < feedRefusedUntil) return "refused";
         synchronized (lock) {
             if (!"live".equals(page)) return "taken";
             if (captcha) return "check";
@@ -877,6 +885,7 @@ public final class TikTokBridge {
 
     private void more() {
         js("window.__tlMore && window.__tlMore()");
+        if (SystemClock.elapsedRealtime() < feedRefusedUntil) return;       // TikTok said no a moment ago: scrolling only
         String next;
         synchronized (lock) {
             if (lastFeedUrl.isEmpty() || !feedHasMore) return;
@@ -2192,6 +2201,11 @@ public final class TikTokBridge {
         public void reply(String id, int status, String body) {
             if (!trusted()) return;
             if (status != 200) Diag.log("feed repeat answered " + status);
+            // TikTok says "too many" or "forbidden": no more asks for 10 minutes (the page itself still works).
+            if (status == 403 || status == 429) {
+                feedRefusedUntil = SystemClock.elapsedRealtime() + FEED_REFUSED_MS;
+                Diag.log("TikTok refused the feed repeat (" + status + "): no more asks for 10 minutes");
+            }
         }
     }
 

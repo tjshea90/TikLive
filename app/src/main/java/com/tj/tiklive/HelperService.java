@@ -348,6 +348,8 @@ public final class HelperService extends Service {
                     break;
                 }
                 case "/feedinfo":
+                    // The tablet still shows Browse "All" (it asks this only then): keep looking for another minute.
+                    if (harvesting) harvestUntil = SystemClock.elapsedRealtime() + HARVEST_ASK_MS;
                     // Cheap: what the phone has found for Browse "All" and whether it is still looking (no page work).
                     body = new JSONObject().put("ok", true).put("total", bridge.liveCount()).put("busy", harvesting).toString();
                     break;
@@ -411,7 +413,19 @@ public final class HelperService extends Service {
 
     private volatile long harvestUntil;
     private volatile boolean harvesting;
-    static final long HARVEST_ASK_MS = 60_000, HARVEST_MAX_MS = 180_000, HARVEST_STEP_MS = 3000;
+    static final long HARVEST_ASK_MS = 60_000, HARVEST_MAX_MS = 10 * 60_000, HARVEST_STEP_MS = 4000, HARVEST_STEP_MAX_MS = 30_000;
+    /** Asks in a row that added no live before the phone stops looking (TikTok has nothing new for now). */
+    static final int HARVEST_EMPTY_STOP = 4;
+
+    /**
+     * The pause before the next "more" ask (round 10 pacing): 4 s while asks bring new lives (about a person swiping
+     * through LIVE), doubled after each ask that brought none, 30 s at most. Pure, unit-tested.
+     */
+    static long harvestGap(int emptyInARow) {
+        long g = HARVEST_STEP_MS;
+        for (int i = 0; i < emptyInARow && g < HARVEST_STEP_MAX_MS; i++) g *= 2;
+        return Math.min(g, HARVEST_STEP_MAX_MS);
+    }
 
     /**
      * The tablet's Browse "All" asked: for the next minute (each ask extends it, 3 minutes at most in one go) the phone
@@ -428,20 +442,27 @@ public final class HelperService extends Service {
         final TikTokBridge b = bridge;
         new Thread(() -> {
             long start = SystemClock.elapsedRealtime();
-            int asks = 0, before = b.liveCount();
+            int asks = 0, before = b.liveCount(), empty = 0, lastCount = before;
             String why = "the tablet stopped asking";
             try {
                 while (true) {
+                    // Held through the pause too: the page takes in the last ask's lives meanwhile (it stops with the
+                    // tablet's interest, after 4 asks that brought nothing, or after 10 minutes).
                     busyStart();
-                    try { Thread.sleep(HARVEST_STEP_MS); } finally { busyEnd(); }
+                    try { Thread.sleep(harvestGap(empty)); } finally { busyEnd(); }
                     long now = SystemClock.elapsedRealtime();
                     if (now > harvestUntil) break;
-                    if (now - start > HARVEST_MAX_MS) { why = "3 minutes"; break; }
+                    if (now - start > HARVEST_MAX_MS) { why = "10 minutes"; break; }
                     if (stopping || asleep || running != this) { why = "the helper rests"; break; }
                     String st = b.harvestStep();
                     if ("wait".equals(st)) continue;
                     if (!"ok".equals(st)) { why = st; break; }
                     asks++;
+                    // The last ask's lives have had a whole pause to come in: count what it brought.
+                    int c = b.liveCount();
+                    empty = c > lastCount ? 0 : empty + 1;
+                    lastCount = c;
+                    if (empty >= HARVEST_EMPTY_STOP) { why = "TikTok had nothing new " + HARVEST_EMPTY_STOP + " times"; break; }
                 }
             } catch (InterruptedException ignored) {
             } finally {
@@ -578,6 +599,7 @@ public final class HelperService extends Service {
     private String topic(Uri u) throws Exception {
         String t = u.getQueryParameter("t");
         if (t == null || !Topics.known(t)) return err("unknown topic");
+        if (Topics.FOLLOWING.equals(t)) return followingLives(u);      // round 10: no search, the owner's own lives
         int q = num(u, "quality", -1);
         if (Topics.ALL.equals(t)) {
             List<Room> fr = bridge.browseAll(from(u), count(u), 26000, num(u, "sort", TikTokBridge.SORT_NONE));

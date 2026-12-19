@@ -252,6 +252,7 @@ final class BrowseView extends LinearLayout {
         Collections.sort(built, (a, b) -> Long.compare(score(b), score(a)));     // stable: unknown ones keep their place
         List<String> out = new ArrayList<>();
         out.add(Topics.ALL);
+        out.add(Topics.FOLLOWING);                 // right after All: the owner's own lives, never pushed down
         out.addAll(built);
         out.addAll(prefs.customTopics());
         return out;

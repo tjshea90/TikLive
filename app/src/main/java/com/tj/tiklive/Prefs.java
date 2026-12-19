@@ -276,6 +276,28 @@ public final class Prefs {
     public boolean sendChat() { return p.getBoolean("sendChat", false); }
     public void setSendChat(boolean on) { p.edit().putBoolean("sendChat", on).apply(); }
 
+    /**
+     * Round 10, off by default: adding a favorite also follows the creator on TikTok (through the phone's signed-in
+     * page), and removing one unfollows them, but only when TikLive did that follow ({@link #followedByApp}).
+     */
+    public boolean followOnFavorite() { return p.getBoolean("followOnFav", false); }
+    public void setFollowOnFavorite(boolean on) { p.edit().putBoolean("followOnFav", on).apply(); }
+
+    /** Creators TikLive itself followed on TikTok (lower case, at most 500): only these are unfollowed when unfavorited. */
+    public synchronized boolean followedByApp(String user) {
+        return csv(p.getString("appFollowed", "")).contains(cleanUser(user).toLowerCase(Locale.ROOT));
+    }
+
+    public synchronized void setFollowedByApp(String user, boolean on) {
+        String u = cleanUser(user).toLowerCase(Locale.ROOT);
+        if (u.isEmpty()) return;
+        LinkedHashSet<String> set = csv(p.getString("appFollowed", ""));
+        boolean changed = on ? set.add(u) : set.remove(u);
+        if (!changed) return;
+        while (set.size() > 500) set.remove(set.iterator().next());
+        p.edit().putString("appFollowed", String.join(",", set)).apply();
+    }
+
     /** This device's random key, sent to the phone helper so a locked helper knows its tablet. Made on first use. */
     private static final Object KEY_LOCK = new Object();
 
