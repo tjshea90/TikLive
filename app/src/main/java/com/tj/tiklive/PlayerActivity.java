@@ -445,8 +445,11 @@ public final class PlayerActivity extends Activity {
         startShareWatch();
         // Always /wake: only /wake cancels a /sleep the phone is still waiting on (TikLive closed and opened again
         // within a minute). Right after a list request (which opens the phone's page itself) it says p=0, so the
-        // phone does not load its LIVE page a second time and cancel the first load.
-        tellPhone(wakePath(SystemClock.elapsedRealtime() - lastAskAt <= 2000));
+        // phone does not load its LIVE page a second time and cancel the first load. Round 11: p=0 as well when the
+        // screen coming back does not read the LIVE page next (a live with its chat, a profile, a topic): the phone
+        // would load that page only to replace it a moment later, then keep it open up to 5 idle minutes.
+        tellPhone(wakePath(SystemClock.elapsedRealtime() - lastAskAt <= 2000,
+                livePageNext(browseOpen, profileOpen(), prefs.browseTopic(), kind, prefs.showChat())));
         watchNetwork(true);
     }
 
@@ -489,6 +492,25 @@ public final class PlayerActivity extends Activity {
     /** "/wake", or "/wake?p=0" (wake, but do not open the LIVE page now) when a list request has just gone out. */
     static String wakePath(boolean listJustAsked) { return listJustAsked ? "/wake?p=0" : "/wake"; }
 
+    /**
+     * Round 11: "/wake" (the phone also opens its LIVE page, so the next list comes sooner) only when the screen now
+     * showing reads that page next; otherwise "/wake?p=0" (wake only). Pure, unit-tested.
+     */
+    static String wakePath(boolean listJustAsked, boolean livePageNext) {
+        return livePageNext ? wakePath(listJustAsked) : "/wake?p=0";
+    }
+
+    /**
+     * Whether the screen now showing asks the phone's LIVE page next (round 11; pure, unit-tested): Browse "All" (its next
+     * pages come from that page), or the LIVE swipe feed with chat off (its next page). Not a live with chat on (the
+     * creator's own page is opened for the chat first), a profile (profile pages), or a topic (search pages).
+     */
+    static boolean livePageNext(boolean browseOpen, boolean profileOpen, String topic, String kind, boolean chatOn) {
+        if (profileOpen) return false;
+        if (browseOpen) return Topics.ALL.equals(topic);
+        return "feed".equals(kind) && !chatOn;
+    }
+
     /** The phone's last answer to /wake or /sleep when it said no (shown in Settings), "" when fine. */
     static volatile String wakeError = "";
 
@@ -507,12 +529,15 @@ public final class PlayerActivity extends Activity {
             for (int i = 0; i < waits.length; i++) {
                 try {
                     if (waits[i] > 0) Thread.sleep(waits[i]);
-                    if (wake && (!started || g != shareGen)) return;
-                    if (!wake && i > 0 && started) return;      // TikLive is back on the screen: no second /sleep
-                    // The longer waits are only for a phone LinkMeter is bringing back (hotspot, helper): without that,
-                    // three tries as before.
-                    if (wake && i >= WAKE_TRIES_ALONE && !helped) return;
-                    JSONObject o = link.get(path, 5000);
+                    JSONObject o;
+                    // Round 11: checked and sent under one lock that every /wake and /sleep shares, so the phone always
+                    // hears the tablet's last word last. Before, a /wake already past its check (finding the phone can
+                    // take seconds) could reach the phone after the /sleep, or after ✕'s "rest now", and the phone then
+                    // stayed up until its 3-minute fallback.
+                    synchronized (PHONE_WORD) {
+                        if (!phoneWordWanted(wake, i, started, g == shareGen, helped)) return;
+                        o = link.get(path, 5000);
+                    }
                     if (!o.optBoolean("ok", false)) {
                         // The phone answered but said no (locked to another tablet, an old helper...): say so, try again.
                         String err = o.optString("error", "the phone said no");
@@ -543,6 +568,20 @@ public final class PlayerActivity extends Activity {
     /** /wake tries: three alone (as before round 10), then more while LinkMeter brings the phone back (about 2.5 min in all). */
     static final long[] WAKE_WAITS = {0, 3000, 8000, 10_000, 15_000, 20_000, 25_000, 30_000, 40_000};
     static final int WAKE_TRIES_ALONE = 3;
+
+    /** Held while a /wake or /sleep is checked and sent (round 11): one at a time, in order, across every screen instance. */
+    private static final Object PHONE_WORD = new Object();
+
+    /**
+     * Whether a /wake or /sleep try may still go out (round 11; pure, unit-tested; checked under {@link #PHONE_WORD}
+     * right before sending). A /wake only while this opening of TikLive is on the screen: three tries alone, more only
+     * while LinkMeter is bringing the phone back. A /sleep's first try always; a second one only while TikLive is still
+     * off the screen. The same rules as before, now checked at the moment of sending.
+     */
+    static boolean phoneWordWanted(boolean wake, int attempt, boolean started, boolean sameOpening, boolean linkMeterHelping) {
+        if (wake) return started && sameOpening && (attempt < WAKE_TRIES_ALONE || linkMeterHelping);
+        return attempt == 0 || !started;
+    }
 
     /** The opening (shareGen) LinkMeter was last asked for: once per opening of TikLive. */
     private volatile int linkAskedGen = -1;
@@ -614,10 +653,12 @@ public final class PlayerActivity extends Activity {
         // Round 11: the QR sign-in dialog goes with the screen. Its loop asked the phone every 3 s (and for a new code every
         // 90 s) for up to 10 minutes even in the background, which kept the phone awake; closing it ends sign-in mode there.
         if (qrDialog != null) qrDialog.dismiss();
+        // This opening is over before the /sleep is queued (round 11): a /wake still retrying sees it at its next check.
+        started = false;
+        shareGen++;
         // TikLive left the screen: the phone closes its TikTok page and rests (after a minute's grace). ✕ on the home
         // screen has already told it to rest at once.
         if (!closedByX) tellPhone("/sleep");
-        started = false;
         playGen++;
         // Answers still on their way are dropped (the phone goes to sleep); onStart asks again where needed.
         listGen++;
@@ -630,7 +671,6 @@ public final class PlayerActivity extends Activity {
         pendingStep = false;
         if (player != null) { player.release(); player = null; }
         main.removeCallbacks(watchdog);
-        shareGen++;
         if (browse != null) browse.release();       // no picture work in the background
         Updater.activityStopped();
         super.onStop();
@@ -656,6 +696,7 @@ public final class PlayerActivity extends Activity {
      */
     private void closeApp() {
         closedByX = true;
+        shareGen++;               // this opening is over now (round 11): a /wake still retrying never follows the rest below
         Diag.log("closed with ✕: phone told to rest now");
         tellPhone("/sleep?now=1");
         toast("TikLive closed. The phone helper is resting until you open TikLive again.");
