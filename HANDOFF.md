@@ -1,6 +1,32 @@
 # TikLive handoff (read this first)
 
-## ROUND 10 (Tj's 7 asks + the remote wake, 2026-12-19) - resume here
+## ROUND 11 (speed, battery and sleep review of the whole app, 2026-12-19) - resume here
+Tj's ask: "review the entire apps for speed and battery efficiency improvements and that they properly sleep when not in use";
+"make sure nothing is wasteful on either the phone or tablet batteries". Decided by Tj: the phone's hotspot stays on when TikLive
+closes with ✕; it rests only after the Launcher's "Back to custom" return with Pocket return on (Launcher asks LinkMeter to put the
+phone to sleep: hotspot, Wi-Fi, airplane mode) or when Tj turns it off. TikLive never touches the hotspot (checked: no hotspot code
+here; Launcher `PocketReturn.java`, Pocket return is off by default and switched in Launcher control). LinkMeter's half of the same
+review is LinkMeter round 55 (its repo).
+History: started by the tj Gmail account's session (two workers from main b5b7e17 = v1.0.22: `claude/tiklive-r11-phone`,
+`claude/tiklive-r11-tablet`); it stopped before merging. Finished by the tj outlook account's session: both merged into
+`claude/tiklive-round11` (nothing dropped; the worker branches are kept as they were), phone review + fixes, tablet plan finished.
+Release = fast-forward `main` to the release commit (CI releases only from main). Signing key, package and keystore unchanged.
+Docs: `docs/ROUND11_PHONE.md` (P1-P16, review F1-F10, phone battery estimate, phone checks), `docs/ROUND11_TABLET.md` (T1-T19,
+self-review R1-R4, tablet battery estimate, tablet checks).
+Checks here (no Android SDK; dl.google.com blocked): `/home/claude/tlcheck/check.sh` = javac of main + tests against Android 15
+android-all (Maven Central) and media3 1.5.1 BUILT FROM SOURCE (github androidx/media tag 1.5.1) + small androidx.annotation /
+webkit stubs; `/home/claude/tlcheck/runtests.sh` = plain JUnit (120 tests OK). Rebuild that folder if the container is new
+(see the round 11 thread notes). CI (`build.yml`, dispatch on the branch) is the real build.
+- [x] Phone: rest by default, only TikLive's own work wakes it, chat paced, one wake-lock call per 10 s, faster Browse paging/sort,
+      idle page 2 min (P1-P16), review fixes F1-F5, F7-F10 (F6 left, harmless).
+- [x] Tablet: chat paced, QR loop ends off screen, wake/sleep order, preload only when needed, covers decoded for their cell,
+      kept list at once, player released after the next screen is drawn, idle watchdog/threads, decoder + dropped frames logged,
+      no chat after "none live" (T1-T19, R1-R4).
+- [ ] Released (see the "Round 11: release" commit on main) - then Tj installs on BOTH devices (Update in ⚙ updates both) and
+      checks the lists at the end of the two docs. Nothing was run on a device or against TikTok.
+
+
+## ROUND 10 (Tj's 7 asks + the remote wake, 2026-12-19, released v1.0.22)
 Branch `claude/tiklive-round10` (from main 0714520 = v1.0.17). Release = fast-forward `main` (CI releases only from main pushes).
 No Android SDK in this container (dl.google.com 403): type-check with javac (`/home/claude/tlcheck/strict.sh`, android-all 34 + small
 androidx stubs; rebuild them if the container is new) and let CI build. A branch build without release: `gh api -X POST
