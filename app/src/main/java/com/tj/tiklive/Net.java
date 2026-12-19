@@ -31,6 +31,7 @@ public final class Net {
         try {
             c.setConnectTimeout(timeoutMs);
             c.setReadTimeout(timeoutMs);
+            c.setUseCaches(false);                       // the disk cache is for covers only
             c.setInstanceFollowRedirects(false);
             c.setRequestProperty("User-Agent", UA);
             c.setRequestProperty("Accept-Encoding", "gzip");

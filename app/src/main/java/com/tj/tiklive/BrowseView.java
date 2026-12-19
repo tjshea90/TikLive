@@ -192,6 +192,8 @@ final class BrowseView extends LinearLayout {
                     } else {
                         prefs.setBrowseCols(prefs.browseCols() == 3 ? 2 : 3);
                         grid.setNumColumns(prefs.browseCols());
+                        // Kept covers were decoded for the old cell size: bigger cells would show them blurred.
+                        if (covers != null) covers.clearMemory();
                         adapter.notifyDataSetChanged();
                     }
                 })
@@ -262,7 +264,7 @@ final class BrowseView extends LinearLayout {
 
     /** Shown again: pictures may load (the covers kept while a live played are still there). */
     void onShow() {
-        if (covers == null) covers = new CoverLoader(); else covers.resume();
+        if (covers == null) covers = new CoverLoader(getContext().getCacheDir()); else covers.resume();
         adapter.notifyDataSetChanged();
     }
 
@@ -276,6 +278,12 @@ final class BrowseView extends LinearLayout {
     void trimCovers() { if (covers != null) covers.trim(); }
 
     boolean isEmpty() { return all.isEmpty(); }
+
+    /** The width covers are decoded for: the cell's, at least 130 dp (no allocation: read on every bind). */
+    private int coverWidth() {
+        int cols = Math.max(1, grid.getNumColumns());
+        return Math.max(Ui.dp(getContext(), 130), grid.getWidth() / cols);
+    }
 
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
@@ -451,7 +459,7 @@ final class BrowseView extends LinearLayout {
             String handle = !r.nick.isEmpty() && !r.user.isEmpty() ? "@" + r.user + " · " : "";
             sub.setText(handle + (r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
                     + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : ""));
-            if (covers != null) covers.load(r.cover, img, Ui.dp(getContext(), 130));
+            if (covers != null) covers.load(r.cover, img, coverWidth());
             else { img.setTag(r.cover); img.setImageDrawable(null); }
         }
     }

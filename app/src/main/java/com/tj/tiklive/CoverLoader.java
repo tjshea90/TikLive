@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit;
  * Tablet: small cover pictures for the Browse grid, without a library. Up to three worker threads (they end by
  * themselves when idle), pictures decoded down to the cell size (RGB_565, 2 bytes a pixel) and kept in a 4 MB cache.
  * While a live plays the loader is only paused (no downloads, cache kept); it is shut down when the app leaves.
+ * Downloaded covers are also kept on disk (a 10 MB HTTP cache in the app's cache folder, made on the first download,
+ * off the main thread), so a list opened again draws without the network; only cover downloads use it.
  */
 final class CoverLoader {
     private static final int MAX_BYTES = 300 * 1024;   // a bigger picture is skipped (the grid shows a coloured box)
@@ -57,7 +59,32 @@ final class CoverLoader {
     };
     private volatile boolean closed, paused;
 
-    CoverLoader() { worker.allowCoreThreadTimeOut(true); }
+    private final java.io.File cacheDir;
+    private static boolean diskTried;
+
+    CoverLoader(java.io.File cacheDir) { this.cacheDir = cacheDir; worker.allowCoreThreadTimeOut(true); }
+
+    /**
+     * Worker thread, once per process: installs the 10 MB disk cache for covers. Every other connection in the app is
+     * then left out of it by default (the player's segments and the update download must never fill it); a failure
+     * only means no disk cache.
+     */
+    private void diskCache() {
+        synchronized (CoverLoader.class) {
+            if (diskTried || cacheDir == null) return;
+            diskTried = true;
+            try {
+                new URL("https://www.tiktok.com/").openConnection().setDefaultUseCaches(false);   // no connection is made
+                if (android.net.http.HttpResponseCache.getInstalled() == null)
+                    android.net.http.HttpResponseCache.install(new java.io.File(cacheDir, "covers"), 10L * 1024 * 1024);
+            } catch (Exception | LinkageError e) {
+                Diag.log("cover disk cache off: " + e);
+            }
+        }
+    }
+
+    /** Covers kept in memory are dropped (the cell size changed); the disk copies stay. */
+    void clearMemory() { cache.evictAll(); }
 
     /** The grid is hidden behind a live: queued downloads stop, the cache stays. */
     void pause() { paused = true; }
@@ -142,7 +169,9 @@ final class CoverLoader {
     private Bitmap fetch(String url, int widthPx) {
         HttpURLConnection c = null;
         try {
+            diskCache();
             c = (HttpURLConnection) new URL(url).openConnection();
+            c.setUseCaches(true);
             c.setConnectTimeout(5000);
             c.setReadTimeout(6000);
             c.setRequestProperty("User-Agent", Net.UA);
@@ -160,7 +189,8 @@ final class CoverLoader {
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
             if (o.outWidth <= 0 || o.outHeight <= 0) { giveUp(url); return null; }
             // Covers are about 3:4 (taller than wide): sampled so both sides stay at least the cell's size.
-            o.inSampleSize = sampleSize(o.outWidth, o.outHeight, widthPx, widthPx * 4 / 3);
+            o.inSampleSize = capPixels(o.outWidth, o.outHeight, sampleSize(o.outWidth, o.outHeight, widthPx, widthPx * 4 / 3));
+            if (o.inSampleSize < 0) { giveUp(url); return null; }
             o.inJustDecodeBounds = false;
             o.inPreferredConfig = Bitmap.Config.RGB_565;
             Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
@@ -178,6 +208,15 @@ final class CoverLoader {
     static int sampleSize(int width, int height, int wantW, int wantH) {
         int s = 1;
         while (wantW > 0 && width / (s * 2) >= wantW && (wantH <= 0 || height / (s * 2) >= wantH)) s *= 2;
+        return s;
+    }
+
+    /** {@code s}, doubled until the decoded picture is at most a million pixels; -1 when even 1/64 is bigger. */
+    static int capPixels(int w, int h, int s) {
+        while ((long) w * h / ((long) s * s) > 1_000_000L) {
+            if (s >= 64) return -1;
+            s *= 2;
+        }
         return s;
     }
 

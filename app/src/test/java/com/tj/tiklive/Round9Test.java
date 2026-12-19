@@ -207,4 +207,26 @@ public class Round9Test {
         assertFalse(TikTokApi.isTikTokHost("https://evil.example/https://www.tiktok.com/@x"));
         assertNull(null);
     }
+
+    @Test public void phoneIsLookedForEverywhereAtOnce() {
+        List<String[]> c = PhoneLink.candidates("10.1.1.1", "192.168.43.1", "", Arrays.asList("10.9.9.9", "192.168.43.1"));
+        assertEquals("10.1.1.1", c.get(0)[0]);
+        assertEquals("192.168.43.1", c.get(1)[0]);
+        assertEquals("192.168.49.1", c.get(2)[0]);
+        assertEquals("10.9.9.9", c.get(3)[0]);
+        for (int i = 0; i < c.size(); i++) for (int j = i + 1; j < c.size(); j++) assertFalse(c.get(i)[0].equals(c.get(j)[0]));
+        assertEquals(PhoneLink.PICK_WAIT, PhoneLink.pick(new int[]{0, 1}));     // the gateway may still answer
+        assertEquals(1, PhoneLink.pick(new int[]{-1, 1, 0}));
+        assertEquals(0, PhoneLink.pick(new int[]{1, 0}));
+        assertEquals(-1, PhoneLink.pick(new int[]{-1, -1}));
+        assertEquals(Arrays.asList("c", "a", "b"), Prefs.recentFirst(Arrays.asList("a", "b", "c"), "c", 3));
+        assertEquals(Arrays.asList("d", "a", "b"), Prefs.recentFirst(Arrays.asList("a", "b", "c"), "d", 3));
+    }
+
+    @Test public void hugeCoversAreDecodedSmallOrSkipped() {
+        assertEquals(1, CoverLoader.capPixels(720, 960, 1));
+        assertEquals(4, CoverLoader.capPixels(4000, 3000, 1));      // 12 MP -> 750 K pixels
+        assertEquals(4, CoverLoader.capPixels(4000, 3000, 4));
+        assertEquals(-1, CoverLoader.capPixels(100_000, 100_000, 1));
+    }
 }

@@ -142,6 +142,7 @@ final class Updater {
         try {
             c.setConnectTimeout(10000);
             c.setReadTimeout(20000);
+            c.setUseCaches(false);                           // a 10 MB cover cache must never hold the APK
             c.setInstanceFollowRedirects(true);              // github.com, then the release file host (both https)
             c.setRequestProperty("User-Agent", Net.UA);
             if (c.getResponseCode() != 200) throw new IOException("download answered " + c.getResponseCode());

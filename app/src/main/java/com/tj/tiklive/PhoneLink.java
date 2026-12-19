@@ -1,7 +1,11 @@
 package com.tj.tiklive;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
 import android.net.DhcpInfo;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.os.SystemClock;
 
@@ -10,16 +14,20 @@ import org.json.JSONObject;
 
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Tablet: talks to the phone helper. The phone can be reached over its Wi-Fi hotspot, a Bluetooth tether or a VPN
- * address the owner types; with nothing typed the tablet tries, in order, the Wi-Fi gateway (the phone, on its own
- * hotspot), the address that answered last, and the usual tether gateways (hotspot 192.168.43.1, USB 192.168.42.1,
- * Bluetooth 192.168.44.1), one quick /ping each, and keeps the one that answers while it keeps answering.
+ * Tablet: talks to the phone helper. The phone can be reached over its Wi-Fi hotspot, Wi-Fi Direct, a Bluetooth tether
+ * or a VPN address the owner types; with nothing typed the tablet asks, all at once, the default route's gateway, the
+ * Wi-Fi gateway (the phone, on its own hotspot), the Wi-Fi Direct group owner (192.168.49.1, LinkMeter's link), the
+ * last three addresses that answered, and the usual tether gateways (hotspot 192.168.43.1, USB 192.168.42.1,
+ * Bluetooth 192.168.44.1), one quick /ping each, takes the first in that order that answers, and keeps it while it
+ * keeps answering.
  */
 public final class PhoneLink {
     private final Context app;
@@ -49,6 +57,21 @@ public final class PhoneLink {
     /** How the phone was reached last ("typed address", "Wi-Fi gateway", "Bluetooth tether"...), or "" when not yet. */
     public String route() { return !prefs.phoneAddress().isEmpty() ? "typed address" : goodRoute; }
 
+    /** The gateway of the default route of the network in use (IPv4 only; "" when none). */
+    private String routeGateway() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network n = cm == null ? null : cm.getActiveNetwork();
+            LinkProperties lp = n == null ? null : cm.getLinkProperties(n);
+            if (lp == null) return "";
+            for (RouteInfo r : lp.getRoutes()) {
+                InetAddress g = r.getGateway();
+                if (r.isDefaultRoute() && g instanceof Inet4Address && !g.isAnyLocalAddress()) return g.getHostAddress();
+            }
+        } catch (Exception ignored) { }
+        return "";
+    }
+
     private String gateway() {
         try {
             WifiManager wm = (WifiManager) app.getSystemService(Context.WIFI_SERVICE);
@@ -63,9 +86,18 @@ public final class PhoneLink {
 
     /** The addresses to try, in order, each with its route's name (pure, so it is unit-tested). */
     static List<String[]> candidates(String gateway, String lastGood) {
+        List<String> l = new ArrayList<>();
+        l.add(lastGood);
+        return candidates("", gateway, lastGood, l);
+    }
+
+    static List<String[]> candidates(String routeGw, String gateway, String lastGood, List<String> recent) {
         List<String[]> out = new ArrayList<>();
+        addCand(out, routeGw, "default route");
         addCand(out, gateway, "Wi-Fi gateway");
         addCand(out, lastGood, "last address that answered");
+        addCand(out, "192.168.49.1", "Wi-Fi Direct (LinkMeter)");
+        if (recent != null) for (String h : recent) addCand(out, h, "an address that answered before");
         addCand(out, "192.168.43.1", "phone hotspot");
         addCand(out, "192.168.42.1", "USB tether");
         addCand(out, "192.168.44.1", "Bluetooth tether");
@@ -99,19 +131,63 @@ public final class PhoneLink {
         synchronized (PROBE) {
             if (!good.isEmpty() && SystemClock.elapsedRealtime() - goodAt < GOOD_MS) return good;   // another thread just found it
             String gw = gateway();
-            long end = SystemClock.elapsedRealtime() + 5000;
-            for (String[] c : candidates(gw, good)) {
-                if (SystemClock.elapsedRealtime() > end) break;
-                if (ping(c[0])) {
-                    if (!c[0].equals(good)) Diag.log("phone found at " + c[0] + " (" + c[1] + ")");
-                    good = c[0];
-                    goodRoute = c[1];
-                    goodAt = SystemClock.elapsedRealtime();
-                    return good;
-                }
+            List<String[]> cands = candidates(routeGateway(), gw, good, prefs.goodPhones());
+            int i = firstAnswer(cands, 3500);
+            if (i >= 0) {
+                String[] c = cands.get(i);
+                if (!c[0].equals(good)) Diag.log("phone found at " + c[0] + " (" + c[1] + ")");
+                good = c[0];
+                goodRoute = c[1];
+                goodAt = SystemClock.elapsedRealtime();
+                prefs.addGoodPhone(good);
+                return good;
             }
             return gw.isEmpty() ? (good.isEmpty() ? "192.168.43.1" : good) : gw;
         }
+    }
+
+    /**
+     * Pings every candidate at once (one short thread each, only while the phone is unknown) and returns the index of
+     * the first one, in order, that answered: it waits for an earlier candidate only while that one may still answer.
+     * -1 when none answered within {@code waitMs}.
+     */
+    private int firstAnswer(List<String[]> cands, long waitMs) {
+        final int[] res = new int[cands.size()];       // 0 waiting, 1 answered, -1 did not
+        final Object lock = new Object();
+        for (int k = 0; k < cands.size(); k++) {
+            final int idx = k;
+            final String h = cands.get(k)[0];
+            Thread t = new Thread(() -> {
+                boolean ok = ping(h);
+                synchronized (lock) { res[idx] = ok ? 1 : -1; lock.notifyAll(); }
+            }, "probe");
+            t.setDaemon(true);
+            t.start();
+        }
+        long end = SystemClock.elapsedRealtime() + waitMs;
+        synchronized (lock) {
+            while (true) {
+                int pick = pick(res);
+                if (pick != PICK_WAIT) return pick;
+                long left = end - SystemClock.elapsedRealtime();
+                if (left <= 0) {
+                    for (int k = 0; k < res.length; k++) if (res[k] == 1) return k;
+                    return -1;
+                }
+                try { lock.wait(left); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return -1; }
+            }
+        }
+    }
+
+    static final int PICK_WAIT = -2;
+
+    /** The first answered index when every earlier one has failed; -1 when all failed; PICK_WAIT to keep waiting. */
+    static int pick(int[] res) {
+        for (int k = 0; k < res.length; k++) {
+            if (res[k] == 0) return PICK_WAIT;
+            if (res[k] == 1) return k;
+        }
+        return -1;
     }
 
     private boolean ping(String h) {

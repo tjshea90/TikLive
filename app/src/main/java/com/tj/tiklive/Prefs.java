@@ -27,6 +27,28 @@ public final class Prefs {
     public String phoneAddress() { return p.getString("phone", ""); }
     public void setPhoneAddress(String a) { p.edit().putString("phone", cleanAddress(a)).apply(); }
 
+    /** The last three phone addresses that answered (newest first), tried again after the gateways. */
+    public List<String> goodPhones() {
+        List<String> out = new ArrayList<>();
+        for (String h : p.getString("goodPhones", "").split(",")) if (!h.isEmpty()) out.add(h);
+        return out;
+    }
+
+    /** Puts {@code h} first in {@link #goodPhones()} (writes only when the list changes). */
+    public synchronized void addGoodPhone(String h) {
+        if (h == null || h.isEmpty() || h.contains(",")) return;
+        List<String> l = goodPhones();
+        if (!l.isEmpty() && l.get(0).equals(h)) return;
+        p.edit().putString("goodPhones", String.join(",", recentFirst(l, h, 3))).apply();
+    }
+
+    static List<String> recentFirst(List<String> l, String h, int max) {
+        List<String> out = new ArrayList<>();
+        out.add(h);
+        for (String x : l) if (!x.equals(h) && out.size() < max) out.add(x);
+        return out;
+    }
+
     /** What was typed, without a leading http:// or https:// and without anything after the host (and port). */
     static String cleanAddress(String a) {
         if (a == null) return "";
@@ -58,19 +80,27 @@ public final class Prefs {
 
     /** The saved creators (read from storage once and kept until they change: the player asks on every live). */
     public synchronized List<String> favorites() {
+        refreshFavs();
+        return new ArrayList<>(favsCache);
+    }
+
+    private java.util.Set<String> favsSet;
+
+    private void refreshFavs() {
         String s = p.getString("favs", "");
         if (!s.equals(favsRaw) || favsCache == null) {
             List<String> out = new ArrayList<>();
             for (String u : s.split(",")) if (!u.trim().isEmpty()) out.add(u.trim());
             favsRaw = s;
             favsCache = java.util.Collections.unmodifiableList(out);
+            favsSet = new java.util.HashSet<>(out);
         }
-        return new ArrayList<>(favsCache);
     }
 
+    /** No copy and no list walk: Browse asks this for every card it binds. */
     public synchronized boolean isFavorite(String userLower) {
-        favorites();
-        return favsCache.contains(userLower);
+        refreshFavs();
+        return favsSet.contains(userLower);
     }
 
     public void addFavorite(String user) {

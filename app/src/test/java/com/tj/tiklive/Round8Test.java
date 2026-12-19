@@ -54,6 +54,7 @@ public class Round8Test {
         List<String[]> c = PhoneLink.candidates("192.168.43.1", "10.0.0.5");
         assertEquals("192.168.43.1", c.get(0)[0]);
         assertEquals("10.0.0.5", c.get(1)[0]);
+        assertEquals("192.168.49.1", c.get(2)[0]);
         for (int i = 0; i < c.size(); i++) for (int j = i + 1; j < c.size(); j++) assertFalse(c.get(i)[0].equals(c.get(j)[0]));
         assertTrue(c.size() >= 4);
         assertEquals("http://192.168.43.1:" + HelperService.PORT, PhoneLink.baseFor("192.168.43.1"));
