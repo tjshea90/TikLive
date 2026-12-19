@@ -1677,7 +1677,7 @@ public final class PlayerActivity extends Activity {
                         try {
                             // The room id lets the phone use TikTok's own chat request (round 10); one send per press.
                             JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text)
-                                    + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)), 45000);
+                                    + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)), 60000);
                             sent = o.optBoolean("ok") && "sent".equals(o.optString("result"));
                             r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
                         } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
