@@ -570,7 +570,7 @@ final class ProfileView extends FrameLayout {
         if (u.followers >= 0) parts.add(TikTokWeb.shortCount(u.followers) + " followers");
         if (u.following >= 0) parts.add(TikTokWeb.shortCount(u.following) + " following");
         if (u.likes >= 0) parts.add(TikTokWeb.shortCount(u.likes) + " likes");
-        return TextUtils.join(" · ", parts);
+        return String.join(" · ", parts);
     }
 
     /** What the signed-in phone's TikTok says about following this account ("" when it does not say). */
