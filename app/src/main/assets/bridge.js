@@ -481,6 +481,12 @@
       if (method === 'POST') {
         init.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
         init.body = body || '';
+        // tiktok.com's own POSTs carry the tt_csrf_token cookie as a header. Same site only: on webcast.tiktok.com an
+        // extra header would need a CORS check the chat request does not get.
+        if (url.indexOf('https://www.tiktok.com/') === 0) {
+          var csrf = cookie('tt_csrf_token');
+          if (csrf) { init.headers['tt-csrf-token'] = csrf; how.push('csrf'); }
+        }
       }
       window.fetch(url, init).then(function (r) {
         r.text().then(function (t) { reply(r.status, t); }, function () { reply(r.status, ''); });
