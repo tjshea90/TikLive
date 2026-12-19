@@ -1,5 +1,14 @@
 # TikLive handoff (read this first)
 
+## ROUND 8 IN PROGRESS (AI Hub merged report, 2026-12-19) - resume here
+Order: W1-W10 wishes + fix list F1-F39 (groups A F1-F15, B F16-F22, C F23-F27, D F28-F36, E F37-F39).
+Started from bcdc37e (= v1.0.14 = main = claude/aihub-access-check-hf4t22). Work branch: claude/aihub-tikhive-review-y4deri.
+Release: merge work branch into claude/aihub-access-check-hf4t22, then fast-forward main (CI releases only from main).
+Build locally works here: /opt/android-sdk exists; run the Maven relay first (~/.aihub/maven/mvnproxy.py ensure), then
+`./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+Progress (tick as committed): see git log "Round 8 group X" commits.
+- [ ] A  - [ ] B  - [ ] C  - [ ] D  - [ ] E  - [ ] tests green  - [ ] released
+
 ## State (2026-12-19)
 - Seventh round (see below) is the newest; then the sixth audit.
 - Fifth audit (AI Hub order, built + unit tests green locally, released from main): see "Fifth audit" below. Newest = that.
