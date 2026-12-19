@@ -123,7 +123,10 @@
     if (/\/webcast\/room\/chat/.test(u)) return 'chat-send';
     return '';
   }
+  // Requests the phone made itself (__tlApi): their answers go to Java once, as the reply, not again as page data.
+  var own = {};
   function sendData(kind, url, text) {
+    if (own[url]) { delete own[url]; return; }
     if (!kind || typeof text !== 'string' || text.length > 3000000) return;
     try { B.data(kind, String(url), text); } catch (e) {}
   }
@@ -472,6 +475,8 @@
           if (xb) { url += '&X-Bogus=' + encodeURIComponent(xb); how.push('signed'); }
         } catch (e) { how.push('sign-failed'); }
       }
+      if (Object.keys(own).length > 50) own = {};     // a wrapper that changed the address: never kept for long
+      own[url] = 1;
       var init = { method: method, credentials: 'include' };
       if (method === 'POST') {
         init.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
