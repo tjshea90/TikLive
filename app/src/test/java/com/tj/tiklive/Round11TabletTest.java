@@ -78,6 +78,54 @@ public class Round11TabletTest {
         assertFalse(PlayerActivity.phoneWordWanted(false, 1, true, false, false));
     }
 
+    // ---------------------------------------------------------------- covers decoded for the cell (T5)
+
+    private static void plan(int sample, int from, int to, int[] got) {
+        assertEquals("sample", sample, got[0]);
+        assertEquals("from width", from, got[1]);
+        assertEquals("to width", to, got[2]);
+    }
+
+    @Test public void aCoverIsDecodedForTheCellNotTwiceItsSize() {
+        // A 720x1280 cover in a Browse cell (188 x 159 px at 170 dpi, 3 columns): sampled to 360x640, then scaled to 188 wide.
+        plan(2, 360, 188, CoverLoader.decodePlan(720, 1280, 188, 159));
+        // Before round 11 it was kept at 360x640: 460 KB in RGB_565. Now 188x334: about 125 KB, so the 4 MB cache holds
+        // some 32 covers instead of 9 (less than one screen).
+        int before = 360 * 640 * 2, after = 188 * (1280 * 188 / 720) * 2;
+        assertTrue(before / after >= 3);
+        // A square cover, a wide one (the height decides), an avatar.
+        plan(2, 360, 188, CoverLoader.decodePlan(720, 720, 188, 159));
+        plan(4, 320, 283, CoverLoader.decodePlan(1280, 720, 188, 159));
+        plan(8, 90, 77, CoverLoader.decodePlan(720, 720, 77, 77));
+        // Exactly four times the box: sampled, no scaling left.
+        plan(4, 188, 188, CoverLoader.decodePlan(752, 1336, 188, 159));
+    }
+
+    @Test public void aCoverNeverEndsUpSmallerThanTheCellOrBiggerThanAMillionPixels() {
+        // Smaller than the cell: not scaled (CENTER_CROP enlarges it on the screen).
+        plan(1, 100, 100, CoverLoader.decodePlan(100, 150, 188, 159));
+        // Unknown cell size: only the million-pixel cap.
+        plan(4, 1000, 1000, CoverLoader.decodePlan(4000, 3000, 0, 0));
+        plan(16, 250, 212, CoverLoader.decodePlan(4000, 3000, 188, 159));
+        assertEquals(512, CoverLoader.decodePlan(100_000, 100_000, 188, 159)[0]);    // huge but a small cell: 195 px a side
+        assertEquals(-1, CoverLoader.decodePlan(100_000, 100_000, 0, 0)[0]);         // over a million pixels even at 1/64
+        assertEquals(-1, CoverLoader.decodePlan(0, 100, 188, 159)[0]);
+        // Whatever the picture and the cell, the result still covers the cell on both sides.
+        int[][] pics = {{720, 1280}, {1080, 1920}, {720, 720}, {1280, 720}, {300, 400}, {640, 360}, {1000, 3000}};
+        int[][] boxes = {{188, 159}, {289, 159}, {190, 253}, {77, 77}, {51, 51}};
+        for (int[] p : pics) for (int[] b : boxes) {
+            int[] r = CoverLoader.decodePlan(p[0], p[1], b[0], b[1]);
+            double outW = r[2], outH = (double) (p[1] / r[0]) * r[2] / r[1];
+            boolean small = p[0] < b[0] || p[1] < b[1];
+            if (!small) {
+                assertTrue(p[0] + "x" + p[1] + " in " + b[0] + "x" + b[1] + " width", outW >= b[0] - 1);
+                assertTrue(p[0] + "x" + p[1] + " in " + b[0] + "x" + b[1] + " height", outH >= b[1] - 1);
+            }
+            assertTrue("never scaled up", r[2] <= r[1]);
+            assertTrue("at most a million pixels", (long) (p[0] / r[0]) * (p[1] / r[0]) <= 1_000_000L);
+        }
+    }
+
     @Test public void aPhoneThatCannotBeReachedIsAskedLessAndLessOften() {
         assertEquals(6000, PlayerActivity.chatLinkWait(1));
         assertEquals(12000, PlayerActivity.chatLinkWait(2));

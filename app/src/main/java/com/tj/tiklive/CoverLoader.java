@@ -92,8 +92,14 @@ final class CoverLoader {
     /** The grid is back: the cells ask again for what is missing. */
     void resume() { paused = false; }
 
-    /** Main thread. Shows the cover in {@code iv} when it is ready (a view re-used for another room is left alone). */
-    void load(String url, ImageView iv, int widthPx) {
+    /** A cover for a cell {@code widthPx} wide and 4/3 of that high (the profile's post grid). */
+    void load(String url, ImageView iv, int widthPx) { load(url, iv, widthPx, widthPx * 4 / 3); }
+
+    /**
+     * Main thread. Shows the cover in {@code iv} when it is ready (a view re-used for another room is left alone). The
+     * picture is decoded for a {@code boxW}×{@code boxH} cell drawn with CENTER_CROP (round 11: no bigger than that).
+     */
+    void load(String url, ImageView iv, int boxW, int boxH) {
         iv.setTag(url);
         Bitmap hit = url.isEmpty() ? null : cache.get(url);
         if (hit != null) { iv.setImageBitmap(hit); return; }
@@ -113,7 +119,7 @@ final class CoverLoader {
                 try {
                     // The cell may have been re-used for another room while this waited in the queue: skip the download.
                     if (closed || paused || (!url.equals(iv.getTag()) && !isWaited(url))) return;
-                    Bitmap b = fetch(url, widthPx);
+                    Bitmap b = fetch(url, boxW, boxH);
                     if (b == null || closed) return;
                     cache.put(url, b);
                     java.lang.ref.WeakReference<ImageView> w;
@@ -166,7 +172,7 @@ final class CoverLoader {
         failed.add(url);
     }
 
-    private Bitmap fetch(String url, int widthPx) {
+    private Bitmap fetch(String url, int boxW, int boxH) {
         HttpURLConnection c = null;
         try {
             diskCache();
@@ -188,13 +194,21 @@ final class CoverLoader {
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
             if (o.outWidth <= 0 || o.outHeight <= 0) { giveUp(url); return null; }
-            // Covers are about 3:4 (taller than wide): sampled so both sides stay at least the cell's size.
-            o.inSampleSize = capPixels(o.outWidth, o.outHeight, sampleSize(o.outWidth, o.outHeight, widthPx, widthPx * 4 / 3));
-            if (o.inSampleSize < 0) { giveUp(url); return null; }
+            // Round 11: decoded for the cell, not up to twice its size (a 720x1280 cover for a 188x159 Browse cell was
+            // kept at 360x640, 460 KB, so the 4 MB cache held less than one screen and scrolling back decoded again).
+            int[] plan = decodePlan(o.outWidth, o.outHeight, boxW, boxH);
+            if (plan[0] < 0) { giveUp(url); return null; }
             o.inJustDecodeBounds = false;
+            o.inSampleSize = plan[0];
+            if (plan[2] < plan[1]) {             // the decoder scales the sampled picture the rest of the way
+                o.inScaled = true;
+                o.inDensity = plan[1];
+                o.inTargetDensity = plan[2];
+            }
             o.inPreferredConfig = Bitmap.Config.RGB_565;
             Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
-            if (b == null) giveUp(url);
+            if (b == null) { giveUp(url); return null; }
+            b.setDensity(Bitmap.DENSITY_NONE);   // drawn at its own pixel size (the densities above were only a ratio)
             return b;
         } catch (Exception e) {
             miss(url);
@@ -202,6 +216,30 @@ final class CoverLoader {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /**
+     * How to decode a {@code w}×{@code h} picture for a {@code boxW}×{@code boxH} cell drawn with CENTER_CROP (round 11;
+     * pure, unit-tested): {@code {sample, fromWidth, toWidth}}. CENTER_CROP shows the picture scaled until it covers the
+     * box on both sides, so that size is all that is needed: the picture is sampled down by a power of two while it still
+     * covers it, then the decoder scales it from {@code fromWidth} to {@code toWidth} pixels wide (equal: no scaling).
+     * Never more than a million pixels ({@link #capPixels}); {@code sample} is -1 when even 1/64 is bigger than that.
+     * A picture smaller than the box, or a box of unknown size, is not scaled.
+     */
+    static int[] decodePlan(int w, int h, int boxW, int boxH) {
+        if (w <= 0 || h <= 0) return new int[]{-1, 0, 0};
+        double s = boxW > 0 && boxH > 0 ? Math.max((double) boxW / w, (double) boxH / h) : 1;
+        int tw = w, th = h;
+        if (s < 1) {
+            tw = Math.max(1, (int) Math.ceil(w * s - 1e-9));
+            th = Math.max(1, (int) Math.ceil(h * s - 1e-9));
+        }
+        int sample = 1;
+        while (w / (sample * 2) >= tw && h / (sample * 2) >= th) sample *= 2;
+        sample = capPixels(w, h, sample);
+        if (sample < 0) return new int[]{-1, 0, 0};
+        int sw = Math.max(1, w / sample);
+        return new int[]{sample, sw, Math.min(sw, tw)};
     }
 
     /** The largest power of two that leaves the picture at least {@code wantW} wide and {@code wantH} high. */

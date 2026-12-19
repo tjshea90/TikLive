@@ -189,7 +189,10 @@ final class ProfileView extends FrameLayout {
                 // Before the first layout the grid has no width yet: the screen's width stands in for it.
                 int gw = grid.getWidth() > 0 ? grid.getWidth() : getResources().getDisplayMetrics().widthPixels;
                 int w = Math.max(1, gw / 3);
-                cell.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, w * 4 / 3));
+                ViewGroup.LayoutParams lp = cell.getLayoutParams();
+                if (lp == null || lp.height != w * 4 / 3) {      // the same size on most binds: no new params, no re-layout
+                    cell.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, w * 4 / 3));
+                }
                 cell.bind(posts.get(i), w);
                 return cell;
             }
@@ -531,7 +534,7 @@ final class ProfileView extends FrameLayout {
         av.setBackgroundColor(0xFF333333);
         int s = Ui.dp(c, 72);
         top.addView(av, new LinearLayout.LayoutParams(s, s));
-        covers().load(user.avatar, av, s);
+        covers().load(user.avatar, av, s, s);
         LinearLayout names = new LinearLayout(c);
         names.setOrientation(LinearLayout.VERTICAL);
         names.setPadding(Ui.dp(c, 12), 0, 0, 0);
@@ -813,6 +816,7 @@ final class ProfileView extends FrameLayout {
     private final class Row extends LinearLayout {
         private final ImageView av;
         private final TextView name, sub;
+        private final int avSize;
 
         Row(Context c) {
             super(c);
@@ -823,6 +827,7 @@ final class ProfileView extends FrameLayout {
             av.setScaleType(ImageView.ScaleType.CENTER_CROP);
             av.setBackgroundColor(0xFF333333);
             int s = Ui.dp(c, 48);
+            avSize = s;
             addView(av, new LayoutParams(s, s));
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(VERTICAL);
@@ -842,7 +847,7 @@ final class ProfileView extends FrameLayout {
             name.setText((u.nick.isEmpty() ? "@" + u.user : u.nick) + (u.verified ? " ✓" : ""));
             sub.setText(accountLine(u));
             sub.setTextColor(u.live() ? 0xFFFF4D6D : 0xFFAAAAAA);
-            covers().load(u.avatar, av, Ui.dp(getContext(), 48));
+            covers().load(u.avatar, av, avSize, avSize);
         }
     }
 
@@ -878,7 +883,7 @@ final class ProfileView extends FrameLayout {
         void bind(TikTokWeb.Post p, int widthPx) {
             stat.setText(cellText(p));
             pin.setVisibility(p.pinned ? VISIBLE : GONE);
-            covers().load(p.cover, img, widthPx);
+            covers().load(p.cover, img, widthPx, widthPx * 4 / 3);     // the cell is 3:4
         }
     }
 

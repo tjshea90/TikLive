@@ -76,11 +76,14 @@ final class BrowseView extends LinearLayout {
     private boolean loading;
     private String message = "";
     private String note = "";
+    /** The cover area's height on a card (150 dp); covers are decoded for this and the column's width (round 11). */
+    private final int artH;
 
     BrowseView(Context c, Prefs prefs, Listener listener) {
         super(c);
         this.prefs = prefs;
         this.listener = listener;
+        artH = Ui.dp(c, 150);
         setOrientation(VERTICAL);
         setBackgroundColor(Color.BLACK);
         setClickable(true);                       // swallow touches, so the video gestures under it stay quiet
@@ -291,7 +294,7 @@ final class BrowseView extends LinearLayout {
 
     boolean isEmpty() { return all.isEmpty(); }
 
-    /** The width covers are decoded for: the cell's, at least 130 dp (no allocation: read on every bind). */
+    /** The width covers are decoded for: the column's, at least 130 dp (no allocation: read on every bind). */
     private int coverWidth() {
         int cols = Math.max(1, grid.getNumColumns());
         return Math.max(Ui.dp(getContext(), 130), grid.getWidth() / cols);
@@ -495,7 +498,7 @@ final class BrowseView extends LinearLayout {
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(Ui.dp(c, 44), Ui.dp(c, 44), Gravity.TOP | Gravity.END);   // a finger-sized target
             blp.setMargins(0, Ui.dp(c, 4), Ui.dp(c, 4), 0);
             art.addView(badge, blp);
-            addView(art, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 150)));
+            addView(art, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, artH));
             name = Ui.text(c, "", 13, Color.WHITE);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
@@ -521,7 +524,7 @@ final class BrowseView extends LinearLayout {
             String handle = !r.nick.isEmpty() && !r.user.isEmpty() ? "@" + r.user + " · " : "";
             sub.setText(handle + (r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
                     + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : guessOn && r.femaleGuess() ? "  ♀?" : ""));
-            if (covers != null) covers.load(r.cover, img, coverWidth());
+            if (covers != null) covers.load(r.cover, img, coverWidth(), artH);
             else { img.setTag(r.cover); img.setImageDrawable(null); }
         }
     }
