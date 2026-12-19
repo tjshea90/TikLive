@@ -17,7 +17,12 @@ public final class Prefs {
     public Prefs(Context c) { p = c.getApplicationContext().getSharedPreferences("tiklive", Context.MODE_PRIVATE); }
 
     public String mode() { return p.getString("mode", ""); }
-    public void setMode(String m) { p.edit().putString("mode", m).apply(); }
+    public void setMode(String m) {
+        SharedPreferences.Editor e = p.edit().putString("mode", m);
+        // A new install starts with "♀ first (♂ hidden)"; an existing one keeps the filter it had.
+        if (mode().isEmpty() && !p.contains("browseFilter")) e.putInt("browseFilter", 3);
+        e.apply();
+    }
 
     /** Largest short side of the picture to ask for: 360, 480, 720, 1080, or 0 for the best there is. */
     public int quality() { return p.getInt("quality", 720); }
@@ -120,12 +125,13 @@ public final class Prefs {
     // ---------------------------------------------------------------- marks (the owner's own labels; nothing leaves the tablet)
 
     public static final int NONE = 0, FEMALE = 1, MALE = 2;
-    private LinkedHashSet<String> female, male;
+    private LinkedHashSet<String> female, male, noAuto;
 
     private void loadMarks() {
         if (female != null) return;
         female = csv(p.getString("female", ""));
         male = csv(p.getString("male", ""));
+        noAuto = csv(p.getString("noAuto", ""));
     }
 
     private static LinkedHashSet<String> csv(String s) {
@@ -147,9 +153,12 @@ public final class Prefs {
         loadMarks();
         female.remove(u);
         male.remove(u);
+        noAuto.remove(u);
         if (mark == FEMALE) female.add(u);
         else if (mark == MALE) male.add(u);
-        p.edit().putString("female", String.join(",", female)).putString("male", String.join(",", male)).apply();
+        else if (noAuto.size() < 1000) noAuto.add(u);     // cleared: auto ♀ must not put the badge straight back
+        p.edit().putString("female", String.join(",", female)).putString("male", String.join(",", male))
+                .putString("noAuto", String.join(",", noAuto)).apply();
     }
 
     /** Marks many creators female at once ("Mark all visible ♀"), with one write. A male mark is left as it is. */
@@ -169,8 +178,15 @@ public final class Prefs {
      */
     public int effectiveMark(Room r) {
         int m = markOf(r.user);
-        if (m == NONE && r.gender == 2 && autoFemale()) return FEMALE;
+        if (m == NONE && r.gender == 2 && autoFemale() && !clearedByOwner(r.user)) return FEMALE;
         return m;
+    }
+
+    /** The owner cleared this creator's mark: TikTok's "female" no longer marks them by itself. */
+    public synchronized boolean clearedByOwner(String user) {
+        if (user == null || user.isEmpty()) return false;
+        loadMarks();
+        return noAuto.contains(user.toLowerCase(Locale.ROOT));
     }
 
     /** Off by default: count creators TikTok calls female as ♀ (TikTok rarely says; never overrides a mark). */

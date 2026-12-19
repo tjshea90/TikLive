@@ -47,7 +47,7 @@ final class BrowseView extends LinearLayout {
         default void onSort() { }
     }
 
-    private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first"};
+    private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first (♂ hidden)"};
 
     private final Prefs prefs;
     private final Listener listener;
@@ -66,6 +66,10 @@ final class BrowseView extends LinearLayout {
     private int seen;                             // lives the phone sent for this topic (live or not)
     private LinearLayout chips;
     private boolean end;                          // the phone had nothing more: no automatic asking until a reload
+    // Pages in a row that added no card the filter shows: up to three more are asked by themselves (a short grid has
+    // no scroll to trigger them), then the More button is left to the owner.
+    private int emptyPages;
+    static final int AUTO_MORE = 3;
     private final BaseAdapter adapter;
     private final GridView grid;
     private CoverLoader covers;
@@ -85,7 +89,7 @@ final class BrowseView extends LinearLayout {
 
         LinearLayout bar = new LinearLayout(c);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = Ui.text(c, "Browse", 20, Color.WHITE);
+        TextView title = Ui.text(c, "Browse", 16, Color.WHITE);     // 16: the five buttons fit beside it at 600 px, font 1.2
         title.setSingleLine(true);
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         filterBtn = Ui.pill(c, "", true);
@@ -112,6 +116,8 @@ final class BrowseView extends LinearLayout {
         buildChips();
         HorizontalScrollView chipScroll = new HorizontalScrollView(c);
         chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.setHorizontalFadingEdgeEnabled(true);           // the fade says more topics are off the edge
+        chipScroll.setFadingEdgeLength(Ui.dp(c, 24));
         chipScroll.addView(chips);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.topMargin = Ui.dp(c, 8);
@@ -200,7 +206,7 @@ final class BrowseView extends LinearLayout {
                 .setNegativeButton("Close", null).show();
     }
 
-    private static final String[] FILTER_TEXT = {"Hide creators marked ♂", "Only creators marked ♀", "Show everyone", "♀ first, then the rest"};
+    private static final String[] FILTER_TEXT = {"Hide creators marked ♂", "Only creators marked ♀", "Show everyone", "♀ first, then the rest (♂ hidden)"};
 
     private List<String> unmarkedShown() {
         List<String> out = new ArrayList<>();
@@ -253,6 +259,11 @@ final class BrowseView extends LinearLayout {
 
     private long score(String id) { Long v = topicScore.get(id); return v == null ? 0 : v; }
 
+    /** A page came that added nothing the filter shows: ask for the next by itself, three times at most in a row. */
+    static boolean shouldAskAgain(boolean addedVisible, boolean pageHadLives, boolean end, int emptyPagesSoFar) {
+        return !addedVisible && pageHadLives && !end && emptyPagesSoFar < AUTO_MORE;
+    }
+
     /** Records how busy a topic was: lives × 1e9 + viewers (only lives count first, viewers break ties). */
     static long scoreOf(List<Room> rooms) {
         long views = 0;
@@ -288,7 +299,7 @@ final class BrowseView extends LinearLayout {
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
 
-    void clear() { all.clear(); end = false; seen = 0; rebuild(); }
+    void clear() { all.clear(); end = false; seen = 0; emptyPages = 0; rebuild(); }
 
     /** The phone had no more lives for this topic: stop asking by itself (the More button still asks). */
     void setEnd(boolean e) { end = e; }
@@ -299,6 +310,7 @@ final class BrowseView extends LinearLayout {
         note = "";
         all.clear();
         end = false;
+        emptyPages = 0;
         seen = 0;
         rebuild();
         listener.onTopic(id);
@@ -310,6 +322,7 @@ final class BrowseView extends LinearLayout {
         String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         all.clear();
         end = false;
+        emptyPages = 0;
         seen = rooms.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);
         topicScore.put(prefs.browseTopic(), scoreOf(rooms));
@@ -326,8 +339,15 @@ final class BrowseView extends LinearLayout {
         int first = grid.getFirstVisiblePosition();
         String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         seen += rooms.size();
+        int before = shown.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
+        String topic = prefs.browseTopic();
+        topicScore.put(topic, Math.max(score(topic), scoreOf(new ArrayList<>(all.values()))));
         rebuild();
+        if (shouldAskAgain(shown.size() > before, !rooms.isEmpty(), end, emptyPages)) {
+            emptyPages++;
+            post(() -> { if (!loading && !end) listener.onMore(); });
+        } else if (shown.size() > before) emptyPages = 0;
         if (topKey != null) {
             for (int i = 0; i < shown.size(); i++) {
                 if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }

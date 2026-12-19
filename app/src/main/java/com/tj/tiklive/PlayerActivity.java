@@ -236,7 +236,8 @@ public final class PlayerActivity extends Activity {
         muteBtn.setContentDescription("Sound");
         next.setContentDescription("Next live");
         settings.setContentDescription("Settings");
-        for (Button x : new Button[]{browseBtn, forYou, search, favs, favBtn, muteBtn, chatBtn, next, settings}) {
+        // Next and ⚙ first: on the 600 px screen the bar scrolls, and these two must never be off its edge.
+        for (Button x : new Button[]{next, settings, browseBtn, forYou, search, favs, favBtn, muteBtn, chatBtn}) {
             x.setPadding(Ui.dp(this, 11), 0, Ui.dp(this, 11), 0);     // nine pills (the bar scrolls): a little tighter so they fit the 600 px screen
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMarginEnd(Ui.dp(this, 6));
@@ -244,6 +245,8 @@ public final class PlayerActivity extends Activity {
         }
         HorizontalScrollView hs = new HorizontalScrollView(this);
         hs.setHorizontalScrollBarEnabled(false);
+        hs.setHorizontalFadingEdgeEnabled(true);           // a fade at the edge says more buttons are there
+        hs.setFadingEdgeLength(Ui.dp(this, 24));
         hs.addView(bar);
         ov.addView(hs);
         overlay = ov;

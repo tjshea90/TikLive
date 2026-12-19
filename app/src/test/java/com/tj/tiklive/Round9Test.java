@@ -229,4 +229,13 @@ public class Round9Test {
         assertEquals(4, CoverLoader.capPixels(4000, 3000, 4));
         assertEquals(-1, CoverLoader.capPixels(100_000, 100_000, 1));
     }
+
+    @Test public void emptyPagesAskAgainThreeTimes() {
+        assertTrue(BrowseView.shouldAskAgain(false, true, false, 0));
+        assertTrue(BrowseView.shouldAskAgain(false, true, false, 2));
+        assertFalse(BrowseView.shouldAskAgain(false, true, false, 3));
+        assertFalse(BrowseView.shouldAskAgain(true, true, false, 0));     // the page showed something
+        assertFalse(BrowseView.shouldAskAgain(false, false, false, 0));   // the phone had nothing: no loop
+        assertFalse(BrowseView.shouldAskAgain(false, true, true, 0));
+    }
 }
