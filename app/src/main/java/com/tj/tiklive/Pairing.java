@@ -39,8 +39,19 @@ final class Pairing {
 
     /** Paths that act or reveal the log: they need the tablet's key header, which a plain link or form can never send. */
     static boolean needsKey(String path) {
-        return "/say".equals(path) || "/update".equals(path) || "/diag".equals(path) || "/chatprobe".equals(path) || "/openapp".equals(path);
+        return "/say".equals(path) || "/update".equals(path) || "/diag".equals(path) || "/chatprobe".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path);
     }
+
+    /**
+     * Paths that act as the owner (post chat as the signed-in account, install an update, open an app, show the
+     * sign-in code): only once the helper is locked to one tablet. A key alone is not enough, because an unlocked helper
+     * accepts any key, so any device on the hotspot could otherwise post as the owner.
+     */
+    static boolean needsLock(String path) {
+        return "/say".equals(path) || "/update".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path);
+    }
+
+    static final String LOCK_FIRST = "Lock the helper to your tablet first: on the phone open TikLive and press Lock the helper to my tablet.";
 
     /** 100.64.0.0/10: carrier-grade NAT, where some VPNs and tethering setups put the phone and the tablet. */
     static boolean isCgnat(byte[] a) {

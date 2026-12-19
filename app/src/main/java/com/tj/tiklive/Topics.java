@@ -88,31 +88,54 @@ final class Topics {
     /** The same test with the text already normalised ({@link #normText}) and lower-cased (a Room caches both). */
     static boolean matchesNorm(String id, String hay, String raw) {
         if (ALL.equals(id) || hay == null) return false;
-        List<String> needles, tags;
+        List<String> needles, tags, emo;
         synchronized (NEEDLES) {
             needles = NEEDLES.get(id);
             tags = TAGS.get(id);
+            emo = EMO.get(id);
             if (needles == null) {
                 needles = new ArrayList<>();
                 tags = new ArrayList<>();
                 for (String w : words(id)) {
                     String n = norm(w);
                     if (n.trim().length() > 0) needles.add(n);
-                    // "#catsoftiktok": a hashtag that starts with a one-word topic word also counts.
+                    // "#cat", "#cats", "#catsoftiktok": a hashtag of a one-word topic word (see tagMatches).
                     String t = w.trim();
                     if (t.length() >= 3 && t.indexOf(' ') < 0 && t.matches("[a-z0-9]+")) tags.add("#" + t);
                 }
-                for (String e : emojis(id)) tags.add(e);       // 🐱 in a title says "cats" as well as a word does
+                emo = emojis(id);                              // 🐱 in a title says "cats" as well as a word does
                 NEEDLES.put(id, needles);
                 TAGS.put(id, tags);
+                EMO.put(id, emo);
             }
         }
         for (String n : needles) if (hay.contains(n)) return true;
-        if (raw != null) for (String t : tags) if (raw.contains(t)) return true;
+        if (raw != null) {
+            for (String t : tags) if (tagMatches(raw, t)) return true;
+            for (String e : emo) if (raw.contains(e)) return true;
+        }
         return false;
     }
 
     private static final java.util.Map<String, List<String>> TAGS = new java.util.HashMap<>();
+    private static final java.util.Map<String, List<String>> EMO = new java.util.HashMap<>();
+    /** What may follow a topic word inside one hashtag and still mean the topic ("#catsoftiktok", not "#catering"). */
+    private static final java.util.Set<String> TAG_ENDS = new java.util.HashSet<>(java.util.Arrays.asList(
+            "s", "softiktok", "oftiktok", "tok", "lover", "lovers", "life", "mom", "dad", "live", "stream", "time"));
+
+    /** Whether {@code raw} has the hashtag {@code tag} ("#cat") whole, or followed only by one of {@link #TAG_ENDS}. */
+    static boolean tagMatches(String raw, String tag) {
+        int from = 0;
+        while (true) {
+            int i = raw.indexOf(tag, from);
+            if (i < 0) return false;
+            int j = i + tag.length();
+            int k = j;
+            while (k < raw.length() && Character.isLetterOrDigit(raw.charAt(k))) k++;
+            if (k == j || TAG_ENDS.contains(raw.substring(j, k))) return true;
+            from = j;
+        }
+    }
 
     /** The text as {@link #matchesNorm} wants it (lower case, words between single spaces). */
     static String normText(String t) { return t == null ? " " : norm(t); }
@@ -121,7 +144,7 @@ final class Topics {
     static List<String> emojis(String id) {
         String[] e;
         switch (id) {
-            case "cats": e = new String[]{"🐱", "🐈", "😺", "😸", "😻", "😽", "🐾"}; break;
+            case "cats": e = new String[]{"🐱", "🐈", "😺", "😸", "😻", "😽"}; break;     // 🐾 is any pet (Pets keeps it)
             case "gaming": e = new String[]{"🎮", "🕹"}; break;
             case "music": e = new String[]{"🎵", "🎶", "🎤", "🎸", "🎹", "🎧", "🎻", "🥁"}; break;
             case "dance": e = new String[]{"💃", "🕺"}; break;
@@ -152,12 +175,11 @@ final class Topics {
                 break;
             case "chat":
                 w = new String[]{"chatting", "just chatting", "come chat", "late night chat", "chill stream",
-                        "get ready with me", "grwm", "makeup", "outfit", "q&a", "cooking", "fitness", "singing",
-                        "dance", "talk with me", "bored"};
+                        "get ready with me", "grwm", "q&a", "talk with me", "bored", "lets talk", "storytime"};
                 break;
             case "gaming":
                 w = new String[]{"gaming", "gamer", "minecraft", "fortnite", "roblox", "valorant", "call of duty", "cod",
-                        "gta", "fifa", "ps5", "xbox", "playing", "gameplay"};
+                        "gta", "fifa", "ps5", "xbox", "gameplay"};
                 break;
             case "music":
                 w = new String[]{"music", "singing", "song", "songs", "guitar", "piano", "karaoke", "dj", "rap", "covers"};
@@ -170,7 +192,7 @@ final class Topics {
                         "tennis", "watch party"};
                 break;
             case "asmr":
-                w = new String[]{"asmr", "asmr live", "whisper", "tapping", "mouth sounds", "relaxing", "sleep"};
+                w = new String[]{"asmr", "asmr live", "whisper", "tapping", "mouth sounds", "relaxing", "asmr sleep"};
                 break;
             case "cooking":
                 w = new String[]{"cooking", "cook with me", "baking", "recipe", "kitchen", "mukbang", "food"};

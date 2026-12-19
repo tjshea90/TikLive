@@ -19,6 +19,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -54,14 +55,19 @@ import java.util.regex.Pattern;
  */
 public final class TikTokBridge {
     public static final String LIVE_URL = "https://www.tiktok.com/live";
-    static final String LOGIN_URL = "https://www.tiktok.com/login/phone-or-email/email";
+    /** TikTok's sign-in chooser (Google, QR code, phone / email / username, ...). */
+    static final String LOGIN_URL = "https://www.tiktok.com/login";
+    /** TikTok's "scan with the TikTok app" sign-in page (its QR code is shown on the tablet). */
+    static final String QR_URL = "https://www.tiktok.com/login/qrcode";
     /** A phone browser's name for the sign-in page only (TikTok's phone sign-in page is simpler and has the email form). */
     static final String MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
     private static final long IDLE_MS = 5 * 60 * 1000L;
     /** Kept lists (Browse) drop a live the helper has not seen for this long: most of them have ended by then. */
     static final long KEEP_MS = 30 * 60 * 1000L;
-    /** No list grows past this many lives (memory on the phone, and the tablet's grid). */
+    /** No list grows past this many lives (memory on the phone, and the tablet's grid); a full list drops its oldest. */
     static final int MAX_LIST = 1500;
+    /** The LIVE feed's kept list (Browse "All") may hold more: each live keeps only 4 streams now (Room.trimStreams). */
+    static final int MAX_FEED = 2500;
     /** Sign-in mode ends by itself after this long, so a forgotten sign-in never blocks the tablet for good. */
     static final long MANUAL_MS = 10 * 60 * 1000L;
     /** A topic whose searches loaded and came back empty is not searched again for this long (that topic only). */
@@ -104,6 +110,7 @@ public final class TikTokBridge {
     private volatile long manualUntil;  // the owner is signing in on the phone until then (0 = not)
     private final ThreadLocal<String> why = new ThreadLocal<>();          // "taken" / "failed": why this thread's list ended early
     private final LinkedHashSet<String> feedParams = new LinkedHashSet<>();  // names (never values) seen in TikTok's feed addresses
+    private final HashSet<String> srcLogged = new HashSet<>();   // the sources that gave rooms on the page open now (logged once)
 
     /** One Browse topic's pool: the lives found by its searches so far, and which search comes next. */
     private static final class Pool {
@@ -113,6 +120,7 @@ public final class TikTokBridge {
         long loadedAt, lastAdd, lastMore;
         int mores;                // times this source page was asked for more
         int okDone;               // sources of this round that loaded and were finished with (not lost, not timed out)
+        List<Room> snap;          // the sorted list handed out page by page (stable paging, as Browse "All")
     }
     // Most recently used last, so the pool in use is the last one dropped.
     private final LinkedHashMap<String, Pool> pools = new LinkedHashMap<>(16, 0.75f, true);
@@ -154,7 +162,7 @@ public final class TikTokBridge {
         s.setMediaPlaybackRequiresUserGesture(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
-        s.setSupportMultipleWindows(false);           // a sign-in "popup" opens in this page (checked like any other)
+        s.setSupportMultipleWindows(false);           // windows only in sign-in mode (signInSettings)
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.addJavascriptInterface(new Js(), "TLBridge");
@@ -166,18 +174,22 @@ public final class TikTokBridge {
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onCreateWindow(WebView v, boolean dialog, boolean user, Message m) {
-                return false;                         // no second window: nothing opens outside the checked page
+                // Only while the owner signs in by hand ("Continue with Google" opens a window): a window of its own
+                // over the sign-in page, without the helper's bridge. Never for the hidden page.
+                return manualBusy() && openPopup(v, m);
             }
         });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 String u = req.getUrl().toString();
-                if (LoginGuard.isBlockedProvider(u)) {
-                    Diag.log("sign-in page of " + LoginGuard.host(u) + " not opened (it refuses embedded pages)");
+                if (LoginGuard.isBlockedProvider(u, manualBusy())) {
+                    Diag.log("sign-in page of " + LoginGuard.host(u) + " not opened (not in sign-in mode)");
                     setNote(LoginGuard.BLOCKED_NOTE);
+                    signNote = LoginGuard.BLOCKED_NOTE;
                     return true;
                 }
+                if (LoginGuard.isProviderRefusal(u)) refused(u);
                 if (LoginGuard.isAppScheme(u)) {
                     Diag.log("app link not opened: " + u.substring(0, Math.min(40, u.length())));
                     return true;
@@ -188,6 +200,8 @@ public final class TikTokBridge {
             @Override
             public void onPageStarted(WebView v, String url, Bitmap icon) {
                 curUrl = url == null ? "" : url;
+                if (manualBusy()) Diag.log("sign-in page: " + LoginGuard.host(curUrl) + shortPath(curUrl));
+                if (LoginGuard.isProviderRefusal(curUrl)) refused(curUrl);
                 if (!docStart) v.evaluateJavascript(script, null);
             }
 
@@ -237,12 +251,13 @@ public final class TikTokBridge {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
                 String u = req.getUrl().toString();
-                if (req.isForMainFrame() && LoginGuard.isBlockedProvider(u)) {
+                if (req.isForMainFrame() && LoginGuard.isBlockedProvider(u, manualBusy())) {
                     // A navigation that slipped past shouldOverrideUrlLoading (a form post, a script): say why instead.
                     byte[] b = LoginGuard.blockedPageHtml().getBytes(StandardCharsets.UTF_8);
                     return new WebResourceResponse("text/html", "utf-8", new ByteArrayInputStream(b));
                 }
-                if (isMedia(u)) {
+                if (isMedia(u) && SystemClock.elapsedRealtime() >= mediaOkUntil) {
+                    mediaBlocked.incrementAndGet();
                     InputStream empty = new ByteArrayInputStream(new byte[0]);
                     return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", null, empty);
                 }
@@ -253,6 +268,108 @@ public final class TikTokBridge {
         web.layout(0, 0, 1280, 900);
         web.onResume();
         web.resumeTimers();
+    }
+
+    // ---------------------------------------------------------------- sign-in windows (sign-in mode only)
+
+    private final List<WebView> popups = new ArrayList<>();
+    private java.util.Set<String> savedAllowList;   // the X-Requested-With setting before sign-in mode (put back after)
+
+    /** A provider refused the page: say so on the phone (once per page) with what to do instead. */
+    private void refused(String url) {
+        Diag.log("sign-in refused by " + LoginGuard.host(url) + " (embedded page)");
+        setNote(LoginGuard.REFUSED_NOTE);
+        signNote = LoginGuard.REFUSED_NOTE;
+    }
+
+    /** What the phone screen says under the sign-in button (a block, a refusal), "" when nothing to say. */
+    private volatile String signNote = "";
+    public String signNote() { return signNote; }
+
+    private static String shortPath(String u) {
+        try { String p = new java.net.URI(u).getPath(); return p == null ? "" : p.length() > 40 ? p.substring(0, 40) : p; }
+        catch (Exception e) { return ""; }
+    }
+
+    /** Main thread: a sign-in window ("Continue with Google") over the sign-in page. False when it cannot be shown. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private boolean openPopup(WebView parentView, Message m) {
+        if (!(parentView.getParent() instanceof ViewGroup) || popups.size() >= 3) return false;
+        final WebView pop = new WebView(parentView.getContext());
+        WebSettings s = pop.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setUserAgentString(MOBILE_UA);
+        s.setSupportMultipleWindows(false);
+        noRequestedWith(s);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(pop, true);
+        pop.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                String u = req.getUrl().toString();
+                if (LoginGuard.isAppScheme(u)) return true;
+                if (LoginGuard.isBlockedProvider(u, manualBusy())) { setNote(LoginGuard.BLOCKED_NOTE); return true; }
+                return false;
+            }
+            @Override public void onPageStarted(WebView v, String url, Bitmap icon) {
+                Diag.log("sign-in window: " + LoginGuard.host(url) + shortPath(url));
+                if (LoginGuard.isProviderRefusal(url)) refused(url);
+            }
+        });
+        pop.setWebChromeClient(new WebChromeClient() {
+            @Override public void onCloseWindow(WebView w) { closePopup(w); }
+        });
+        ((ViewGroup) parentView.getParent()).addView(pop, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        popups.add(pop);
+        WebView.WebViewTransport t = (WebView.WebViewTransport) m.obj;
+        t.setWebView(pop);
+        m.sendToTarget();
+        Diag.log("sign-in window opened");
+        return true;
+    }
+
+    private void closePopup(WebView w) {
+        if (w == null || !popups.remove(w)) return;
+        ViewGroup p = (ViewGroup) w.getParent();
+        if (p != null) p.removeView(w);
+        w.destroy();
+        Diag.log("sign-in window closed");
+    }
+
+    private void closePopups() {
+        runOnMain(() -> { for (WebView w : new ArrayList<>(popups)) closePopup(w); });
+    }
+
+    /** No "X-Requested-With: com.tj.tiklive" header (some sign-in pages refuse app pages by it), where supported. */
+    private static void noRequestedWith(WebSettings s) {
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, Collections.emptySet());
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** Main thread: the page's settings for sign-in mode (on) or for the helper (off). */
+    private void signInSettings(boolean on) { signInSettings(on, true); }
+
+    /** {@code phoneLayout}: the phone browser's name (the email form); false keeps the desktop name (the QR page). */
+    private void signInSettings(boolean on, boolean phoneLayout) {
+        if (web == null) return;
+        WebSettings s = web.getSettings();
+        s.setUserAgentString(on && phoneLayout ? MOBILE_UA : Net.UA);
+        s.setSupportMultipleWindows(on);
+        s.setJavaScriptCanOpenWindowsAutomatically(on);
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                if (on) {
+                    if (savedAllowList == null) savedAllowList = new java.util.HashSet<>(WebSettingsCompat.getRequestedWithHeaderOriginAllowList(s));
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, Collections.emptySet());
+                } else if (savedAllowList != null) {
+                    WebSettingsCompat.setRequestedWithHeaderOriginAllowList(s, savedAllowList);
+                    savedAllowList = null;
+                }
+            }
+        } catch (Throwable e) { Diag.log("sign-in header setting: " + e); }
+        if (!on) closePopups();
     }
 
     /** Video the page would play: never downloaded here (the LIVE preview, and the For You videos a signed-in page shows). */
@@ -286,7 +403,8 @@ public final class TikTokBridge {
     private void load(String kind, String url) {
         runOnMain(() -> {
             ensureWeb();
-            synchronized (lock) { page = kind; }
+            synchronized (lock) { page = kind; srcLogged.clear(); }
+            mediaBlocked.set(0);
             state = "loading " + kind;
             Diag.log("helper opens " + TikTokBridge.shortUrl(url));
             web.loadUrl(url);
@@ -353,19 +471,119 @@ public final class TikTokBridge {
         touch();
         manualUntil = SystemClock.elapsedRealtime() + MANUAL_MS;
         setNote("");
+        signNote = "";
+        qrMode = false;
         runOnMain(() -> {
             ensureWeb();
-            web.getSettings().setUserAgentString(MOBILE_UA);
+            signInSettings(true);
         });
         loadOwned("login", LOGIN_URL);
         Diag.log("sign-in page opened on the phone");
+    }
+
+    private volatile boolean qrMode;                // sign-in mode was started by the tablet's QR sign-in
+
+    /** True while the tablet's "Sign in with the TikTok app" holds the page (sign-in mode for the QR code). */
+    public boolean qrMode() { return qrMode && manualBusy(); }
+
+    /**
+     * The tablet's "Sign in with the TikTok app": sign-in mode (10 minutes at most) with TikTok's QR sign-in page on
+     * the phone's own page, so scanning it with the TikTok app signs THIS page in (never the tablet).
+     */
+    public void openQrLogin() {
+        touch();
+        manualUntil = SystemClock.elapsedRealtime() + MANUAL_MS;
+        qrMode = true;
+        signNote = "";
+        synchronized (lock) { qrData = null; }
+        runOnMain(() -> {
+            ensureWeb();
+            signInSettings(true, false);
+        });
+        loadOwned("login", QR_URL);
+        Diag.log("QR sign-in page opened on the phone (for the tablet)");
+    }
+
+    /**
+     * Worker thread: the QR code on the open sign-in page as PNG bytes, waiting up to {@code waitMs}; when the page
+     * shows none, a picture of the whole page instead ({@code out[0]} says which). Null when neither could be made.
+     */
+    public byte[] qrImage(long waitMs, String[] out) {
+        long end = SystemClock.elapsedRealtime() + waitMs;
+        // Let the page load first (its code draws the QR code a moment after).
+        synchronized (lock) {
+            while (SystemClock.elapsedRealtime() < end && (state.startsWith("loading") || !"login".equals(page))) {
+                try { lock.wait(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+            }
+        }
+        for (int attempt = 0; attempt < 4 && SystemClock.elapsedRealtime() < end; attempt++) {
+            synchronized (lock) { qrData = null; }
+            js("window.__tlQr && window.__tlQr()");
+            long stop = Math.min(end, SystemClock.elapsedRealtime() + 2500);
+            String d;
+            synchronized (lock) {
+                while (qrData == null && SystemClock.elapsedRealtime() < stop) {
+                    try { lock.wait(200); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+                }
+                d = qrData;
+            }
+            if (d != null && !d.isEmpty()) {
+                int comma = d.indexOf(',');
+                try {
+                    out[0] = "code (" + qrWhat + ")";
+                    return android.util.Base64.decode(d.substring(comma + 1), android.util.Base64.DEFAULT);
+                } catch (Exception e) { Diag.log("QR code unreadable: " + e); }
+            }
+            try { Thread.sleep(1200); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+        }
+        out[0] = "page picture";
+        return pagePicture();
+    }
+
+    /** A picture of the phone's page (scaled to 640 wide), for when no QR element was found. Null if it fails. */
+    private byte[] pagePicture() {
+        final byte[][] res = new byte[1][];
+        final Object done = new Object();
+        final boolean[] fin = {false};
+        main.post(() -> {
+            try {
+                if (web != null && web.getWidth() > 0 && web.getHeight() > 0) {
+                    float k = 640f / web.getWidth();
+                    Bitmap b = Bitmap.createBitmap(640, Math.max(1, Math.round(web.getHeight() * k)), Bitmap.Config.RGB_565);
+                    android.graphics.Canvas c = new android.graphics.Canvas(b);
+                    c.drawColor(android.graphics.Color.WHITE);
+                    c.scale(k, k);
+                    web.draw(c);
+                    java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+                    b.compress(Bitmap.CompressFormat.PNG, 100, o);
+                    b.recycle();
+                    res[0] = o.toByteArray();
+                }
+            } catch (Throwable e) { Diag.log("page picture failed: " + e); }
+            synchronized (done) { fin[0] = true; done.notifyAll(); }
+        });
+        synchronized (done) {
+            long end = SystemClock.elapsedRealtime() + 4000;
+            while (!fin[0] && SystemClock.elapsedRealtime() < end) {
+                try { done.wait(200); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        return res[0];
+    }
+
+    /** "Reload sign-in page" on the phone (sign-in mode only). */
+    public void reloadLogin() {
+        if (!manualBusy()) return;
+        closePopups();
+        loadOwned("login", LOGIN_URL);
     }
 
     /** Done (or Cancel) on the phone: the page goes back to the helper, cookies are saved. Returns whether signed in. */
     public boolean finishLogin() {
         boolean was = manualUntil != 0;
         manualUntil = 0;
-        runOnMain(() -> { if (web != null) web.getSettings().setUserAgentString(Net.UA); });
+        qrMode = false;
+        runOnMain(() -> signInSettings(false));
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
         boolean in = signedIn();
         if (was) Diag.log("sign-in finished: " + (in ? "signed in" : "not signed in"));
@@ -380,7 +598,7 @@ public final class TikTokBridge {
         if (SystemClock.elapsedRealtime() < u) return true;
         manualUntil = 0;
         Diag.log("sign-in mode ended by itself after 10 minutes");
-        runOnMain(() -> { if (web != null) web.getSettings().setUserAgentString(Net.UA); });
+        runOnMain(() -> signInSettings(false));
         return false;
     }
 
@@ -393,21 +611,39 @@ public final class TikTokBridge {
         }
     }
 
-    /** Sign out: all of the page's cookies go (TikTok's and any other site's it visited). */
-    public void signOut() {
+    /**
+     * Sign out: all of the page's cookies go (TikTok's and any other site's it visited), saved once the removal has
+     * really finished; then the signed-in page itself is closed and its chat lines dropped. {@code done} runs on the
+     * main thread with whether a session is still there (false = signed out).
+     */
+    public void signOut(Runnable done) {
         runOnMain(() -> {
             try {
-                CookieManager.getInstance().removeAllCookies(null);
-                CookieManager.getInstance().flush();
-            } catch (Throwable ignored) { }
+                CookieManager.getInstance().removeAllCookies(removed -> {
+                    try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
+                    Diag.log("signed out of TikTok on the phone (cookies removed: " + removed + ", session left: " + signedIn() + ")");
+                    if (done != null) done.run();
+                });
+            } catch (Throwable e) {
+                Diag.log("sign out failed: " + e);
+                if (done != null) done.run();
+            }
         });
-        Diag.log("signed out of TikTok on the phone");
+        synchronized (lock) { chatLines.clear(); chatUser = ""; chatEpoch++; }
+        destroy();
     }
+
+    /** The page's address now (for the phone's "Done signing in" note). */
+    public String pageUrl() { return curUrl; }
 
     /** True while the page is on the phone's screen (Show TikTok page). */
     public boolean shown() { return web != null && web.getParent() != null; }
 
     public void destroy() {
+        closePopups();
+        // Requests waiting on the page end now (they see another "owner") instead of running to their deadline while
+        // holding the phone's wake lock.
+        synchronized (lock) { job++; lock.notifyAll(); }
         runOnMain(() -> {
             if (web != null) {
                 detach();
@@ -678,9 +914,41 @@ public final class TikTokBridge {
      * starts the searches over once all have been done. A first page that finds nothing after two searches that loaded
      * stops there. Returns what it has after about 8 s, or at the deadline.
      */
-    public List<Room> topic(String id, List<String> sources, int from, int n, long waitMs) {
+    public List<Room> topic(String id, List<String> sources, int from, int n, long waitMs, int sort) {
         enter();
-        try { return topicInner(id, sources, from, n, waitMs); } finally { leave(); }
+        try {
+            List<Room> walked = topicInner(id, sources, from, n, waitMs);
+            synchronized (lock) {
+                Pool pool = pools.get(id);
+                if (pool == null) return walked;
+                // The tablet pages through one fixed, sorted list: a live that ends or a new one found later never
+                // shifts the pages already handed out (the pool itself is a map in the order found).
+                if (from == 0 || pool.snap == null) pool.snap = extendSnap(null, pool.rooms.values(), sort);
+                else if (from + n > pool.snap.size()) pool.snap = extendSnap(pool.snap, pool.rooms.values(), sort);
+                return sub(pool.snap, from, n);
+            }
+        } finally { leave(); }
+    }
+
+    /**
+     * {@code snap} plus the live rooms of {@code all} not in it yet, those sorted among themselves by {@code sort}
+     * (null snap: all live rooms, sorted). Rooms already handed out keep their places. Pure, so it is unit-tested.
+     */
+    static List<Room> extendSnap(List<Room> snap, Iterable<Room> all, int sort) {
+        List<Room> out = snap == null ? new ArrayList<>() : snap;
+        Set<String> have = new HashSet<>();
+        for (Room r : out) have.add(r.key());
+        List<Room> add = new ArrayList<>();
+        for (Room r : all) if (r.isLive() && !have.contains(r.key())) add.add(r);
+        sortRooms(add, sort);
+        out.addAll(add);
+        return out;
+    }
+
+    /** A topic's first page may stop early (after 8 s) once it has a dozen lives (or the page's worth), not after one. */
+    static boolean firstPageEnough(int have, int from, int n, long elapsedMs) {
+        if (have <= from || elapsedMs <= 8000) return false;
+        return from > 0 || have - from >= Math.min(n, 12);
     }
 
     private List<Room> topicInner(String id, List<String> sources, int from, int n, long waitMs) {
@@ -701,6 +969,8 @@ public final class TikTokBridge {
                 if (pool.next >= sources.size()) pool.next = 0;   // all searched: go round again for new lives
                 if (!kind.equals(page)) pool.url = "";             // open a page now (if this topic's page is still up, go on with it)
                 pool.okDone = 0;
+            } else if (pool.snap != null && pool.snap.size() >= from + n) {
+                return sub(pool.snap, from, n);
             } else if (pool.rooms.size() >= from + n) {
                 return slice(pool.rooms, from, n);
             }
@@ -715,7 +985,8 @@ public final class TikTokBridge {
                 if (job != my) { why.set("taken"); break; }             // another request took the page
                 int have = pool.rooms.size();
                 if (have >= from + n) break;
-                if (have > from && now - start > 8000) break;          // some now beats more later
+                // Some now beats more later, but a first page waits for more than one search word's lives.
+                if (firstPageEnough(have, from, n, now - start)) break;
                 if (captcha) break;                                     // TikTok wants a check: the phone says so
                 // The page switches on the main thread a moment after load(): give it 3 s before calling it gone.
                 boolean lost = !kind.equals(page) && now - pool.loadedAt > 3000;
@@ -727,6 +998,10 @@ public final class TikTokBridge {
                 if (sourceDone) {
                     // Only a source that loaded and was asked for more counts toward "this topic's search is empty".
                     if (!pool.url.isEmpty() && finished && !lost && !failed) pool.okDone++;
+                    if (!pool.url.isEmpty()) {
+                        Diag.log("source done: " + shortQuery(pool.url) + " " + pool.rooms.size() + " in pool ("
+                                + (finished ? "finished" : timedOut ? "timeout" : lost ? "lost" : failed ? "failed" : "?") + ")");
+                    }
                     boolean emptyEnough = from == 0 && pool.rooms.isEmpty() && pool.okDone >= 2;
                     if (pool.next >= sources.size() || emptyEnough) {
                         done = true;
@@ -764,6 +1039,21 @@ public final class TikTokBridge {
         }
     }
 
+    /** ⟳ on the tablet: search this topic again now, even if its search came back empty a moment ago. */
+    public void clearSearchDead(String id) {
+        synchronized (lock) { if (searchDeadUntil.remove(id) != null) Diag.log("search for " + id + " tried again (⟳)"); }
+    }
+
+    /** A search page's address for the log: the path and its q= words only. */
+    static String shortQuery(String u) {
+        if (u == null) return "";
+        int q = u.indexOf("q=");
+        String base = shortUrl(u);
+        if (q < 0) return base;
+        int e = u.indexOf('&', q);
+        return base + "?" + (e < 0 ? u.substring(q) : u.substring(q, e));
+    }
+
     /** True for a few minutes after TikTok's search gave this topic nothing: it is then matched over the LIVE feed. */
     public boolean searchDead(String id) {
         synchronized (lock) {
@@ -772,7 +1062,7 @@ public final class TikTokBridge {
         }
     }
 
-    /** Where a topic's lives came from on its first page ("search", "live", "live-nomatch"), so later pages follow it. */
+    /** Where a topic's lives came from on its first page ("search" or "live"), so later pages follow it. */
     public String topicVia(String id) { synchronized (lock) { String v = topicVia.get(id); return v == null ? "" : v; } }
     public void setTopicVia(String id, String via) { synchronized (lock) { topicVia.put(id, via); } }
 
@@ -790,12 +1080,6 @@ public final class TikTokBridge {
             }
             return sub(m, from, n);
         } finally { leave(); }
-    }
-
-    /** The kept LIVE feed list from index {@code from} (no topic): a topic none of whose lives match shows these. */
-    public List<Room> keptFeed(int from, int n, long waitMs) {
-        enter();
-        try { return liveOnly(feedInner(from, n, waitMs, true, feedSize() == 0)); } finally { leave(); }
     }
 
     private List<Room> matchFeed(String id) {
@@ -871,13 +1155,19 @@ public final class TikTokBridge {
     /** Changes whenever the chat numbers start over (another creator, a fresh page, a restarted helper). */
     private int chatEpoch = new java.util.Random().nextInt(1 << 30);
     private String chatPage = "";        // what the page said about chat: "found", "none" or "" (not known yet)
+    private volatile String wsText = "";  // the chat socket's counters (bridge.js), for /diag and the chat test
+    /** Video is let through (not blocked) until then: only for "Chat test with video", 25 s at most. */
+    private volatile long mediaOkUntil;
+    private final AtomicInteger mediaBlocked = new AtomicInteger();   // video requests blocked on the page open now
+    private String qrData;                // the sign-in QR code the page found (bridge.js __tlQr), null while waiting
+    private String qrWhat = "";
     private String sayResult;
 
     /** What {@link #chat} answers besides the lines. */
     static final class ChatState {
         int seq, epoch;
         boolean open;
-        String state = "";      // loading / waiting / none / busy / check / signin
+        String state = "";      // loading / waiting / none / busy / check / signin / error
     }
 
     /**
@@ -885,7 +1175,13 @@ public final class TikTokBridge {
      * {@code waitMs} for lines after {@code since}. Never takes the page from a list request that is running, nor from
      * the owner signing in.
      */
-    public List<ChatLine> chat(String user, int since, long waitMs, ChatState out) {
+    public List<ChatLine> chat(String user, int since, long waitMs, ChatState out) { return chat(user, since, -1, waitMs, out); }
+
+    /**
+     * {@code tabletEpoch}: the numbering {@code since} belongs to (-1: not said, an older tablet). When it is not this
+     * page's numbering, {@code since} means nothing here, so the held history is sent from the start.
+     */
+    public List<ChatLine> chat(String user, int since, int tabletEpoch, long waitMs, ChatState out) {
         boolean open;
         synchronized (lock) {
             lastUse = SystemClock.elapsedRealtime();      // chat polling keeps the page from idling out
@@ -899,14 +1195,15 @@ public final class TikTokBridge {
             }
             if (!open) { chatLines.clear(); chatEpoch++; chatPage = ""; }   // a fresh page: fresh numbers
         }
-        if (!open) loadOwned("user:" + user, "https://www.tiktok.com/@" + Net.enc(user) + "/live");
+        int my = !open ? loadOwned("user:" + user, "https://www.tiktok.com/@" + Net.enc(user) + "/live") : jobNow();
         long end = SystemClock.elapsedRealtime() + waitMs;
         synchronized (lock) {
             int ep = chatEpoch;
-            int from = since;
+            int from = tabletEpoch >= 0 && tabletEpoch != chatEpoch ? 0 : since;
             // A "since" beyond the newest number belongs to an earlier helper: answer at once (the new epoch tells the
-            // tablet to start over) instead of waiting for numbers that will take long to come.
-            while (chatSeq == from && ep == chatEpoch && SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
+            // tablet to start over) instead of waiting for numbers that will take long to come. A list request that
+            // takes the page ends the wait too (the tablet then hears "busy" at once, not after 10 s).
+            while (chatSeq == from && ep == chatEpoch && job == my && SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
                 try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
             }
             List<ChatLine> res = new ArrayList<>();
@@ -915,6 +1212,7 @@ public final class TikTokBridge {
             out.epoch = chatEpoch;
             out.open = ("user:" + user).equals(page);
             out.state = !out.open ? "busy" : captcha ? "check" : state.startsWith("loading") ? "loading"
+                    : state.startsWith("error") ? "error"
                     : "none".equals(chatPage) && chatLines.isEmpty() ? "none" : "waiting";
             return res;
         }
@@ -953,7 +1251,23 @@ public final class TikTokBridge {
 
     /** How many lines are held (for /diag). */
     public String chatText() {
-        synchronized (lock) { return "chat: " + chatLines.size() + " lines for " + chatUser + " (page says " + (chatPage.isEmpty() ? "?" : chatPage) + "), note: " + lastNote; }
+        synchronized (lock) {
+            return "chat: " + chatLines.size() + " lines for " + chatUser + " (page says " + (chatPage.isEmpty() ? "?" : chatPage) + "), note: " + lastNote
+                    + "\nchat socket: " + (wsText.isEmpty() ? "none opened yet" : wsText) + "; video requests blocked on this page: " + mediaBlocked.get();
+        }
+    }
+
+    /** The chat socket's counters ("ws opened 1, frames 40, chat 12, dom 0"), "" before any. */
+    public String wsText() { return wsText; }
+    public int mediaBlocked() { return mediaBlocked.get(); }
+
+    /** The next chat request opens the live page afresh (the video test needs a load with video allowed). */
+    public void reloadLivePageNext() { synchronized (lock) { if (page.startsWith("user:")) page = ""; } }
+
+    /** "Chat test with video": the page may load its video for {@code ms} (to see whether chat needs it). */
+    public void allowMediaFor(long ms) {
+        mediaOkUntil = SystemClock.elapsedRealtime() + Math.min(ms, 25_000L);
+        Diag.log("video allowed on the phone's page for " + Math.min(ms, 25_000L) / 1000 + " s (chat test)");
     }
 
     public String lastNote() { synchronized (lock) { return lastNote; } }
@@ -1021,30 +1335,53 @@ public final class TikTokBridge {
             int added = 0, total;
             try {
                 JSONArray a = new JSONArray(json);
+                boolean firstFromSrc;
                 synchronized (lock) {
                     long now = SystemClock.elapsedRealtime();
                     Pool pool = page.startsWith("topic:") ? pools.get(page.substring(6)) : null;
+                    boolean searchPage = pool != null || page.startsWith("search:");
+                    // A search page also loads TikTok's LIVE feed (its side bar, its preview): those lives are not
+                    // search results and must not fill a topic with unrelated lives.
+                    if (!acceptSource(page, src)) return;
                     boolean toFeed = "live".equals(page) && (src == null || !src.contains("search"));
                     LinkedHashMap<String, Room> target = pool != null ? pool.rooms : toFeed ? feed
                             : page.startsWith("search:") ? searchFound : found;
+                    int cap = target == feed ? MAX_FEED : MAX_LIST;
                     for (int i = 0; i < a.length(); i++) {
                         Room r = Room.parseAny(a.optJSONObject(i));
                         if (r == null) continue;
-                        if (r.status == 4) { target.remove(r.key()); continue; }   // ended: out of the list now
+                        if (r.status == 4) {
+                            // Ended. The profile map drops it; the paged lists keep the entry, marked ended and without
+                            // streams, so later pages do not shift (the tablet drops status 4; prune removes it later).
+                            Room old = target.get(r.key());
+                            if (old != null) {
+                                if (target == found) target.remove(r.key());
+                                else { old.status = 4; old.streams.clear(); }
+                            }
+                            continue;
+                        }
+                        // A search answer's room (owner, id, title) often has no status and no streams: a search on
+                        // LIVE only lists lives, so it counts as live; the tablet looks its streams up when tapped.
+                        if (searchPage) liveBySearch(r);
                         if (!r.isLive()) continue;              // the tablet could not show it either (one rule: Room.isLive)
                         r.seenAt = now;
+                        if (target != found) r.trimStreams();   // the tablet's first choices only (memory; /room has them all)
                         Room old = target.get(r.key());
                         if (old == null) {
-                            if (target.size() >= MAX_LIST) continue;
+                            // Full: the oldest entry makes room (it is the most likely to have ended), so new lives still come in.
+                            if (target.size() >= cap) evictOldest(target);
                             target.put(r.key(), r);
                             added++;
                         } else if (r.hasStreams() || !old.hasStreams()) target.put(r.key(), merge(old, r));
-                        else { old.seenAt = now; if (r.viewers >= 0) old.viewers = r.viewers; if (old.cover.isEmpty()) old.cover = r.cover; }   // keep its streams, take the new count
+                        else { old.seenAt = now; if (r.status != 0) old.status = r.status; if (r.viewers >= 0) old.viewers = r.viewers; if (old.cover.isEmpty()) old.cover = r.cover; }   // keep its streams, take the new count
                     }
                     if (pool != null && added > 0) pool.lastAdd = now;
                     total = target.size();
+                    String name = shortUrl(src);
+                    firstFromSrc = added > 0 && srcLogged.size() < 40 && srcLogged.add(name);
                     lock.notifyAll();
                 }
+                if (firstFromSrc) Diag.log("rooms on " + pageName() + " from source " + shortUrl(src));
                 if (added > 0) Diag.log("+" + added + " lives from " + shortUrl(src) + " (" + total + " in list)");
             } catch (Exception e) {
                 Diag.log("could not read rooms from " + shortUrl(src) + ": " + e);
@@ -1093,6 +1430,25 @@ public final class TikTokBridge {
             } catch (Exception e) {
                 Diag.log("could not read feed paging: " + e);
             }
+        }
+
+        /** The chat socket's counters (bridge.js, at most every 10 s and only when they changed). */
+        @JavascriptInterface
+        public void wsStats(String text) {
+            if (!trusted() || text == null) return;
+            String t = text.length() > 160 ? text.substring(0, 160) : text;
+            if (t.equals(wsText)) return;
+            wsText = t;
+            Diag.log("chat socket: " + t);
+        }
+
+        /** The sign-in QR code bridge.js found ("" when none), and what it was (canvas, img, svg, none). */
+        @JavascriptInterface
+        public void qr(String data, String what) {
+            if (!trusted()) return;
+            String d = data == null || !data.startsWith("data:image/") || data.length() > 400_000 ? "" : data;
+            synchronized (lock) { qrData = d; qrWhat = what == null ? "" : (what.length() > 30 ? what.substring(0, 30) : what); lock.notifyAll(); }
+            Diag.log("sign-in code on the page: " + (d.isEmpty() ? "not found (" + qrWhat + ")" : qrWhat + ", " + d.length() / 1024 + " KB"));
         }
 
         /** A short finding from the page, logged when it changes (for example whether a live page shows chat). */
@@ -1147,7 +1503,9 @@ public final class TikTokBridge {
             if (nick.length() > 30) nick = nick.substring(0, 30);
             if (text.length() > 200) text = text.substring(0, 200);
             synchronized (lock) {
-                for (ChatLine l : chatLines) if (l.nick.equals(nick) && l.text.equals(text)) { if (chatSeq - l.seq < 40) return; }
+                // The same name and text within the last 10 lines is the same message read twice (the page's list and
+                // its socket both carry it); older repeats are real (people do say "hi" again).
+                for (ChatLine l : chatLines) if (l.nick.equals(nick) && l.text.equals(text)) { if (chatSeq - l.seq < 10) return; }
                 chatLines.addLast(new ChatLine(++chatSeq, nick, text));
                 while (chatLines.size() > CHAT_KEEP) chatLines.removeFirst();
                 chatPage = "found";
@@ -1157,9 +1515,35 @@ public final class TikTokBridge {
 
         @JavascriptInterface
         public void reply(String id, int status, String body) {
+            if (!trusted()) return;
             if (status != 200) Diag.log("feed repeat answered " + status);
         }
     }
+
+    /**
+     * Whether rooms that came from {@code src} belong on the page open now: a topic or search page takes no LIVE-feed
+     * answers (TikTok's search page loads the feed too). Pure, so it is unit-tested.
+     */
+    static boolean acceptSource(String page, String src) {
+        boolean searchPage = page != null && (page.startsWith("topic:") || page.startsWith("search:"));
+        if (!searchPage) return true;
+        return src == null || !FEED_SRC.matcher(src).find();
+    }
+
+    private static final Pattern FEED_SRC = Pattern.compile("webcast[^?]*feed", Pattern.CASE_INSENSITIVE);
+
+    /** A room from a search answer with a room id and a creator but no status and no streams: live (search lists lives). */
+    static void liveBySearch(Room r) {
+        if (r.status == 0 && !r.hasStreams() && !r.roomId.isEmpty() && !r.user.isEmpty()) r.status = 2;
+    }
+
+    /** Drops the first (oldest) entry of a full list. Call holding {@code lock}. */
+    static void evictOldest(LinkedHashMap<String, Room> m) {
+        java.util.Iterator<String> it = m.keySet().iterator();
+        if (it.hasNext()) { it.next(); it.remove(); }
+    }
+
+    private String pageName() { synchronized (lock) { return page.isEmpty() ? "(no page)" : page; } }
 
     /** A newer copy of a room: what it lacks (names, title, count, streams, cover) comes from the older one. */
     static Room merge(Room old, Room fresh) {

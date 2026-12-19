@@ -162,7 +162,7 @@ public class Round8Test {
         assertTrue(PlayerActivity.bufferFor(0)[1] > PlayerActivity.bufferFor(2)[1]);
         assertEquals("", PlayerActivity.viaNote("search", "Cats"));
         assertTrue(PlayerActivity.viaNote("live-nomatch", "Cats").contains("No live matched Cats"));
-        assertTrue(PlayerActivity.chatStateText("none", 0).contains("no chat"));
-        assertEquals("Chat", PlayerActivity.chatStateText("waiting", 3));
+        assertTrue(PlayerActivity.chatStateText("none", 0).contains("no messages"));
+        assertTrue(PlayerActivity.chatStateText("waiting", 3).startsWith("Chat"));
     }
 }

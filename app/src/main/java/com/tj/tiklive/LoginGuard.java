@@ -3,15 +3,17 @@ package com.tj.tiklive;
 import java.util.Locale;
 
 /**
- * Phone: what the hidden TikTok page may open. Google, Apple and Facebook refuse to sign anyone in inside an embedded
- * page (the owner's photo showed Google's "This browser or app may not be secure"), so those pages are never opened;
- * the page says to use email, username or phone instead. App links (snssdk..., intent://) are not opened either.
- * Pure Java, so it is unit-tested.
+ * Phone: what the hidden TikTok page may open. Outside sign-in, Google, Apple and Facebook sign-in pages are never
+ * opened (the hidden page has no business there). While the owner signs in by hand on the phone (sign-in mode, 10
+ * minutes at most), they are allowed, so "Continue with Google" can be chosen; Google may still refuse an embedded
+ * page ("This browser or app may not be secure"), which {@link #isProviderRefusal} spots so the phone can say so and
+ * offer the QR code instead. App links (snssdk..., intent://) are never opened. Pure Java, so it is unit-tested.
  */
 final class LoginGuard {
     private LoginGuard() {}
 
-    static final String BLOCKED_NOTE = "Google, Apple and Facebook block sign-in inside apps. Use email, username or phone instead.";
+    static final String BLOCKED_NOTE = "Google, Apple and Facebook sign-in pages open only in sign-in mode: on the phone press Sign in to TikTok first.";
+    static final String REFUSED_NOTE = "Google refused this page (it does not allow sign-in inside apps). Use the QR code (tablet ⚙ › Sign in with the TikTok app) or email.";
 
     static String host(String url) {
         if (url == null) return "";
@@ -32,7 +34,20 @@ final class LoginGuard {
         }
     }
 
-    /** A third-party sign-in page that refuses embedded pages. */
+    /** Whether {@code url} is kept from opening now: a provider page, unless the owner is signing in ({@code signingIn}) over https. */
+    static boolean isBlockedProvider(String url, boolean signingIn) {
+        if (signingIn && url != null && url.trim().toLowerCase(Locale.ROOT).startsWith("https://")) return false;
+        return isBlockedProvider(url);
+    }
+
+    /** The page a provider shows when it refuses an embedded browser (Google's "disallowed_useragent", "signin/rejected"). */
+    static boolean isProviderRefusal(String url) {
+        if (url == null) return false;
+        String l = url.toLowerCase(Locale.ROOT);
+        return l.contains("disallowed_useragent") || l.contains("/signin/rejected") || l.contains("error=disallowed");
+    }
+
+    /** A third-party sign-in page (Google, Apple, Facebook, X). */
     static boolean isBlockedProvider(String url) {
         String h = host(url);
         if (h.isEmpty()) return false;
@@ -68,7 +83,7 @@ final class LoginGuard {
     /** The small page shown instead of a blocked provider (in case a navigation slipped past the URL check). */
     static String blockedPageHtml() {
         return "<html><body style='font-family:sans-serif;padding:24px;background:#000;color:#fff'><h3>Sign-in blocked</h3><p>"
-                + BLOCKED_NOTE + "</p><p>Press Back, then choose <b>Use phone / email / username</b>.</p></body></html>";
+                + BLOCKED_NOTE + "</p><p>Press Back, then choose <b>Use phone / email / username</b>, or start sign-in mode on the phone.</p></body></html>";
     }
 
     /** A signed-in TikTok session leaves a sessionid cookie. */

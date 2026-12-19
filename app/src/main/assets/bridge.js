@@ -8,6 +8,42 @@
   var B = window.TLBridge;
   if (!B) return;
 
+  // ---- sign-in with the TikTok app: the QR code TikTok's own login page shows (tiktok.com/login/qrcode) ----
+  // Finds the biggest square-ish canvas / img / svg on the page and hands it to Java as a PNG data address
+  // (B.qr(data, what)); "" when there is none. Defined before the sign-in pages return below.
+  window.__tlQr = function () {
+    function send(d, what) { try { B.qr(String(d || ''), String(what || '')); } catch (e) {} }
+    try {
+      var best = null, bestA = 0, els = document.querySelectorAll('canvas, img, svg');
+      for (var i = 0; i < els.length; i++) {
+        var r = els[i].getBoundingClientRect(), w = r.width, h = r.height;
+        if (w < 80 || h < 80 || Math.abs(w - h) > Math.max(w, h) * 0.2) continue;
+        if (w * h > bestA) { bestA = w * h; best = els[i]; }
+      }
+      if (!best) { send('', 'none'); return; }
+      var tag = best.tagName.toLowerCase();
+      if (tag === 'canvas') { send(best.toDataURL('image/png'), 'canvas'); return; }
+      var src = tag === 'img' ? best.currentSrc || best.src
+        : 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(best));
+      var im = new Image();
+      im.onload = function () {
+        try {
+          var c = document.createElement('canvas'), n = Math.max(160, Math.min(512, im.naturalWidth || 256));
+          c.width = n; c.height = n;
+          var g = c.getContext('2d');
+          g.fillStyle = '#fff'; g.fillRect(0, 0, n, n);
+          g.drawImage(im, 0, 0, n, n);
+          send(c.toDataURL('image/png'), tag);
+        } catch (e) { send('', tag + ' unreadable'); }
+      };
+      im.onerror = function () { send('', tag + ' failed'); };
+      im.src = src;
+    } catch (e) { send('', 'error'); }
+  };
+
+  // Sign-in pages: nothing to read there, so none of the hooks below (no fetch wrapper on the owner's sign-in).
+  if (/^\/login/.test(location.pathname)) return;
+
   function isRoom(o) {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
     if (o.stream_url && typeof o.stream_url === 'object') return true;
@@ -110,13 +146,127 @@
   };
 
 
+  // ---- live chat from TikTok's own chat socket (the main source; the page's chat list below is the fallback) ----
+  // The live page gets its chat over a WebSocket as protobuf frames. Field numbers are from the public
+  // TikTok-Live-Connector schema (NOT verified against the real page here): push frame payload_type=7 ("msg") and
+  // payload=8 (gzip when it starts 1f 8b); the response's messages=1, each {method=1, payload=2}; a
+  // "WebcastChatMessage" has user=2 {nickname=3, unique_id=38} and comment=3. Only counters go to the log.
+  var ws = { opened: 0, frames: 0, chat: 0, dom: 0, gz: 0, said: '', sec: 0, inSec: 0 };
+  function wsSay(force) {
+    var t = 'ws opened ' + ws.opened + ', frames ' + ws.frames + ', chat ' + ws.chat + ', dom ' + ws.dom + (ws.gz ? ', gzip skipped ' + ws.gz : '');
+    if (t === ws.said && !force) return;
+    ws.said = t;
+    try { B.wsStats(t); } catch (e) {}
+  }
+  setInterval(function () { if (ws.opened) wsSay(false); }, 10000);
+
+  function pb(buf) {                       // [field, wire, value] triples; value: a number or a byte view
+    var out = [], i = 0, n = buf.length;
+    function varint() {
+      var v = 0, mul = 1, b;
+      do { if (i >= n) return -1; b = buf[i++]; if (mul < 9007199254740992) v += (b & 0x7f) * mul; mul *= 128; } while (b & 0x80);
+      return v;
+    }
+    while (i < n) {
+      var key = varint();
+      if (key < 0) break;
+      var f = Math.floor(key / 8), w = key % 8;
+      if (w === 0) { var v = varint(); if (v < 0) break; out.push([f, 0, v]); }
+      else if (w === 2) { var len = varint(); if (len < 0 || i + len > n) break; out.push([f, 2, buf.subarray(i, i + len)]); i += len; }
+      else if (w === 1) i += 8;
+      else if (w === 5) i += 4;
+      else break;
+    }
+    return out;
+  }
+  var utf8 = window.TextDecoder ? new TextDecoder('utf-8') : null;
+  function str(b) { try { return utf8 ? utf8.decode(b) : ''; } catch (e) { return ''; } }
+
+  function wsChat(body) {
+    var f = pb(body), nick = '', uid = '', text = '';
+    for (var i = 0; i < f.length; i++) {
+      if (f[i][0] === 3 && f[i][1] === 2) text = str(f[i][2]);
+      else if (f[i][0] === 2 && f[i][1] === 2) {
+        var u = pb(f[i][2]);
+        for (var j = 0; j < u.length; j++) {
+          if (u[j][1] !== 2) continue;
+          if (u[j][0] === 3) nick = str(u[j][2]);
+          else if (u[j][0] === 38) uid = str(u[j][2]);
+        }
+      }
+    }
+    if (!text) return;
+    ws.chat++;
+    try { B.chat(nick || uid, text); } catch (e) {}
+  }
+
+  function wsResponse(p) {
+    var f = pb(p);
+    for (var i = 0; i < f.length; i++) {
+      if (f[i][0] !== 1 || f[i][1] !== 2) continue;
+      var m = pb(f[i][2]), method = '', body = null;
+      for (var j = 0; j < m.length; j++) {
+        if (m[j][0] === 1 && m[j][1] === 2) method = str(m[j][2]);
+        else if (m[j][0] === 2 && m[j][1] === 2) body = m[j][2];
+      }
+      if (body && method === 'WebcastChatMessage') wsChat(body);
+    }
+  }
+
+  function wsFrame(u8) {
+    var f = pb(u8), type = '', payload = null;
+    for (var i = 0; i < f.length; i++) {
+      if (f[i][1] !== 2) continue;
+      if (f[i][0] === 7) type = str(f[i][2]);
+      else if (f[i][0] === 8) payload = f[i][2];
+    }
+    if (!payload || (type && type !== 'msg')) return;
+    if (payload.length > 2 && payload[0] === 0x1f && payload[1] === 0x8b) {
+      if (!window.DecompressionStream) { ws.gz++; return; }
+      new Response(new Blob([payload]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+        .then(function (b) { try { wsResponse(new Uint8Array(b)); } catch (e) {} }, function () {});
+    } else wsResponse(payload);
+  }
+
+  function wsMessage(d) {
+    if (!/\/@[^/]+\/live/.test(location.pathname)) return;      // chat is read on a creator's live page only
+    var now = Math.floor(Date.now() / 1000);
+    if (now !== ws.sec) { ws.sec = now; ws.inSec = 0; }
+    if (++ws.inSec > 30) return;                                   // at most 30 frames a second are decoded
+    ws.frames++;
+    try {
+      if (d instanceof ArrayBuffer) wsFrame(new Uint8Array(d));
+      else if (d && typeof d.arrayBuffer === 'function') d.arrayBuffer().then(function (b) { try { wsFrame(new Uint8Array(b)); } catch (e) {} }, function () {});
+    } catch (e) {}
+  }
+
+  var OWS = window.WebSocket;
+  if (OWS) {
+    var W = function (url, protocols) {
+      var sock = protocols === undefined ? new OWS(url) : new OWS(url, protocols);
+      try {
+        if (/webcast|\/im\//i.test(String(url))) {
+          ws.opened++;
+          var host = String(url).replace(/^wss?:\/\//, '').split(/[/?]/)[0];
+          try { B.note('ws opened ' + host); } catch (e) {}
+          wsSay(true);
+          sock.addEventListener('message', function (e) { wsMessage(e.data); });
+        }
+      } catch (e) {}
+      return sock;                         // returned from "new W(...)": the page gets the real socket
+    };
+    W.prototype = OWS.prototype;
+    W.CONNECTING = 0; W.OPEN = 1; W.CLOSING = 2; W.CLOSED = 3;
+    window.WebSocket = W;
+  }
+
   // ---- live chat, read from the page's own chat list (the page decides what it shows signed out or signed in) ----
   // The selectors are guesses (TikTok's real chat DOM was never seen from here). With none matching, the phone log gets
   // the chat-like class / data-e2e NAMES on the page (never message text), so they can be pinned next round.
   var CHAT_SEL = '[data-e2e="chat-message"], [data-e2e*="chat-message"], [data-e2e*="chat-item"], [data-e2e*="comment-item"], '
     + '[class*="DivChatMessage"], [class*="ChatMessage"], [class*="chat-message"], [class*="ChatItem"], [class*="CommentItem"], '
     + '[class*="Chat"][class*="Item"]';
-  var chatSeen = null, chatTimer = 0, chatObs = null, chatScope = null, chatLoggedZero = false, chatSaidFound = false;
+  var chatSeen = null, chatTimer = 0, chatObs = null, chatScope = null, chatLoggedZero = false, chatSaidFound = false, chatPoll = 0;
 
   function chatText(el, q) {
     var n = el.querySelector(q);
@@ -130,7 +280,6 @@
     var els = (chatScope && chatScope !== document.body ? chatScope : document).querySelectorAll(CHAT_SEL), found = 0;
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
-      if (chatSeen.has(el)) continue;
       // The same line can match through a parent: take the innermost match only. Never the box one types in.
       if (el.querySelector(CHAT_SEL)) continue;
       if (el.isContentEditable || el.querySelector('[contenteditable="true"], input, textarea')) continue;
@@ -138,10 +287,14 @@
       var body = chatText(el, '[data-e2e*="content"], [data-e2e*="comment-text"], [class*="Content"], [class*="Comment"], [class*="comment"]');
       var all = (el.textContent || '').replace(/\s+/g, ' ').trim();
       if (!body) body = nick && all.indexOf(nick) === 0 ? all.slice(nick.length).replace(/^[\s:\uFF1A-]+/, '') : all;
-      // Seen only once it had text: a line whose text fills in a moment later is read then, not lost.
+      // Seen only once it had text: a line whose text fills in a moment later is read then, not lost. A row the page
+      // re-uses for a newer message (its text changed) is read again.
       if (!body) continue;
-      chatSeen.add(el);
+      var key = nick + '\u0001' + body;
+      if (chatSeen.get(el) === key) continue;
+      chatSeen.set(el, key);
       found++;
+      ws.dom++;
       try { B.chat(nick, body); } catch (e) {}
     }
     if (found && !chatSaidFound) {
@@ -159,13 +312,18 @@
     if (chatObs) chatObs.disconnect();
     chatScope = node;
     chatObs = new MutationObserver(function () { if (!chatTimer) chatTimer = setTimeout(chatScan, 1500); });
-    chatObs.observe(node, { childList: true, subtree: true });
+    chatObs.observe(node, { childList: true, subtree: true, characterData: true });
   }
 
   function chatStart() {
-    if (!chatSeen) chatSeen = new WeakSet();
+    if (!chatSeen) chatSeen = new WeakMap();
     if (!chatObs && document.body) watch(document.body);
     chatScan();
+    // A look every 5 s as well (a list that swaps whole rows can slip past the observer); it ends when the page leaves the live.
+    if (!chatPoll) chatPoll = setInterval(function () {
+      if (!/\/@[^/]+\/live/.test(location.pathname)) { clearInterval(chatPoll); chatPoll = 0; return; }
+      try { chatScan(); } catch (e) {}
+    }, 5000);
     // Nothing found: say so (the tablet shows "this live shows no chat"), and once which chat-like names the page
     // uses (names only, never message text), so the selectors above can be fixed from the phone's log.
     if (!chatLoggedZero && !document.querySelector(CHAT_SEL)) {
@@ -202,11 +360,24 @@
       else { var set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value'); if (set && set.set) set.set.call(box, text); else box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); }
       var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
       box.dispatchEvent(new KeyboardEvent('keydown', ev));
+      box.dispatchEvent(new KeyboardEvent('keypress', ev));
       box.dispatchEvent(new KeyboardEvent('keyup', ev));
+      function left() { return (box.isContentEditable ? (box.textContent || '') : (box.value || '')).trim(); }
       setTimeout(function () {
-        var left = box.isContentEditable ? (box.textContent || '') : (box.value || '');
-        say(left.trim() === '' ? 'sent' : 'typed');
-      }, 900);
+        if (left() === '') { try { B.note('chat send route: enter'); } catch (e) {} say('sent'); return; }
+        // Enter did not send: press the page's own send button next to the box (the nearest one up the tree).
+        var btn = null, up = box;
+        for (var k = 0; k < 6 && up && !btn; k++) {
+          up = up.parentElement;
+          if (up) btn = up.querySelector('[data-e2e*="post"], [data-e2e*="send"], button[type="submit"], [aria-label*="send" i], [class*="SendButton"], [class*="PostButton"]');
+        }
+        if (btn) { try { btn.click(); } catch (e) {} }
+        setTimeout(function () {
+          var ok = left() === '';
+          try { B.note('chat send route: ' + (btn ? 'button' : 'no button') + (ok ? ' (sent)' : ' (not sent)')); } catch (e) {}
+          say(ok ? 'sent' : 'typed');
+        }, 900);
+      }, 500);
     } catch (e) { say('failed'); }
   };
 

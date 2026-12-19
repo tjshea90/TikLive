@@ -100,6 +100,10 @@ public final class PlayerActivity extends Activity {
     private long bufferingSince;
     private long sourceAt;                  // when the current source started (for the first-frame time in the log)
     private int rebuffers;                  // stalls after the first frame on this live (logged when it changes)
+    private final java.util.ArrayDeque<Long> stallTimes = new java.util.ArrayDeque<>();   // stalls in the last 45 s (step down at 3)
+    private String lastStreamText = "";     // "first frame 900 ms · 720p FLV · 2 stalls" for Settings
+    private long firstFrameMs = -1;
+    private boolean pausedByAudio;          // headphones out or another app took the sound: a tap resumes
 
     /** Buffer sizes (min, max, to start, to restart) for the stream mode: smooth, normal, low delay. */
     static int[] bufferFor(int mode) {
@@ -117,8 +121,10 @@ public final class PlayerActivity extends Activity {
     // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
     private BrowseView browse;
     private boolean browseOpen, browseLoading;
-    private TextView chatView;                         // the live's chat (read-only column, 8 or 15 lines)
-    private TextView chatState;                        // one grey line: what the phone is doing with the chat
+    private CappedColumn chatRows;                     // the live's chat: one row per message, newest at the bottom
+    private final List<TextView> chatRowViews = new ArrayList<>();
+    private TextView chatState;                        // one light line: what the phone is doing with the chat
+    private boolean chatHidden;                        // long-pressed away for this live: no rows, no /chat polls
     private LinearLayout chatBox;
     private boolean chatBig;
     private String chatUser = "";                      // whose chat is being read (so a re-resolve doesn't restart it)
@@ -132,6 +138,7 @@ public final class PlayerActivity extends Activity {
     private int browseFetched;                // rooms the phone has handed out for the grid (More starts here)
     private long browseAt;
     private long lastAskAt;                   // when the last list request left for the phone
+    private boolean forceSearch;              // ⟳ was pressed: the phone searches the topic again even if it was empty a moment ago
 
     private volatile boolean started;
     private volatile boolean destroyed;
@@ -249,23 +256,36 @@ public final class PlayerActivity extends Activity {
         chatBox.setOrientation(LinearLayout.VERTICAL);
         chatBox.setBackgroundColor(0x40000000);
         chatBox.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
-        chatState = Ui.text(this, "", 11, 0xFFBBBBBB);
+        chatState = Ui.text(this, "", 12, 0xFFDDDDDD);
         chatState.setShadowLayer(4, 0, 0, Color.BLACK);
         chatState.setMaxLines(1);
         chatState.setEllipsize(TextUtils.TruncateAt.END);
-        chatView = Ui.text(this, "", 13, Color.WHITE);
-        chatView.setShadowLayer(5, 0, 0, Color.BLACK);
-        chatView.setMaxLines(CHAT_LINES);
-        chatView.setEllipsize(TextUtils.TruncateAt.START);       // the newest lines stay in view
+        // One row per message (2 lines at most each), bottom-anchored in a column of 8 (or 15) lines' height: the newest
+        // message is always the bottom row and the oldest are clipped at the top, as in TikTok. (A single multi-line
+        // TextView keeps its FIRST lines when it is too long, which hid the newest messages.)
+        chatRows = new CappedColumn(this);
+        for (int i = 0; i < CHAT_LINES_BIG; i++) {
+            TextView row = Ui.text(this, "", 13, Color.WHITE);
+            row.setShadowLayer(5, 0, 0, Color.BLACK);
+            row.setMaxLines(2);
+            row.setEllipsize(TextUtils.TruncateAt.END);
+            row.setVisibility(View.GONE);
+            chatRows.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            chatRowViews.add(row);
+        }
+        chatRows.maxH = chatRowViews.get(0).getLineHeight() * CHAT_LINES;
         chatBox.addView(chatState);
-        chatBox.addView(chatView);
+        chatBox.addView(chatRows, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         chatBox.setVisibility(View.GONE);
-        chatBox.setContentDescription("Live chat. Tap for more lines.");
+        chatBox.setContentDescription("Live chat. Tap for more lines, hold to hide.");
         chatBox.setOnClickListener(v -> {
+            if (chatHidden) { showChatAgain(); return; }
             chatBig = !chatBig;
-            chatView.setMaxLines(chatBig ? CHAT_LINES_BIG : CHAT_LINES);
+            chatRows.maxH = chatRowViews.get(0).getLineHeight() * (chatBig ? CHAT_LINES_BIG : CHAT_LINES);
             showChatLines();
+            chatRows.requestLayout();
         });
+        chatBox.setOnLongClickListener(v -> { hideChat(); return true; });
         FrameLayout.LayoutParams cblp = new FrameLayout.LayoutParams(Ui.dp(this, 230), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
         cblp.leftMargin = Ui.dp(this, 16);
         cblp.bottomMargin = Ui.dp(this, 76);       // above the pill bar (16 dp padding + a 48 dp pill + a gap)
@@ -285,6 +305,14 @@ public final class PlayerActivity extends Activity {
         GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override public boolean onDown(MotionEvent e) { return true; }
             @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (pausedByAudio && player != null) {        // "Paused. Tap to resume."
+                    pausedByAudio = false;
+                    player.setPlayWhenReady(true);
+                    say("");
+                    main.removeCallbacks(watchdog);
+                    main.postDelayed(watchdog, 1000);
+                    return true;
+                }
                 overlay.setVisibility(overlay.getVisibility() == View.VISIBLE ? View.INVISIBLE : View.VISIBLE);
                 return true;
             }
@@ -373,10 +401,17 @@ public final class PlayerActivity extends Activity {
         }
         shareFirst = true;             // a share that waited while the app was away is only wanted if it is under 10 minutes old
         startShareWatch();
-        // A list request just sent wakes the phone and opens its page itself; a second page load from /wake would only
-        // cancel the first one.
-        if (SystemClock.elapsedRealtime() - lastAskAt > 2000) tellPhone("/wake");   // opens the phone's TikTok page now, so lives come quickly
+        // Always /wake: only /wake cancels a /sleep the phone is still waiting on (TikLive closed and opened again
+        // within a minute). Right after a list request (which opens the phone's page itself) it says p=0, so the
+        // phone does not load its LIVE page a second time and cancel the first load.
+        tellPhone(wakePath(SystemClock.elapsedRealtime() - lastAskAt <= 2000));
     }
+
+    /** "/wake", or "/wake?p=0" (wake, but do not open the LIVE page now) when a list request has just gone out. */
+    static String wakePath(boolean listJustAsked) { return listJustAsked ? "/wake?p=0" : "/wake"; }
+
+    /** The phone's last answer to /wake or /sleep when it said no (shown in Settings), "" when fine. */
+    static volatile String wakeError = "";
 
     /** Wakes the phone helper or lets it sleep (it sleeps a minute after /sleep unless the tablet asks again). */
     private void tellPhone(String path) {
@@ -384,20 +419,31 @@ public final class PlayerActivity extends Activity {
         // slow Browse or lookup calls would be dropped (the phone would then rest only after its 3-minute fallback).
         // /wake is tried again after 3 s and 8 s: the tablet often joins the hotspot just after the app opens. Each try
         // stops if the app left the screen meanwhile (then a /sleep is the latest word).
-        final boolean wake = "/wake".equals(path);
+        final boolean wake = path.startsWith("/wake");
         final int g = shareGen;
         new Thread(() -> {
-            long[] waits = wake ? new long[]{0, 3000, 8000} : new long[]{0};
+            // /sleep is tried twice too: one lost packet must not leave the phone awake until its 3-minute fallback.
+            long[] waits = wake ? new long[]{0, 3000, 8000} : new long[]{0, 2500};
             for (int i = 0; i < waits.length; i++) {
                 try {
                     if (waits[i] > 0) Thread.sleep(waits[i]);
                     if (wake && (!started || g != shareGen)) return;
+                    if (!wake && i > 0 && started) return;      // TikLive is back on the screen: no second /sleep
                     JSONObject o = link.get(path, 5000);
-                    if (wake) Diag.log("phone woke: " + o.optString("state", "?") + " (try " + (i + 1) + ")");
+                    if (!o.optBoolean("ok", false)) {
+                        // The phone answered but said no (locked to another tablet, an old helper...): say so, try again.
+                        String err = o.optString("error", "the phone said no");
+                        wakeError = err;
+                        Diag.log("phone " + path + " refused (try " + (i + 1) + "): " + err);
+                        continue;
+                    }
+                    wakeError = "";
+                    Diag.log(wake ? "phone woke: " + o.optString("state", "?") + " (try " + (i + 1) + ")" : "phone told to rest");
                     return;
                 } catch (InterruptedException e) {
                     return;
                 } catch (Exception e) {
+                    wakeError = phoneProblem(e);
                     Diag.log("phone " + path + " try " + (i + 1) + ": " + e.getMessage());
                 }
             }
@@ -416,6 +462,8 @@ public final class PlayerActivity extends Activity {
         PhoneLink.cancel(browseCall);
         loadingMore = false;
         browseLoading = false;
+        // The grid's own "loading" flag goes too, or ⟳ and More stay greyed out when TikLive comes back.
+        if (browse != null) browse.setLoading(false, "");
         pendingStep = false;
         if (player != null) { player.release(); player = null; }
         main.removeCallbacks(watchdog);
@@ -486,6 +534,9 @@ public final class PlayerActivity extends Activity {
         player.setVolume(prefs.muted() ? 0f : 1f);
         player.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
         player.setHandleAudioBecomingNoisy(true);           // headphones pulled out: pause instead of blasting the speaker
+        // Audio focus: another app's sound (a call, a video) pauses or ducks the live, and a short one gives it back.
+        player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true);
         player.addListener(new Player.Listener() {
             @Override public void onVideoSizeChanged(VideoSize s) {
                 if (s.width > 0 && s.height > 0) {
@@ -497,7 +548,7 @@ public final class PlayerActivity extends Activity {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
                     if (bufferingSince == 0) bufferingSince = SystemClock.elapsedRealtime();
-                    if (sourceAt == 0) rebuffers++;
+                    if (sourceAt == 0) { rebuffers++; noteStall(); }
                 } else {
                     bufferingSince = 0;
                 }
@@ -514,12 +565,30 @@ public final class PlayerActivity extends Activity {
                 }
             }
             @Override public void onIsPlayingChanged(boolean p) { keepAwake(p); }
+            @Override public void onPlayWhenReadyChanged(boolean play, int reason) {
+                // Headphones pulled out, or another app took the sound for good: say so, and a tap on the video plays
+                // on (never by itself: the owner may have walked away).
+                if (!play && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+                        || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) && started && room != null) {
+                    pausedByAudio = true;
+                    main.removeCallbacks(watchdog);
+                    bufferingSince = 0;
+                    say("Paused. Tap to resume.");
+                } else if (play && pausedByAudio) {
+                    pausedByAudio = false;
+                    say("");
+                    main.removeCallbacks(watchdog);
+                    main.postDelayed(watchdog, 1000);
+                }
+            }
             @Override public void onRenderedFirstFrame() {
                 autoSkips = 0;
                 say("");
                 if (sourceAt > 0) {           // playback stats for tuning the stream modes: how long until the picture came
-                    Diag.log("first frame " + (SystemClock.elapsedRealtime() - sourceAt) + " ms: " + label() + " mode " + prefs.streamMode());
+                    firstFrameMs = SystemClock.elapsedRealtime() - sourceAt;
+                    Diag.log("first frame " + firstFrameMs + " ms: " + label() + " mode " + prefs.streamMode());
                     sourceAt = 0;
+                    streamLine();
                 }
             }
             @Override public void onPlayerError(PlaybackException e) {
@@ -566,8 +635,12 @@ public final class PlayerActivity extends Activity {
         player.stop();
         player.clearMediaItems();
         videoW = videoH = 0;
-        if (r.hasStreams()) {
+        if (r.hasStreams() && !(r.fq >= 0 && r.fq != prefs.quality())) {
             startSources(gen);
+        } else if (r.hasStreams()) {
+            // The phone sent only the two streams for another quality: ask it for the whole list first.
+            say("Switching " + who(r) + "…");
+            resolve(r, gen);
         } else {
             say("Opening " + who(r) + "…");
             resolve(r, gen);
@@ -591,6 +664,13 @@ public final class PlayerActivity extends Activity {
             final boolean phoneSaid = said;
             main.post(() -> {
                 if (gen != playGen || !started) return;
+                if (f == null && r.hasStreams()) {
+                    // A quality switch whose lookup failed: keep playing what worked (another try asks again).
+                    toast("Couldn't switch quality: playing what the phone sent.");
+                    r.fq = -1;
+                    startSources(gen);
+                    return;
+                }
                 if (f == null) {
                     if (!phoneSaid) {     // the link is down: that says nothing about this creator (not marked dead)
                         autoSkips = 0;
@@ -619,6 +699,7 @@ public final class PlayerActivity extends Activity {
         if (!from.title.isEmpty()) to.title = from.title;
         if (from.viewers >= 0) to.viewers = from.viewers;
         to.status = from.status;
+        to.fq = from.fq;
         to.streams.clear();
         to.streams.addAll(from.streams);
     }
@@ -642,8 +723,42 @@ public final class PlayerActivity extends Activity {
         player.setPlayWhenReady(true);
         bufferingSince = sourceAt = SystemClock.elapsedRealtime();
         if (rebuffers > 0) { Diag.log("stalls on the last source: " + rebuffers); rebuffers = 0; }
+        stallTimes.clear();
+        firstFrameMs = -1;
+        pausedByAudio = false;
         main.removeCallbacks(watchdog);
         main.postDelayed(watchdog, 1000);
+    }
+
+    /**
+     * A stall after the picture came. Three within 45 s: the link cannot carry this quality now, so move to the next
+     * source with a smaller picture (for this live only; the next live starts at the chosen quality again).
+     */
+    private void noteStall() {
+        long now = SystemClock.elapsedRealtime();
+        stallTimes.addLast(now);
+        while (!stallTimes.isEmpty() && now - stallTimes.peekFirst() > 45_000) stallTimes.removeFirst();
+        streamLine();
+        if (stallTimes.size() < 3 || room == null || player == null) return;
+        int lower = lowerSource(sources, sourceIdx);
+        stallTimes.clear();
+        if (lower < 0) { Diag.log("3 stalls in 45 s on " + label() + ", no smaller stream to step down to"); return; }
+        Diag.log("3 stalls in 45 s on " + label() + ": stepped down to " + sources.get(lower).label);
+        sourceIdx = lower;
+        playSource(playGen);
+    }
+
+    /** The first source after {@code idx} with a smaller picture than it, or -1 (pure, unit-tested). */
+    static int lowerSource(List<Room.Source> l, int idx) {
+        if (idx < 0 || idx >= l.size()) return -1;
+        int cur = l.get(idx).shortSide;
+        if (cur <= 0) return -1;
+        for (int j = idx + 1; j < l.size(); j++) if (l.get(j).shortSide > 0 && l.get(j).shortSide < cur) return j;
+        return -1;
+    }
+
+    private void streamLine() {
+        lastStreamText = (firstFrameMs >= 0 ? "first frame " + firstFrameMs + " ms · " : "") + label() + " · " + rebuffers + " stalls";
     }
 
     /** The source failed: try the next one, then ask the phone for fresh addresses once, then move on. */
@@ -865,7 +980,16 @@ public final class PlayerActivity extends Activity {
         }
         pos = Math.max(0, Math.min(n, list.size() - 1));
         playRoom(list.get(pos));
-        if (!endOfList && list.size() - pos <= 3) fetchMore(listGen, false);
+        if (!endOfList && list.size() - pos <= 3) {
+            // The next page is fetched on the phone's one TikTok page, which the chat of this live is about to use:
+            // with chat on and another live still queued, let the chat start first (12 s), then fetch.
+            long delay = prefs.showChat() && list.size() - pos > 1 ? 12_000 : 0;
+            if (delay == 0) fetchMore(listGen, false);
+            else {
+                final int g = listGen;
+                main.postDelayed(() -> { if (g == listGen && started && !browseOpen && !destroyed) fetchMore(g, false); }, delay);
+            }
+        }
     }
 
     private boolean pendingStep;
@@ -873,8 +997,25 @@ public final class PlayerActivity extends Activity {
     static final int MAX_FILTERED_RUNS = 5;
 
     private String phoneProblem(String why) {
+        if (helperRefused(why)) {
+            // The phone itself answered (its address works) but nothing listens on the helper's port.
+            return "The phone answered at " + link.host() + ", but the TikLive helper is not running there.\n"
+                    + "On the phone open TikLive and turn the helper on." + "\n(" + why + ")";
+        }
         return "Can't reach the phone at " + link.host() + ".\nIs the TikLive helper on, and is this tablet on the phone's hotspot?"
                 + (why == null || why.isEmpty() ? "" : "\n(" + why + ")");
+    }
+
+    private String phoneProblem(Exception e) { return phoneProblem(e == null ? "" : e.getMessage()); }
+
+    /**
+     * A refused connection means the phone's address is up but no helper listens (turned off, or stopped by Android);
+     * a timeout or "unreachable" means no link to the phone at all. Pure, so it is unit-tested.
+     */
+    static boolean helperRefused(String why) {
+        if (why == null) return false;
+        String w = why.toLowerCase(Locale.ROOT);
+        return w.contains("econnrefused") || w.contains("connection refused");
     }
 
     // ---------------------------------------------------------------- Browse
@@ -886,7 +1027,7 @@ public final class PlayerActivity extends Activity {
         if (browse == null) {
             browse = new BrowseView(this, prefs, new BrowseView.Listener() {
                 @Override public void onPick(List<Room> shown, int index) { browsePick(shown, index); }
-                @Override public void onRefresh() { loadBrowse(true); }
+                @Override public void onRefresh() { forceSearch = true; loadBrowse(true); }
                 @Override public void onMore() { loadBrowse(false); }
                 @Override public void onClose() { closeBrowse(true); }
                 @Override public void onSettings() { showSettings(); }
@@ -903,6 +1044,10 @@ public final class PlayerActivity extends Activity {
         }
         browseOpen = true;
         stopChat();
+        // A feed page still on its way must not take the phone's one page from the grid's load ("busy"): drop it.
+        listGen++;
+        loadingMore = false;
+        pendingStep = false;
         playGen++;                                    // a lookup still on its way must not start a stream behind the grid
         main.removeCallbacks(watchdog);
         bufferingSince = 0;
@@ -920,6 +1065,11 @@ public final class PlayerActivity extends Activity {
         if (!browseOpen) return;
         browseOpen = false;
         browseViaBack = false;
+        // A grid load (or its delayed retry) must not go on behind a playing live: it would take the phone's page.
+        browseGen++;
+        PhoneLink.cancel(browseCall);
+        browseLoading = false;
+        browse.setLoading(false, "");
         browse.setVisibility(View.GONE);
         browse.onHide();
         if (!resume) return;
@@ -945,6 +1095,8 @@ public final class PlayerActivity extends Activity {
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
         final String[] meta = {"", ""};            // the phone's reason for an empty list, and where a topic's lives came from
         final int sort = prefs.browseFewest() ? 2 : 1;
+        final boolean force = fresh && forceSearch;
+        forceSearch = false;
         final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> handle = new java.util.concurrent.atomic.AtomicReference<>();
         browseCall = handle;
         bg.execute(() -> {
@@ -957,7 +1109,8 @@ public final class PlayerActivity extends Activity {
                 // the two streams this tablet would try first.
                 String qs = "&quality=" + prefs.quality();
                 got = all ? link.rooms("/feed?from=" + from + "&n=40&keep=1&sort=" + sort + qs, 35000, meta, handle)
-                          : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40" + qs, 45000, meta, handle);
+                          : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40&sort=" + sort
+                                  + (force ? "&force=1" : "") + qs, 45000, meta, handle);
             }
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
@@ -1141,8 +1294,42 @@ public final class PlayerActivity extends Activity {
     private void stopChat() {
         chatGen++;
         chatUser = "";
+        chatHidden = false;
         chatShown.clear();
-        if (chatView != null) { chatView.setText(""); chatState.setText(""); chatBox.setVisibility(View.GONE); }
+        if (chatRows != null) { showChatLines(); chatState.setText(""); chatBox.setVisibility(View.GONE); }
+    }
+
+    /** Hold on the chat: hide it for this live; the phone is asked nothing more until it is shown again. */
+    private void hideChat() {
+        if (room == null) return;
+        chatGen++;                                    // the reader stops at its next turn
+        chatHidden = true;
+        chatShown.clear();
+        showChatLines();
+        chatState.setText("💬 Chat hidden · tap to show");
+        chatBox.setVisibility(View.VISIBLE);
+    }
+
+    private void showChatAgain() {
+        chatHidden = false;
+        chatUser = "";
+        startChat();
+    }
+
+    /** A column as tall as its rows, but never taller than {@code maxH}; rows past that are clipped at the top. */
+    static final class CappedColumn extends LinearLayout {
+        int maxH;
+        CappedColumn(android.content.Context c) {
+            super(c);
+            setOrientation(VERTICAL);
+            setGravity(Gravity.BOTTOM);
+        }
+        @Override protected void onMeasure(int w, int h) {
+            // Every row at its full height (an AT_MOST height would squeeze the newest, last rows to nothing) ...
+            super.onMeasure(w, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+            // ... then the column is cut to maxH; with bottom gravity the oldest rows end above its top edge.
+            if (maxH > 0 && getMeasuredHeight() > maxH) setMeasuredDimension(getMeasuredWidth(), maxH);
+        }
     }
 
     private static final int[] NICK_COLORS = {0xFFFFD54F, 0xFF80DEEA, 0xFFF48FB1, 0xFFA5D6A7, 0xFFCE93D8, 0xFFFFAB91};
@@ -1161,31 +1348,41 @@ public final class PlayerActivity extends Activity {
         return b;
     }
 
-    /** What the grey line says for the phone's chat state. */
-    static String chatStateText(String state, int lines) {
+    /** What the state line says for the phone's chat state. */
+    static String chatStateText(String state, int lines) { return chatStateText(state, lines, ""); }
+
+    /** {@code phoneWords}: the phone's own reason, for the "phone" state (it answered, but said no). */
+    static String chatStateText(String state, int lines, String phoneWords) {
         switch (state) {
             case "loading": return "Chat: the phone is opening the live…";
-            case "waiting": return lines > 0 ? "Chat" : "Chat: waiting for messages…";
-            case "none": return "Chat: TikTok shows no chat on this live to the phone";
+            case "waiting": return lines > 0 ? "Chat · tap for more" : "Chat: connecting… no messages yet";
+            case "none": return lines > 0 ? "Chat · tap for more" : "Chat: no messages found on the phone's page yet";
             case "busy": return "Chat: the phone's page is busy finding lives";
             case "signin": return "Chat: paused while you sign in on the phone";
             case "check": return "Chat: TikTok wants a check on the phone";
+            case "error": return "Chat: the phone's page failed to load";
+            case "phone": return "Chat: the phone says " + (phoneWords == null || phoneWords.isEmpty() ? "no" : phoneWords);
+            case "nouser": return "Chat: not available for this live";
             case "link": return "Chat: can't reach the phone";
-            default: return lines > 0 ? "Chat" : "Chat: waiting…";
+            default: return lines > 0 ? "Chat · tap for more" : "Chat: waiting…";
         }
     }
 
+    /** The newest messages (8, or 15 after a tap) in the bottom rows; the rest of the rows are hidden. */
     private void showChatLines() {
-        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder();
         int keep = chatBig ? CHAT_LINES_BIG : CHAT_LINES;
-        int skip = Math.max(0, chatShown.size() - keep);
+        int n = Math.min(keep, chatShown.size());
+        int first = chatRowViews.size() - n;          // rows first..end show the newest n messages
+        int skip = chatShown.size() - n, i = 0;
+        for (int r = 0; r < first; r++) { chatRowViews.get(r).setText(""); chatRowViews.get(r).setVisibility(View.GONE); }
+        int r = first;
         for (CharSequence l : chatShown) {
-            if (skip-- > 0) continue;
-            if (b.length() > 0) b.append('\n');
-            b.append(l);
+            if (i++ < skip) continue;
+            TextView row = chatRowViews.get(r++);
+            row.setText(l);
+            row.setVisibility(View.VISIBLE);
         }
-        chatView.setText(b);
-        chatView.setVisibility(b.length() == 0 ? View.GONE : View.VISIBLE);
+        chatRows.setVisibility(n == 0 ? View.GONE : View.VISIBLE);
     }
 
     /**
@@ -1195,8 +1392,16 @@ public final class PlayerActivity extends Activity {
      * phone is busy the tablet asks less often. A new epoch from the phone (its page reloaded) restarts the count.
      */
     private void startChat() {
+        if (prefs.showChat() && room != null && room.user.isEmpty() && !browseOpen && started && !destroyed) {
+            // No creator name for this live (TikTok gave only a room number): say so instead of showing nothing.
+            stopChat();
+            chatState.setText(chatStateText("nouser", 0));
+            chatBox.setVisibility(View.VISIBLE);
+            return;
+        }
         if (!prefs.showChat() || room == null || room.user.isEmpty() || browseOpen || !started || destroyed) { stopChat(); return; }
         if (room.user.equalsIgnoreCase(chatUser)) return;     // already reading this creator (a reconnect of the stream)
+        if (chatHidden) return;                               // hidden by a hold on this live: stays hidden
         stopChat();
         final int gen = chatGen;
         final String user = room.user;
@@ -1212,12 +1417,15 @@ public final class PlayerActivity extends Activity {
             while (gen == chatGen && started && !destroyed) {
                 long wait = 0;
                 try {
-                    JSONObject o = link.get("/chat?u=" + Uri.encode(user) + "&since=" + since, 20000);
+                    // ep: the numbers "since" belongs to; a phone whose numbers started over sends its history again.
+                    JSONObject o = link.get("/chat?u=" + Uri.encode(user) + "&since=" + since
+                            + (epoch.isEmpty() ? "" : "&ep=" + Uri.encode(epoch)), 20000);
                     if (gen != chatGen) return;
                     String state = o.optString("state", "");
-                    if (!o.optBoolean("ok")) { state = "check"; wait = 8000; }
+                    String phoneWords = "";
+                    if (!o.optBoolean("ok")) { state = "phone"; phoneWords = o.optString("error", ""); wait = 8000; }
                     String ep = o.optString("epoch", "");
-                    final boolean reset = !ep.equals(epoch);
+                    final boolean reset = o.has("epoch") && !ep.equals(epoch);
                     if (reset) { epoch = ep; since = 0; }
                     since = Math.max(since, o.optInt("seq", since));
                     final List<CharSequence> add = new ArrayList<>();
@@ -1227,16 +1435,17 @@ public final class PlayerActivity extends Activity {
                         String t = l.optString("t", "").trim();
                         if (!t.isEmpty()) add.add(chatLine(l.optString("n", "").trim(), t));
                     }
-                    final String st = state;
+                    final String st = state, pw = phoneWords;
                     main.post(() -> {
                         if (gen != chatGen) return;
-                        if (reset && !add.isEmpty()) chatShown.clear();
+                        if (reset) chatShown.clear();           // the phone's numbers started over: its lines are a new list
                         for (CharSequence l : add) { chatShown.addLast(l); while (chatShown.size() > CHAT_LINES_BIG) chatShown.removeFirst(); }
-                        if (!add.isEmpty()) showChatLines();
-                        chatState.setText(chatStateText(st, chatShown.size()));
+                        if (!add.isEmpty() || reset) showChatLines();
+                        chatState.setText(chatStateText(st, chatShown.size(), pw));
                     });
                     if (add.isEmpty()) quiet++; else quiet = 0;
                     if ("none".equals(state)) wait = 15000;                          // no chat box on this page: rarely ask again
+                    else if ("error".equals(state)) wait = 10000;
                     else if ("busy".equals(state) || "signin".equals(state)) wait = 10000;
                     else if (!o.optBoolean("open", true)) wait = 4000;               // the phone's page is busy with a list
                     else if (quiet >= 3) wait = Math.min(8000, 1000L * quiet);       // a quiet chat: the phone already waited 10 s
@@ -1252,6 +1461,8 @@ public final class PlayerActivity extends Activity {
         }, "chat").start();
     }
 
+    private String chatDraft = "";             // a message that did not go out is kept for the next try
+
     /** The 💬 button: type a message and send it through the phone's page. */
     private void askChat() {
         if (room == null || room.user.isEmpty()) { toast("Play a live first."); return; }
@@ -1259,22 +1470,28 @@ public final class PlayerActivity extends Activity {
         EditText in = new EditText(this);
         in.setSingleLine(true);
         in.setHint("Message");
+        in.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(150)});    // TikTok's limit
+        if (!chatDraft.isEmpty()) { in.setText(chatDraft); in.setSelection(chatDraft.length()); }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Chat to @" + user)
                 .setMessage("Sent by the phone's TikTok page, so it works only when you signed in on the phone.")
                 .setView(in)
                 .setPositiveButton("Send", (d, w) -> {
                     final String text = in.getText().toString().trim();
-                    if (text.isEmpty()) return;
+                    if (text.isEmpty()) { chatDraft = ""; return; }
+                    chatDraft = text;                  // kept until the phone says it was sent
                     toast("Sending…");
                     new Thread(() -> {
                         String r;
+                        boolean sent = false;
                         try {
                             JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text), 20000);
+                            sent = o.optBoolean("ok") && "sent".equals(o.optString("result"));
                             r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
                         } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
-                        final String msg = r;
-                        main.post(() -> toast(msg));
+                        final String msg = r + (sent ? "" : " (Your message is kept: tap 💬 to try again.)");
+                        final boolean ok = sent;
+                        main.post(() -> { if (ok && text.equals(chatDraft)) chatDraft = ""; toast(msg); });
                     }, "chat-send").start();
                 })
                 .setNegativeButton("Cancel", null).show();
@@ -1463,12 +1680,30 @@ public final class PlayerActivity extends Activity {
         int p = Ui.dp(this, 20);
         col.setPadding(p, p / 2, p, 0);
 
+        // PHONE: everything about the phone in one place (one /ping fills it), with its tests and the QR sign-in.
+        EditText addr = new EditText(this);
         TextView phoneStatus = Ui.text(this, "Phone: asking…", 13, 0xFFBBBBBB);
         col.addView(heading("PHONE", false));
         col.addView(phoneStatus);
-        testPhone(phoneStatus);              // one /ping: whether the phone is awake, signed in and locked to this tablet
+        testPhone(phoneStatus);              // one /ping: awake or asleep, signed in, locked, version, route, memory
+        Button test = Ui.button(this, "Test the phone again", false);
+        test.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); testPhone(phoneStatus); });
+        col.addView(test, topGap(8));
+        TextView chatText = Ui.text(this, "", 13, 0xFFBBBBBB);
+        Button chatTest = Ui.button(this, "Chat test (phone)", false);
+        chatTest.setOnClickListener(v -> testChat(chatText, false));
+        col.addView(chatTest, topGap(8));
+        Button chatTestVideo = Ui.button(this, "Chat test with video (phone data ~25 s)", false);
+        chatTestVideo.setOnClickListener(v -> testChat(chatText, true));
+        col.addView(chatTestVideo, topGap(6));
+        col.addView(chatText);
+        Button qr = Ui.button(this, "Sign in with the TikTok app (code shown here)", false);
+        col.addView(qr, topGap(8));
+        col.addView(Ui.text(this, "Signs in TikLive's page on the phone (for sending chat): scan the code with TikTok on the phone. "
+                + "This tablet never signs in.", 12, 0xFF999999));
 
         col.addView(heading("PICTURE", true));
+        if (!lastStreamText.isEmpty()) col.addView(Ui.text(this, "Last live: " + lastStreamText, 13, 0xFFBBBBBB));
         col.addView(Ui.text(this, "Quality (lower is smoother)", 15, Color.WHITE));
         int[] qs = {360, 480, 540, 720, 1080, 0};
         String[] names = {"360p", "480p", "540p", "720p", "1080p", "Best"};
@@ -1524,21 +1759,13 @@ public final class PlayerActivity extends Activity {
         col.addView(mrow, mlp);
 
         col.addView(heading("PHONE LINK", true));
-        TextView addrLabel = Ui.text(this, "Phone address (leave empty to find it by itself). Now: " + link.host(), 15, Color.WHITE);
+        TextView addrLabel = Ui.text(this, "Phone address (leave empty to find it by itself). Now: " + link.host()
+                + ". Test the phone (top) after changing it.", 15, Color.WHITE);
         col.addView(addrLabel);
-        EditText addr = new EditText(this);
         addr.setSingleLine(true);
         addr.setHint("e.g. 192.168.43.1");
         addr.setText(prefs.phoneAddress());
         col.addView(addr);
-
-        TextView testText = Ui.text(this, "", 13, 0xFFBBBBBB);
-        Button test = Ui.button(this, "Test the phone", false);
-        test.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); testPhone(testText); });
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = Ui.dp(this, 8);
-        col.addView(test, tlp);
-        col.addView(testText);
 
         col.addView(heading("BROWSE AND CHAT", true));
         col.addView(check("Open on Browse (instead of playing a random live)", prefs.openOnBrowse(), prefs::setOpenOnBrowse));
@@ -1551,13 +1778,6 @@ public final class PlayerActivity extends Activity {
             prefs.setSendChat(on);
             chatBtn.setVisibility(on ? View.VISIBLE : View.GONE);
         }));
-        TextView chatText = Ui.text(this, "", 13, 0xFFBBBBBB);
-        Button chatTest = Ui.button(this, "Chat test (phone)", false);
-        chatTest.setOnClickListener(v -> testChat(chatText));
-        LinearLayout.LayoutParams ctlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ctlp.topMargin = Ui.dp(this, 8);
-        col.addView(chatTest, ctlp);
-        col.addView(chatText);
 
         col.addView(heading("UPDATE AND LOG", true));
         TextView updText = Ui.text(this, "", 13, 0xFFBBBBBB);
@@ -1599,6 +1819,7 @@ public final class PlayerActivity extends Activity {
             }
         });
         diag.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); d.dismiss(); showLog(); });
+        qr.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); d.dismiss(); showQrSignIn(); });
         mode.setOnClickListener(v -> new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setMessage("Use this device as the phone helper? It stops being the player.")
                 .setPositiveButton("Switch", (di, w) -> {
@@ -1612,6 +1833,12 @@ public final class PlayerActivity extends Activity {
         d.show();
     }
 
+    private LinearLayout.LayoutParams topGap(int dp) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = Ui.dp(this, dp);
+        return lp;
+    }
+
     /** A small cyan heading in Settings. */
     private TextView heading(String text, boolean gap) {
         TextView t = Ui.text(this, text, 12, 0xFF25F4EE);
@@ -1619,15 +1846,104 @@ public final class PlayerActivity extends Activity {
         return t;
     }
 
+    /**
+     * "Sign in with the TikTok app": the phone opens TikTok's QR sign-in page on its own page and sends the code here;
+     * scanning it with the TikTok app on the phone signs the PHONE's page in (the tablet never signs in, it only shows
+     * a picture). A new code every 90 s; /ping every 3 s says when it worked. Closing the dialog ends sign-in mode.
+     */
+    private void showQrSignIn() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        int p = Ui.dp(this, 16);
+        col.setPadding(p, p / 2, p, 0);
+        TextView text = Ui.text(this, "Asking the phone for a sign-in code… (about 15 seconds)", 14, Color.WHITE);
+        android.widget.ImageView img = new android.widget.ImageView(this);
+        img.setAdjustViewBounds(true);
+        img.setBackgroundColor(Color.WHITE);
+        img.setVisibility(View.GONE);
+        col.addView(text);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(this, 240), Ui.dp(this, 240));
+        ilp.gravity = Gravity.CENTER_HORIZONTAL;
+        ilp.topMargin = Ui.dp(this, 10);
+        col.addView(img, ilp);
+        TextView how = Ui.text(this, "On the phone open the TikTok app, tap the scan button (Profile › ☰ or the search bar's scan icon) and "
+                + "point it at this code. This signs in TikLive's page on the phone only.", 13, 0xFFBBBBBB);
+        how.setPadding(0, Ui.dp(this, 10), 0, 0);
+        col.addView(how);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(col);
+        final boolean[] open = {true};
+        final boolean[] done = {false};
+        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Sign in with the TikTok app").setView(sv).setPositiveButton("Close", null).create();
+        d.setOnDismissListener(di -> {
+            open[0] = false;
+            // Sign-in mode ends on the phone either way, so the tablet's lists are served again.
+            new Thread(() -> { try { link.get("/loginqr?done=1", 8000); } catch (Exception ignored) { } }, "qr-done").start();
+        });
+        d.show();
+        new Thread(() -> {
+            long nextCode = 0, deadline = SystemClock.elapsedRealtime() + 10 * 60_000L;
+            boolean first = true;
+            while (open[0] && !destroyed && SystemClock.elapsedRealtime() < deadline) {
+                try {
+                    if (SystemClock.elapsedRealtime() >= nextCode) {
+                        JSONObject o = link.get("/loginqr" + (first ? "" : "?fresh=1"), 30000);
+                        first = false;
+                        nextCode = SystemClock.elapsedRealtime() + 90_000;
+                        if (!o.optBoolean("ok")) {
+                            final String e = o.optString("error", "the phone said no");
+                            main.post(() -> { if (open[0]) text.setText("The phone says: " + e); });
+                            nextCode = SystemClock.elapsedRealtime() + 15_000;
+                        } else if (o.optBoolean("signedIn") && !o.has("png")) {
+                            done[0] = true;
+                        } else {
+                            byte[] b = android.util.Base64.decode(o.optString("png", ""), android.util.Base64.DEFAULT);
+                            final android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.length);
+                            final String what = o.optString("what", "");
+                            Diag.log("sign-in code from the phone: " + what + ", " + b.length / 1024 + " KB");
+                            main.post(() -> {
+                                if (!open[0]) return;
+                                if (bm != null) { img.setImageBitmap(bm); img.setVisibility(View.VISIBLE); }
+                                text.setText(what.startsWith("code") ? "Scan this with the TikTok app on the phone. A new code comes every 90 s."
+                                        : "The phone found no code element, so this is a picture of its sign-in page. If it shows a code, scan it.");
+                            });
+                        }
+                    }
+                    if (!done[0]) {
+                        Thread.sleep(3000);
+                        done[0] = link.get("/ping", 5000).optBoolean("signedIn");
+                    }
+                    if (done[0]) {
+                        Diag.log("signed in on the phone with the TikTok app (QR)");
+                        main.post(() -> {
+                            if (!open[0]) return;
+                            text.setText("Signed in on the phone. Chat can be sent (switch on 'Let me send chat').");
+                            img.setVisibility(View.GONE);
+                        });
+                        try { link.get("/loginqr?done=1", 8000); } catch (Exception ignored) { }
+                        return;
+                    }
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Exception e) {
+                    final String m = e.getMessage();
+                    main.post(() -> { if (open[0]) text.setText(phoneProblem(m)); });
+                    try { Thread.sleep(5000); } catch (InterruptedException ie) { return; }
+                }
+            }
+        }, "qr-signin").start();
+    }
+
     /** Settings "Chat test": the phone opens the playing creator's live page and says what chat it could read. */
-    private void testChat(TextView out) {
+    private void testChat(TextView out, boolean video) {
         final String user = room != null && !room.user.isEmpty() ? room.user : prefs.lastCreator();
         if (user.isEmpty()) { out.setText("Play a live first, then press this."); return; }
-        out.setText("The phone is opening @" + user + "'s live page… (about 15 seconds)");
+        out.setText("The phone is opening @" + user + "'s live page" + (video ? " with its video" : "") + "… (about 15 seconds)");
         new Thread(() -> {
             String r;
             try {
-                JSONObject o = link.get("/chatprobe?u=" + Uri.encode(user), 40000);
+                JSONObject o = link.get("/chatprobe?u=" + Uri.encode(user) + (video ? "&video=1" : ""), 40000);
                 r = o.optBoolean("ok") ? o.optString("note") : "The phone says: " + o.optString("error");
             } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
             final String text = r;
@@ -1643,27 +1959,47 @@ public final class PlayerActivity extends Activity {
             String r;
             try {
                 long t0 = SystemClock.elapsedRealtime();
-                JSONObject o = link.get("/ping", 5000);
+                JSONObject o = link.get("/ping?full=1", 5000);
                 long ms = SystemClock.elapsedRealtime() - t0;
                 String st = o.optString("state", "");
                 String route = link.route();
                 r = "Phone found at " + link.host() + (route.isEmpty() ? "" : " (" + route + ")") + ": TikLive " + o.optString("version", "?")
                         + ", answered in " + ms + " ms."
+                        + phoneRestText(o)
                         + ("asleep".equals(st) ? "\nResting: it wakes when TikLive asks for lives."
                             : "signin".equals(st) ? "\nSign-in open on the phone: lists wait until you press Done there."
                             : "awake".equals(st) ? "\nAwake." : "")
                         + (o.has("signedIn") ? (o.optBoolean("signedIn") ? "\nSigned in to TikTok on the phone (chat can be sent)."
                                 : "\nNot signed in to TikTok on the phone (reading chat still works; sending needs it).") : "")
                         + (o.optBoolean("check") ? "\nTikTok wants a check: open TikLive on the phone." : "")
-                        + (!o.optBoolean("locked") ? "\nThe phone is not locked: any device on the network can use it."
+                        + (!o.optBoolean("locked") ? "\nThe phone is not locked: any device on the network can use it, and sending chat"
+                                + " or the sign-in code need the lock (on the phone press Lock the helper to my tablet)."
                                 : o.optBoolean("you") ? "\nThe phone is locked to this tablet."
-                                : "\nThe phone is locked to another tablet: on the phone press Unlock.");
+                                : "\nThe phone is locked to another tablet: on the phone press Unlock.")
+                        + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError);
             } catch (Exception e) {
-                r = "Can't reach the phone at " + link.host() + " (" + e.getMessage() + ").";
+                r = phoneProblem(e) + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError);
             }
             final String text = r;
             main.post(() -> out.setText(text));
         }, "phone-test").start();
+    }
+
+    /** The phone's own figures from /ping (newer phones): its memory, threads, rest time and battery setting. */
+    static String phoneRestText(JSONObject o) {
+        StringBuilder b = new StringBuilder();
+        if (o.has("pss")) {
+            long mb = Math.round(o.optLong("pss") / 1024.0);
+            long since = o.optLong("asleepSince", -1);
+            b.append("\nPhone ").append(o.optBoolean("asleep") ? "asleep" : "awake").append(": ").append(mb).append(" MB, ")
+                    .append(o.optInt("threads")).append(" threads");
+            if (o.optBoolean("asleep") && since >= 0) b.append(", resting for ").append(since >= 60 ? since / 60 + " min" : since + " s");
+            b.append('.');
+        }
+        if (o.has("batteryExempt") && !o.optBoolean("batteryExempt")) {
+            b.append("\nThe phone may block wake-ups: on the phone allow TikLive to run in the background (the helper's button).");
+        }
+        return b.toString();
     }
 
     /**
@@ -1682,8 +2018,10 @@ public final class PlayerActivity extends Activity {
         new Thread(() -> {
             String phone;
             try {
-                String st = link.get("/update", 5000).optString("state");
-                phone = "checking".equals(st) ? " The phone was asked to update too."
+                JSONObject uo = link.get("/update", 5000);
+                String st = uo.optString("state");
+                phone = !uo.optBoolean("ok", false) ? " The phone was not asked: " + uo.optString("error", "it said no") + "."
+                        : "checking".equals(st) ? " The phone was asked to update too."
                         : "allow".equals(st) ? " The phone can't update yet: on the phone open TikLive, press Update, and allow installing."
                         : "";      // "busy": it was asked a moment ago
             } catch (Exception e) { phone = " (The phone was not reached, so it was not asked.)"; }

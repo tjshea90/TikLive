@@ -105,7 +105,8 @@ final class Updater {
             if (latest < 0) return "Couldn't read the newest version from GitHub.";
             if (latest <= have) return "Already up to date (version " + have + ").";
             // A second press right after the first must not throw away the install screen that is waiting.
-            if (System.currentTimeMillis() - lastCommitAt < 120_000) return "An install is already waiting: finish it on the screen (or in the notification).";
+            long committed = Math.max(lastCommitAt, c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).getLong("lastCommitAt", 0));
+            if (System.currentTimeMillis() - committed < 120_000 && System.currentTimeMillis() >= committed) return "An install is already waiting: finish it on the screen (or in the notification).";
             if (!mayInstall(c)) return NEEDS_ALLOW;
             download(f);
             PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
@@ -178,6 +179,8 @@ final class Updater {
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             session.commit(PendingIntent.getBroadcast(c, id, result, flags).getIntentSender());
             lastCommitAt = System.currentTimeMillis();
+            // Kept on disk too: a restarted app must not throw away the install screen that is still waiting.
+            c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().putLong("lastCommitAt", lastCommitAt).apply();
         }
     }
 

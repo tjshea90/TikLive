@@ -29,7 +29,9 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button toggle;
     private FrameLayout pageBox;
-    private Button pageBtn, battBtn, lockBtn, loginBtn;
+    private Button pageBtn, battBtn, lockBtn, loginBtn, reloadBtn;
+    private TextView signText;                // under the sign-in button: what the sign-in page said (a block, a refusal)
+    private String shownSignNote = "";
     private TextView helpText;
     private ScrollView controls;              // the buttons scroll; the TikTok page, when shown, takes the rest
     private boolean signedIn;                 // read when the screen opens and after sign-in / sign-out (a cookie read)
@@ -128,20 +130,24 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this)
                         .setMessage("Sign out of TikTok on this phone? Sending chat from the tablet stops working until you sign in again.")
                         .setPositiveButton("Sign out", (d, w) -> {
-                            br.signOut();
-                            signedIn = false;
-                            Toast.makeText(this, "Signed out.", Toast.LENGTH_SHORT).show();
-                            refresh();
+                            if (pageBox.getVisibility() == View.VISIBLE) showPage(false);    // the signed-in page closes
+                            br.signOut(() -> {
+                                signedIn = TikTokBridge.signedIn();
+                                Toast.makeText(this, signedIn ? "Sign out did not finish: try again." : "Signed out.", Toast.LENGTH_SHORT).show();
+                                refresh();
+                            });
                         })
                         .setNegativeButton("Cancel", null).show();
                 return;
             }
             new AlertDialog.Builder(this)
                     .setTitle("Sign in on the phone")
-                    .setMessage("This opens TikTok's email / username sign-in page here. Google, Apple and Facebook buttons don't work in this "
-                            + "page (Google refuses it as \"not secure\"), so use your email or username and password, or the phone-number code.\n\n"
+                    .setMessage("This opens TikTok's sign-in page here, with every choice TikTok offers (Google, QR code, phone / email / "
+                            + "username). Google may refuse a page inside an app (\"This browser or app may not be secure\"): then use email, "
+                            + "or on the tablet ⚙ › Sign in with the TikTok app (scan a code with TikTok on this phone).\n\n"
                             + "Press Done signing in when finished. While the page is open for you, the tablet waits (up to 10 minutes).\n\n"
-                            + "Your account is used by this phone's page only: never sign in on the tablet.")
+                            + "Your account is used by this phone's page only: never sign in on the tablet. TikTok may treat a sign-in "
+                            + "from a hidden page as unusual; use it for chat only.")
                     .setPositiveButton("Open sign-in", (d, w) -> {
                         br.attachTo(pageBox);
                         br.openLogin();
@@ -153,6 +159,21 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams llp = wide();
         llp.topMargin = Ui.dp(this, 8);
         col.addView(login, llp);
+        signText = Ui.text(this, "", 13, 0xFFFFD54F);
+        signText.setVisibility(View.GONE);
+        col.addView(signText);
+        reloadBtn = Ui.button(this, "Reload sign-in page", false);
+        reloadBtn.setVisibility(View.GONE);
+        reloadBtn.setOnClickListener(v -> {
+            TikTokBridge br = TikTokBridge.get(this);
+            if (!br.manualBusy()) { refresh(); return; }
+            br.attachTo(pageBox);
+            br.reloadLogin();
+            showPage(true);
+        });
+        LinearLayout.LayoutParams rlp = wide();
+        rlp.topMargin = Ui.dp(this, 6);
+        col.addView(reloadBtn, rlp);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -294,13 +315,23 @@ public final class MainActivity extends Activity {
         boolean on = HelperService.isRunning();
         TikTokBridge br = TikTokBridge.get(this);
         boolean signing = br.manualBusy();
+        signedIn = TikTokBridge.signedIn();           // a cookie read (about 1 ms): a QR sign-in from the tablet shows here too
+        String note = br.signNote();
+        if (!note.equals(shownSignNote)) {
+            if (!note.isEmpty()) Toast.makeText(this, note, Toast.LENGTH_LONG).show();
+            shownSignNote = note;
+            signText.setText(note);
+            signText.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        if (reloadBtn != null) reloadBtn.setVisibility(signing && !br.qrMode() ? View.VISIBLE : View.GONE);
         String s = on ? "On · " + HelperService.served.get() + " requests from the tablet"
                 + (HelperService.lastClient.isEmpty() ? "" : " (" + HelperService.lastClient + ")")
                 : "Off. The tablet can't find lives while this is off.";
         if (on && HelperService.isAsleep()) s += "\nAsleep: it wakes by itself when you open TikLive on the tablet.";
         if (on && HelperService.portBusy()) s += "\nPort " + HelperService.PORT + " is busy, so the tablet can't connect. Restart the phone.";
         if (on && br.captcha()) s += "\nTikTok wants a check: tap Show TikTok page.";
-        if (signing) s += "\nSign-in mode: the tablet waits until you press Done signing in.";
+        if (signing) s += br.qrMode() ? "\nThe tablet shows a sign-in code: scan it with the TikTok app on this phone."
+                : "\nSign-in mode: the tablet waits until you press Done signing in.";
         s += signedIn ? "\nSigned in to TikTok on this phone." : "\nNot signed in to TikTok (only needed to send chat).";
         if (!s.equals(shownStatus)) { shownStatus = s; status.setText(s); }
         setIfChanged(toggle, on ? "Turn helper off completely (the tablet can't wake it until you turn it on here)" : "Turn helper on");
@@ -353,12 +384,16 @@ public final class MainActivity extends Activity {
     private void hidePage(boolean finish) {
         TikTokBridge br = TikTokBridge.get(this);
         if (finish && br.manualBusy()) {
+            String host = LoginGuard.host(br.pageUrl());
             signedIn = br.finishLogin();
-            Toast.makeText(this, signedIn ? "Signed in. Chat can be sent from the tablet (switch it on there)."
-                    : "Not signed in. The tablet still works without it.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, (signedIn ? "Signed in. Chat can be sent from the tablet (switch it on there)."
+                    : "Not signed in. The tablet still works without it.")
+                    + "\n(page: " + (host.isEmpty() ? "none" : host) + ", session found: " + (signedIn ? "yes" : "no") + ")", Toast.LENGTH_LONG).show();
         }
         br.detach();
-        if (!HelperService.isRunning()) br.destroy();   // helper off: nothing else closes it
+        // Helper off, or asleep (the tablet is closed): nothing else would close the page, so it goes now. Never
+        // while the owner is still signing in (they may only have left to fetch an email code).
+        if ((!HelperService.isRunning() || HelperService.isAsleep()) && !br.manualBusy()) br.destroy();
         showPage(false);
         refresh();
     }
@@ -366,10 +401,16 @@ public final class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         Updater.activityStarted();
-        // Back from another app in the middle of signing in (an email code): the sign-in page comes back.
-        if (pageBox != null && pageBox.getVisibility() != View.VISIBLE && HelperService.isRunning() && TikTokBridge.get(this).manualBusy()) {
-            TikTokBridge.get(this).attachTo(pageBox);
-            showPage(true);
+        // Back from another app in the middle of signing in (an email code): the sign-in page comes back (helper on
+        // or off). Sign-in mode over (10 minutes) with the helper off: nothing else would close the page, so it goes.
+        if (pageBox != null && pageBox.getVisibility() != View.VISIBLE) {
+            TikTokBridge br = TikTokBridge.get(this);
+            if (br.manualBusy() && !br.qrMode()) {
+                br.attachTo(pageBox);
+                showPage(true);
+            } else if (!HelperService.isRunning() && !br.manualBusy()) {
+                br.destroy();
+            }
         }
     }
 

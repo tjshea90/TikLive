@@ -39,6 +39,13 @@ public final class ShareActivity extends Activity {
                 if (target == null || target.isEmpty()) {
                     msg = "That share has no TikTok live in it.";
                 } else {
+                    // Turned off on the phone while this share was being read: it stays off.
+                    if (!new Prefs(app).helperOn()) {
+                        msg = "The TikLive helper was turned off, so nothing was sent.";
+                        final String m0 = msg;
+                        main.post(() -> { Toast.makeText(getApplicationContext(), m0, Toast.LENGTH_LONG).show(); finish(); });
+                        return;
+                    }
                     if (!HelperService.isRunning()) HelperService.start(app);
                     Room r = null;
                     // At most 15 s: a slow lookup must not keep the share waiting; the tablet looks it up again anyway.

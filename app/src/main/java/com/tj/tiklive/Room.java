@@ -32,6 +32,8 @@ public final class Room {
     public long seenAt;
     /** What TikTok says of the creator when it says anything: 0 unknown, 1 male, 2 female (only used if the owner asks). */
     public int gender;
+    /** The quality the phone trimmed the streams for (toJson(q)), or -1 when they are all there. */
+    public int fq = -1;
     private String normCache, rawCache;     // title + names, ready for topic matching (worked out once)
 
     /** Title and names, normalised for {@link Topics#matchesNorm} (cached). */
@@ -73,7 +75,9 @@ public final class Room {
         public final String url;
         public final boolean hls;
         public final String label;
-        Source(String url, boolean hls, String label) { this.url = url; this.hls = hls; this.label = label; }
+        public final int shortSide;     // the picture's short side (0 when TikTok does not say)
+        Source(String url, boolean hls, String label) { this(url, hls, label, 0); }
+        Source(String url, boolean hls, String label, int shortSide) { this.url = url; this.hls = hls; this.label = label; this.shortSide = shortSide; }
         @Override public String toString() { return label; }
     }
 
@@ -102,8 +106,8 @@ public final class Room {
         List<Source> out = new ArrayList<>();
         for (Stream s : ordered(maxShort)) {
             String lab = label(s);
-            if (!s.flv.isEmpty() && !s.isHevc()) add(out, new Source(s.flv, false, lab + " FLV"));
-            if (!s.hls.isEmpty()) add(out, new Source(s.hls, true, lab + " HLS"));
+            if (!s.flv.isEmpty() && !s.isHevc()) add(out, new Source(s.flv, false, lab + " FLV", s.shortSide()));
+            if (!s.hls.isEmpty()) add(out, new Source(s.hls, true, lab + " HLS", s.shortSide()));
         }
         return out;
     }
@@ -127,6 +131,27 @@ public final class Room {
             return 0;
         });
         return vids;
+    }
+
+    /** At most this many streams per live are kept in the phone's lists (memory); a lookup (/room) gives all of them. */
+    static final int KEEP_STREAMS = 4;
+
+    /**
+     * Phone: keeps only the streams the tablet tries first at any quality it may ask for (best overall and best up to
+     * 720p, taken in turn), at most {@link #KEEP_STREAMS}; audio-only and the rest go.
+     */
+    void trimStreams() {
+        if (streams.size() <= KEEP_STREAMS) return;
+        java.util.LinkedHashSet<Stream> keep = new java.util.LinkedHashSet<>();
+        List<Stream> best = ordered(0), mid = ordered(720), low = ordered(360);
+        for (int i = 0; keep.size() < KEEP_STREAMS && i < best.size(); i++) {
+            if (i < mid.size()) keep.add(mid.get(i));
+            if (keep.size() < KEEP_STREAMS) keep.add(best.get(i));
+            if (keep.size() < KEEP_STREAMS && i < low.size()) keep.add(low.get(i));
+        }
+        if (keep.isEmpty()) return;                          // no video stream at all: leave it as it was
+        streams.clear();
+        streams.addAll(keep);
     }
 
     private static void add(List<Source> out, Source s) {
@@ -335,6 +360,7 @@ public final class Room {
             if (forQuality >= 0 && streams.size() > 2) {
                 List<Stream> ord = ordered(forQuality);
                 send = new ArrayList<>(ord.subList(0, Math.min(2, ord.size())));
+                o.put("fq", forQuality);         // trimmed for this quality: another quality needs a lookup (/room)
             }
             for (Stream s : send) {
                 a.put(new JSONObject().put("q", s.quality).put("flv", s.flv).put("hls", s.hls).put("codec", s.codec)
@@ -355,6 +381,7 @@ public final class Room {
         r.status = o.optInt("status", 0);
         r.cover = o.optString("cover", "");
         r.gender = o.optInt("g", 0);
+        r.fq = o.optInt("fq", -1);
         JSONArray a = o.optJSONArray("streams");
         if (a != null) {
             for (int i = 0; i < a.length(); i++) {

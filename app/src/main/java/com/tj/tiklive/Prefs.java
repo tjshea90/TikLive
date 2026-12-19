@@ -227,7 +227,12 @@ public final class Prefs {
     public void setSendChat(boolean on) { p.edit().putBoolean("sendChat", on).apply(); }
 
     /** This device's random key, sent to the phone helper so a locked helper knows its tablet. Made on first use. */
-    public synchronized String tabletKey() {
+    private static final Object KEY_LOCK = new Object();
+
+    public String tabletKey() { synchronized (KEY_LOCK) { return tabletKeyLocked(); } }
+
+    /** Every Prefs object shares one lock here, so two threads on first use cannot each make (and save) a different key. */
+    private String tabletKeyLocked() {
         String k = p.getString("tabletKey", "");
         if (k.length() != 32) {
             byte[] b = new byte[16];

@@ -54,13 +54,17 @@ public final class Net {
         }
     }
 
-    /** Follows up to 6 redirects by hand (http to https hops included) and returns the last address. */
+    /**
+     * Follows up to 6 redirects by hand (http to https hops included) and returns the last address. A hop to a host
+     * that is not TikTok's is returned without being opened (a share link never makes the phone visit another site).
+     */
     public static String finalUrl(String url, int timeoutMs) throws IOException {
         String u = url;
         for (int i = 0; i < 6; i++) {
             Resp r = get(u, timeoutMs, true, false);
             if (r.code >= 300 && r.code < 400 && r.location != null) {
                 u = new URL(new URL(u), r.location).toString();
+                if (!TikTokApi.isTikTokHost(u)) return u;
             } else {
                 return u;
             }
