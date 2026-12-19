@@ -68,21 +68,49 @@ public final class HelperService extends Service {
     private Thread acceptor;
     private PowerManager.WakeLock wake;
     private final AtomicInteger active = new AtomicInteger();   // requests doing real work now (the wake lock follows them)
+    private long heldUntil;                                     // when the wake lock's own timeout ends it (hold this)
+    private final Runnable letGo = this::releaseIfIdle;         // the wake lock goes a moment after the last request
     private long lastFullLog;                                   // the "queue full" log line, at most once a minute
     private volatile long updateHoldUntil;                      // an update downloads until then: the wake lock stays
     private final Handler main = new Handler(Looper.getMainLooper());
     private TikTokBridge bridge;
     private String lastNote = "";
+    // Read once (round 11): /ping and every /wait said them, each a PackageManager call. An update restarts the process.
+    private String versionName = "?";
+    private int versionCode;
 
     // Asleep: the TikTok page is closed and nothing holds the phone awake; only the listener waits for the tablet.
-    // The tablet wakes the helper when TikLive opens there (/wake, or any request) and puts it to sleep when TikLive
+    // The tablet wakes the helper when TikLive opens there (/wake, or a list request) and puts it to sleep when TikLive
     // closes there (/sleep, after a minute's grace). Three minutes without hearing from the tablet does the same.
+    // Round 11: it also starts asleep, and only /wake, the tablet's work requests and its share watch wake it (wakeFor).
     private static volatile boolean asleep;
     private volatile long asleepAt;                  // when it last went to sleep (for "resting for N min" in Settings)
-    private volatile boolean sleepPending;           // /sleep came: only /wake cancels it (a late request does not)
     private volatile long lastTablet = SystemClock.elapsedRealtime();
-    private static final long SLEEP_GRACE_MS = 60_000, NO_TABLET_MS = 3 * 60_000;
-    private final Runnable sleepNow = this::goToSleep;
+    /** When the tablet last said /sleep (elapsedRealtime), -1 when it has not since the helper started or since /wake. */
+    private volatile long lastSleepAsk = -1;
+    /** Awake only to answer a request that came just after TikLive closed on the tablet: it rests again soon (briefSleep). */
+    private volatile boolean briefWake;
+    static final long SLEEP_GRACE_MS = 60_000, NO_TABLET_MS = 3 * 60_000;
+    /**
+     * Round 11. For this long after /sleep a request may be one the closing tablet had already sent (the chat poll and the
+     * share watch are nearly always on their way): it never wakes the helper fully. And a helper woken by one rests again this
+     * long after the last such request ends.
+     */
+    static final long STRAY_MS = 10_000, BRIEF_MS = 30_000;
+    /**
+     * Round 11: the resting state (asleep, briefWake, the tick, the pending sleeps) changes only while holding this. Requests
+     * wake the helper on worker threads while it goes to sleep on the main thread; without it a wake could land between
+     * "asleep" and "no tick" and leave an awake helper with no tick, which then never rests (nor closes its page).
+     */
+    private final Object stateLock = new Object();
+    private final Runnable sleepNow = () -> goToSleep(false);
+    private final Runnable briefSleep = new Runnable() {
+        @Override public void run() {
+            if (!briefWake || running != HelperService.this) return;
+            if (active.get() > 0) { main.postDelayed(this, BRIEF_MS); return; }    // never in the middle of an answer
+            goToSleep(true);
+        }
+    };
 
     public static boolean isRunning() { return running != null; }
 
@@ -116,9 +144,17 @@ public final class HelperService extends Service {
         super.onCreate();
         bridge = TikTokBridge.get(this);
         portBusy = false;
+        // Round 11: started by a boot, an update, LinkMeter or the switch on the phone, the helper rests at once (the listener
+        // only: no tick, no page). It used to start awake and rest only after the 3-minute fallback. TikLive on the tablet
+        // always sends /wake when it opens, and a tablet that is already open wakes it with its next list ask or share watch.
+        asleep = true;
+        asleepAt = SystemClock.elapsedRealtime();
+        versionName = BuildConfigVersion.name(this);
+        versionCode = Updater.installedCode(this);
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "Tablet helper", NotificationManager.IMPORTANCE_LOW));
-        Notification n = note("Ready for the tablet");
+        lastNote = noteText();
+        Notification n = note(lastNote);
         if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         else startForeground(NOTE_ID, n);
         PowerManager pm = getSystemService(PowerManager.class);
@@ -132,9 +168,7 @@ public final class HelperService extends Service {
         acceptor = new Thread(this::acceptLoop, "helper-accept");
         acceptor.start();
         running = this;
-        asleep = false;
-        main.postDelayed(tick, 60_000);
-        Diag.log("helper started on port " + PORT);
+        Diag.log("helper started on port " + PORT + ", resting until TikLive opens on the tablet");
     }
 
     @Override
@@ -145,6 +179,7 @@ public final class HelperService extends Service {
         running = null;
         stopping = true;
         main.removeCallbacksAndMessages(null);       // the tick, a pending sleep, and every other post
+        stopHarvest();
         try { if (server != null) server.close(); } catch (Exception ignored) { }
         if (pool != null) pool.shutdownNow();
         if (wake != null && wake.isHeld()) wake.release();
@@ -163,7 +198,7 @@ public final class HelperService extends Service {
             bridge.idleCheck();
             if (SystemClock.elapsedRealtime() - lastTablet > NO_TABLET_MS) {
                 Diag.log("no word from the tablet for 3 minutes");
-                goToSleep();
+                goToSleep(false);
                 return;
             }
             update();
@@ -174,9 +209,17 @@ public final class HelperService extends Service {
     /** The notification says the helper's state; it changes only when the state does (not with every request). */
     private void update() {
         if (running != this) return;
-        String text = portBusy
+        String text = noteText();
+        if (text.equals(lastNote)) return;
+        lastNote = text;
+        getSystemService(NotificationManager.class).notify(NOTE_ID, note(text));
+    }
+
+    /** The notification's words for the state now (a helper awake only for a moment after TikLive closed still says asleep). */
+    private String noteText() {
+        return portBusy
                 ? "Port " + PORT + " is busy. Restart the phone."
-                : asleep
+                : asleep || briefWake
                 ? "Asleep. It wakes when you open TikLive on the tablet."
                 : bridge.qrMode()
                 ? "The tablet shows a sign-in code: scan it with the TikTok app."
@@ -185,9 +228,6 @@ public final class HelperService extends Service {
                 : bridge.captcha()
                 ? "TikTok wants a check. Open TikLive on the phone."
                 : "Awake: serving the tablet.";
-        if (text.equals(lastNote)) return;
-        lastNote = text;
-        getSystemService(NotificationManager.class).notify(NOTE_ID, note(text));
     }
 
     private Notification note(String text) {
@@ -259,7 +299,8 @@ public final class HelperService extends Service {
         boolean working = false;
         try (Socket sock = s) {
             sock.setSoTimeout(6000);         // the request line and headers (the tablet sends them at once)
-            BufferedReader in = new BufferedReader(new InputStreamReader(new Capped(sock.getInputStream(), 16 * 1024), StandardCharsets.UTF_8));
+            // A small buffer (round 11): the tablet's request is a few hundred bytes; longer lines still read whole.
+            BufferedReader in = new BufferedReader(new InputStreamReader(new Capped(sock.getInputStream(), 16 * 1024), StandardCharsets.UTF_8), 1024);
             String line = in.readLine();
             if (line == null) return;
             String h;
@@ -298,10 +339,17 @@ public final class HelperService extends Service {
                 served.incrementAndGet();
                 lastClient = sock.getInetAddress().getHostAddress();
             }
-            if (isWork(path)) { working = true; busyStart(); }
+            // A chat poll that reaches a resting helper (one the closing tablet had sent, see wakeFor) is told "busy" at once:
+            // no page is opened for it and the CPU is not held.
+            boolean restingChat = "/chat".equals(path) && (asleep || briefWake);
+            if (isWork(path) && !restingChat) { working = true; busyStart(); }
             else if ("/update".equals(path)) {          // the download runs on after the answer
-                updateHoldUntil = SystemClock.elapsedRealtime() + 2 * 60 * 1000L;
-                wake.acquire(2 * 60 * 1000L);
+                synchronized (this) {
+                    updateHoldUntil = SystemClock.elapsedRealtime() + 2 * 60 * 1000L;
+                    main.removeCallbacks(letGo);
+                    wake.acquire(2 * 60 * 1000L);
+                    heldUntil = updateHoldUntil;
+                }
             }
             sock.setSoTimeout(0);
             String body;
@@ -311,7 +359,7 @@ public final class HelperService extends Service {
             switch (path) {
                 case "/ping": {
                     JSONObject o = new JSONObject().put("ok", true).put("app", "tiklive")
-                            .put("version", BuildConfigVersion.name(this)).put("code", Updater.installedCode(this))
+                            .put("version", versionName).put("code", versionCode)
                             .put("check", bridge.captcha()).put("asleep", asleep).put("state", stateWord())
                             .put("signedIn", TikTokBridge.signedIn()).put("signin", busyPage)
                             .put("locked", !locked.isEmpty()).put("you", !locked.isEmpty() && locked.equals(key))
@@ -338,7 +386,11 @@ public final class HelperService extends Service {
                         fresh = fr == null;
                     }
                     if (fr == null) {
-                        if (keep) fr = bridge.browseAll(from(u), count(u), 26000, sort);
+                        // Round 11: a quick ask that found too few kept lives means the tablet's grid is empty: the first
+                        // page goes as soon as it is ready, without the "Top now" warm-up (about 20 s more); the harvest
+                        // below keeps finding lives, and scrolling, ⟳ or the tablet's later reload show them in order.
+                        boolean warm = !(keep && "1".equals(u.getQueryParameter("quick")));
+                        if (keep) fr = bridge.browseAll(from(u), count(u), 26000, sort, warm);
                         else fr = bridge.feed(from(u), count(u), 20000);
                     }
                     if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
@@ -355,7 +407,7 @@ public final class HelperService extends Service {
                     break;
                 case "/topic": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : topic(u); break;
                 case "/search": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : search(u); break;
-                case "/chat": body = stopped() ? err("the helper is stopping") : chat(u); break;
+                case "/chat": body = stopped() ? err("the helper is stopping") : restingChat ? chatResting() : chat(u); break;
                 case "/say": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : say(u); break;
                 case "/chatprobe": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : chatProbe(u); break;
                 case "/openapp": body = openInApp(u); break;
@@ -376,7 +428,10 @@ public final class HelperService extends Service {
                     body = new JSONObject().put("ok", true).put("state", stateWord()).toString();
                     break;
                 case "/sleep":
-                    sleepPending = true;
+                    // Round 11: for the next STRAY_MS a request may be one the closing tablet had already sent (wakeFor).
+                    lastSleepAsk = SystemClock.elapsedRealtime();
+                    // Nobody looks at Browse now: the phone stops looking for more lives at once (not after the grace).
+                    stopHarvest();
                     main.removeCallbacks(sleepNow);
                     // now=1 (round 10): the owner closed TikLive with ✕ on the tablet's home screen: rest at once. Without
                     // it (the tablet only left the screen) the minute's grace stays, so a quick look elsewhere costs nothing.
@@ -401,7 +456,16 @@ public final class HelperService extends Service {
         } catch (Exception e) {
             Diag.log("request failed: " + e);
         } finally {
-            if (working) busyEnd();
+            if (working) {
+                busyEnd();
+                // Round 11: the helper went to rest while this request worked (/sleep?now=1 or the 3-minute fallback in the
+                // middle of it), so a page the request opened after goToSleep would stay open behind a resting helper, where
+                // nothing closes it (no tick). It goes now, unless the owner is looking at it or signing in on the phone.
+                if (asleep && !stopping && running == this && bridge.pageOpen() && !bridge.shown() && !bridge.manualBusy()) {
+                    Diag.log("a request ended after the helper went to rest: its page is closed");
+                    bridge.destroy();
+                }
+            }
         }
     }
 
@@ -410,11 +474,14 @@ public final class HelperService extends Service {
         return asleep ? "asleep" : bridge.manualBusy() ? "signin" : bridge.captcha() ? "check" : "awake";
     }
 
-    /** The CPU stays awake while at least one request works (45 s at most each, so a lost release cannot drain the battery). */
     // ---------------------------------------------------------------- looking for more lives while Browse is open
 
     private volatile long harvestUntil;
     private volatile boolean harvesting;
+    // Round 11: stopHarvest bumps the number; a harvest thread of an older number ends at once (and is interrupted).
+    private volatile int harvestGen;
+    private Thread harvestThread;                    // the running harvest (hold this)
+    private int harvestThreadGen;                    // the number it runs for (hold this)
     static final long HARVEST_ASK_MS = 60_000, HARVEST_MAX_MS = 10 * 60_000, HARVEST_STEP_MS = 4000, HARVEST_STEP_MAX_MS = 30_000;
     /** The CPU is held awake only across each ask and this long after it (the page reads TikTok's answer meanwhile). */
     static final long HARVEST_HOLD_MS = 3000;
@@ -439,60 +506,118 @@ public final class HelperService extends Service {
      */
     private void harvest() {
         harvestUntil = SystemClock.elapsedRealtime() + HARVEST_ASK_MS;
-        synchronized (this) {
-            if (harvesting) return;
-            harvesting = true;
-        }
         final TikTokBridge b = bridge;
-        new Thread(() -> {
-            long start = SystemClock.elapsedRealtime();
-            int asks = 0, before = b.liveCount(), empty = 0, lastCount = before;
-            String why = "the tablet stopped asking";
-            try {
-                while (true) {
-                    // The pause itself holds nothing (review L8: the phone may sleep through it); the wake lock covers
-                    // only the ask and the few seconds the page takes to read TikTok's answer. It stops with the
-                    // tablet's interest, after 4 asks that brought nothing, or after 10 minutes.
-                    long gap = harvestGap(empty), hold = Math.min(gap, HARVEST_HOLD_MS);
-                    Thread.sleep(gap - hold);
-                    busyStart();
-                    try {
-                        long now = SystemClock.elapsedRealtime();
-                        if (now > harvestUntil) break;
-                        if (now - start > HARVEST_MAX_MS) { why = "10 minutes"; break; }
-                        if (stopping || asleep || running != this) { why = "the helper rests"; break; }
-                        String st = b.harvestStep();
-                        if ("wait".equals(st)) continue;
-                        if (!"ok".equals(st)) { why = st; break; }
-                        asks++;
-                        Thread.sleep(hold);                  // the page takes in this ask's lives
-                        int c = b.liveCount();
-                        empty = c > lastCount ? 0 : empty + 1;
-                        lastCount = c;
-                        if (empty >= HARVEST_EMPTY_STOP) { why = "TikTok had nothing new " + HARVEST_EMPTY_STOP + " times"; break; }
-                    } finally { busyEnd(); }
-                }
-            } catch (InterruptedException ignored) {
-            } finally {
-                harvesting = false;
-                Diag.log("kept looking for lives: " + asks + " asks, " + (b.liveCount() - before) + " more (stopped: " + why + ")");
-            }
-        }, "harvest").start();
+        final Thread t;
+        synchronized (this) {
+            // One that was told to stop (an older number) may still be ending: a new one starts beside it.
+            if (harvestThread != null && harvestThreadGen == harvestGen) return;
+            harvesting = true;
+            final int gen = harvestGen;
+            t = new Thread(() -> harvestLoop(b, gen), "harvest");
+            harvestThread = t;
+            harvestThreadGen = gen;
+        }
+        t.start();
     }
 
+    private void harvestLoop(TikTokBridge b, int gen) {
+        long start = SystemClock.elapsedRealtime();
+        int asks = 0, before = b.liveCount(), empty = 0, lastCount = before;
+        String why = "the tablet stopped asking";
+        try {
+            while (true) {
+                // The pause itself holds nothing (review L8: the phone may sleep through it); the wake lock covers
+                // only the ask and the few seconds the page takes to read TikTok's answer. It stops with the
+                // tablet's interest, after 4 asks that brought nothing, or after 10 minutes.
+                long gap = harvestGap(empty), hold = Math.min(gap, HARVEST_HOLD_MS);
+                Thread.sleep(gap - hold);
+                // Round 11: looked at before the CPU is held (a harvest that outlived the tablet took the lock once more).
+                long now = SystemClock.elapsedRealtime();
+                if (gen != harvestGen) { why = "the tablet left TikLive"; break; }
+                if (now > harvestUntil) break;
+                if (now - start > HARVEST_MAX_MS) { why = "10 minutes"; break; }
+                if (stopping || asleep || briefWake || running != this) { why = "the helper rests"; break; }
+                busyStart();
+                try {
+                    String st = b.harvestStep();
+                    if ("wait".equals(st)) continue;
+                    if (!"ok".equals(st)) { why = st; break; }
+                    asks++;
+                    Thread.sleep(hold);                  // the page takes in this ask's lives
+                    int c = b.liveCount();
+                    empty = c > lastCount ? 0 : empty + 1;
+                    lastCount = c;
+                    if (empty >= HARVEST_EMPTY_STOP) { why = "TikTok had nothing new " + HARVEST_EMPTY_STOP + " times"; break; }
+                } finally { busyEnd(false); }          // no lingering hold between asks (review L8)
+            }
+        } catch (InterruptedException e) {
+            why = "the tablet left TikLive";
+        } finally {
+            synchronized (this) {
+                if (harvestThread == Thread.currentThread()) { harvesting = false; harvestThread = null; }
+            }
+            Diag.log("kept looking for lives: " + asks + " asks, " + (b.liveCount() - before) + " more (stopped: " + why + ")");
+        }
+    }
+
+    /** Round 11: the harvest ends now (the tablet left TikLive, or the helper rests or stops), not at its next ask. */
+    private void stopHarvest() {
+        Thread t;
+        synchronized (this) {
+            harvestGen++;
+            t = harvestThread;
+        }
+        if (t != null) t.interrupt();
+    }
+
+    // ---------------------------------------------------------------- the CPU while the phone works
+
+    /** The wake lock's own timeout: a release that never comes still ends it (each work request renews it). */
+    static final long HOLD_MS = 45_000;
+    /** A request renews the hold only when less than this is left of it (each acquire is a call into Android's power service). */
+    static final long HOLD_RENEW_MS = 15_000;
+    /** The hold goes this long after the last request ends, so requests that follow each other (chat polls) share one. */
+    static final long LINGER_MS = 1_500;
+
+    /**
+     * Round 11: whether a request starting now must (re)take the wake lock: when it is not held, or its timeout is less than
+     * {@link #HOLD_RENEW_MS} away. Every acquire of a lock that is not reference counted is a binder call into Android's
+     * power service (and a note in the battery history), even when it is held already. Pure, unit-tested.
+     */
+    static boolean needsAcquire(boolean held, long heldUntil, long now) {
+        return !held || heldUntil - now < HOLD_RENEW_MS;
+    }
+
+    /** The CPU stays awake while at least one request works (45 s at most each, so a lost release cannot drain the battery). */
     private synchronized void busyStart() {
         active.incrementAndGet();
+        main.removeCallbacks(letGo);
         // An update's 2-minute hold is never shortened to 45 s by a request that starts meanwhile.
-        if (SystemClock.elapsedRealtime() < updateHoldUntil) return;
-        try { wake.acquire(45_000L); } catch (Exception ignored) { }
+        long now = SystemClock.elapsedRealtime();
+        if (now < updateHoldUntil) return;
+        try {
+            if (needsAcquire(wake.isHeld(), heldUntil, now)) { wake.acquire(HOLD_MS); heldUntil = now + HOLD_MS; }
+        } catch (Exception ignored) { }
     }
 
-    private synchronized void busyEnd() {
+    private void busyEnd() { busyEnd(true); }
+
+    /** {@code linger}: keep the hold {@link #LINGER_MS} more for a request that follows at once (not for the harvest). */
+    private synchronized void busyEnd(boolean linger) {
         if (active.decrementAndGet() <= 0) {
             active.set(0);
             if (SystemClock.elapsedRealtime() < updateHoldUntil) return;    // an update is still downloading
-            try { if (wake.isHeld()) wake.release(); } catch (Exception ignored) { }
+            main.removeCallbacks(letGo);
+            if (linger) main.postDelayed(letGo, LINGER_MS);
+            else releaseIfIdle();
         }
+    }
+
+    /** Lets the wake lock go when no request works (and no update downloads). */
+    private synchronized void releaseIfIdle() {
+        if (active.get() > 0 || SystemClock.elapsedRealtime() < updateHoldUntil) return;
+        try { if (wake != null && wake.isHeld()) wake.release(); } catch (Exception ignored) { }
+        heldUntil = 0;
     }
 
     private static void writeJson(Socket sock, String body) throws IOException { write(sock, 200, "application/json", body); }
@@ -525,47 +650,131 @@ public final class HelperService extends Service {
         }
     }
 
+    /** What a request does to a resting helper (see {@link #wakeFor}). */
+    static final int WAKE_NONE = 0, WAKE_FULL = 1, WAKE_BRIEF = 2;
+
     /**
-     * Every request is the tablet in use: it wakes a sleeping helper. A pending /sleep is cancelled only by /wake
+     * Round 11: what a request does to a resting helper. Pure, unit-tested.
+     * <ul>
+     * <li>{@code /wake} (TikLive opened on the tablet) always wakes it fully, and cancels a pending sleep.</li>
+     * <li>Only the tablet's work requests ({@link #isWork}) and its share watch ({@code /wait}) can wake it. {@code /ping}
+     * (the tablet's address probe, Settings, or any device on the network), {@code /feedinfo}, {@code /sleep}, {@code /diag},
+     * {@code /update} and {@code /openapp} never do: they need no page and no awake helper.</li>
+     * <li>An awake helper is not changed (in the minute's grace after /sleep, only /wake cancels the sleep).</li>
+     * <li>For {@link #STRAY_MS} after /sleep ({@code sinceSleepAskMs}, Long.MAX_VALUE when none) a request may be one the
+     * closing tablet had already sent: a list or a lookup is answered but the phone rests again soon after
+     * ({@code WAKE_BRIEF}: TikLive may have been opened again at once, and its /wake then wakes it fully); the chat poll and
+     * the share watch wake nothing then.</li>
+     * </ul>
+     * {@code brief}: the helper is awake only for such a request; then a work request keeps it so a little longer, and one
+     * that comes after the window (the tablet is open after all) wakes it fully.
+     */
+    static int wakeFor(String path, boolean asleep, boolean brief, long sinceSleepAskMs) {
+        if (path == null) return WAKE_NONE;
+        if ("/wake".equals(path)) return WAKE_FULL;
+        boolean work = isWork(path);
+        if (!work && !"/wait".equals(path)) return WAKE_NONE;
+        if (!asleep && !brief) return WAKE_NONE;
+        if (sinceSleepAskMs >= 0 && sinceSleepAskMs < STRAY_MS) {
+            return work && !"/chat".equals(path) ? WAKE_BRIEF : WAKE_NONE;
+        }
+        return WAKE_FULL;
+    }
+
+    /** Whether a request says the tablet is still there (it keeps an awake helper from its 3-minute fallback). Pure. */
+    static boolean fromTabletInUse(String path) {
+        return !"/ping".equals(path) && !"/sleep".equals(path);     // anything on the network may /ping
+    }
+
+    /**
+     * The tablet's requests wake a resting helper as {@link #wakeFor} says. A pending /sleep is cancelled only by /wake
      * (TikLive opened again on the tablet): a late request from the tablet's last moments must not keep the phone up.
      */
     private void tabletSeen(String path) {
-        lastTablet = SystemClock.elapsedRealtime();
-        if ("/sleep".equals(path)) return;
-        if ("/wake".equals(path)) { sleepPending = false; main.removeCallbacks(sleepNow); return; }
-        if (sleepPending) return;
-        if (asleep) wakeUp(false);
+        long now = SystemClock.elapsedRealtime();
+        if (fromTabletInUse(path)) lastTablet = now;
+        synchronized (stateLock) {
+            if ("/wake".equals(path)) {                 // the case below wakes it (with or without the LIVE page)
+                main.removeCallbacks(sleepNow);
+                lastSleepAsk = -1;
+                return;
+            }
+            long ask = lastSleepAsk;
+            switch (wakeFor(path, asleep, briefWake, ask < 0 ? Long.MAX_VALUE : now - ask)) {
+                case WAKE_FULL: wakeUpLocked(); break;
+                case WAKE_BRIEF: wakeBrieflyLocked(path); break;
+                default:
+            }
+        }
     }
 
     /** TikLive opened on the tablet: back to work, and open the LIVE page early so the first lives come quickly. */
     private void wakeUp(boolean preload) {
-        boolean was = asleep;
+        synchronized (stateLock) { wakeUpLocked(); }
+        if (preload && !stopped()) bridge.showLive(false);
+    }
+
+    /** Hold stateLock. */
+    private void wakeUpLocked() {
+        boolean was = asleep || briefWake;
         asleep = false;
+        if (briefWake) { briefWake = false; main.removeCallbacks(briefSleep); }
         if (was) {
             Diag.log("helper woken by the tablet");
             main.removeCallbacks(tick);
             main.postDelayed(tick, 60_000);
         }
-        if (preload && !stopped()) bridge.showLive(false);
         main.post(this::update);
     }
 
-    /** TikLive closed on the tablet: close the TikTok page and let the phone sleep. The listener stays. */
-    private void goToSleep() {
-        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(this::goToSleep); return; }
-        sleepPending = false;
-        if (asleep || running != this) return;
-        if (bridge.manualBusy()) {                  // the owner is signing in on the phone: not now
-            main.postDelayed(sleepNow, SLEEP_GRACE_MS);
-            return;
+    /**
+     * Round 11: a list or lookup came just after TikLive closed on the tablet (wakeFor): it is answered, and the helper rests
+     * again {@link #BRIEF_MS} after the last such request (briefSleep), unless /wake comes. No tick, no notification change.
+     * Hold stateLock.
+     */
+    private void wakeBrieflyLocked(String path) {
+        if (asleep) Diag.log(path + " came just after TikLive closed on the tablet: answered, then the helper rests again");
+        asleep = false;
+        briefWake = true;
+        main.removeCallbacks(briefSleep);
+        main.postDelayed(briefSleep, BRIEF_MS);
+    }
+
+    /** A chat poll that reached a resting helper: "busy" at once, no page (the tablet asks again in 10 s). */
+    private String chatResting() throws Exception {
+        TikTokBridge.ChatState st = bridge.chatIdle();
+        return new JSONObject().put("ok", true).put("seq", st.seq).put("epoch", st.epoch).put("open", false)
+                .put("state", "busy").put("lines", new JSONArray()).toString();
+    }
+
+    /**
+     * TikLive closed on the tablet: close the TikTok page and let the phone sleep. The listener stays.
+     * {@code onlyIfBrief} (round 11, briefSleep): only while the helper is still awake just for a request that came after
+     * TikLive closed; a /wake that came meanwhile wins.
+     */
+    private void goToSleep(boolean onlyIfBrief) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> goToSleep(onlyIfBrief)); return; }
+        synchronized (stateLock) {
+            if (asleep || running != this || (onlyIfBrief && !briefWake)) return;
+            if (bridge.manualBusy()) {              // the owner is signing in on the phone: not now
+                main.postDelayed(sleepNow, SLEEP_GRACE_MS);
+                return;
+            }
+            if (briefWake) Diag.log("nothing more came after TikLive closed on the tablet: the helper rests again");
+            asleep = true;
+            briefWake = false;
+            main.removeCallbacks(briefSleep);
+            asleepAt = SystemClock.elapsedRealtime();
+            main.removeCallbacks(tick);             // nothing to check while asleep
         }
-        asleep = true;
-        asleepAt = SystemClock.elapsedRealtime();
-        main.removeCallbacks(tick);                 // nothing to check while asleep
+        stopHarvest();                              // round 11: at once, not at its next ask
         if (!bridge.shown()) bridge.destroy();     // the page stays only while someone looks at it on the phone
         TikTokBridge.saveCookies();                 // round 10: a sleeping phone may be ended by Android: the sign-in is on disk
         bridge.sleepTrim();
-        if (wake != null && wake.isHeld() && SystemClock.elapsedRealtime() >= updateHoldUntil) wake.release();
+        synchronized (this) {
+            main.removeCallbacks(letGo);
+            if (wake != null && wake.isHeld() && SystemClock.elapsedRealtime() >= updateHoldUntil) { wake.release(); heldUntil = 0; }
+        }
         Diag.log("helper asleep until the tablet opens TikLive");
         update();
     }
@@ -664,7 +873,9 @@ public final class HelperService extends Service {
         String user = Prefs.cleanUser(u.getQueryParameter("u"));
         if (user.isEmpty()) return err("no creator named");
         TikTokBridge.ChatState st = new TikTokBridge.ChatState();
-        List<TikTokBridge.ChatLine> lines = bridge.chat(user, Math.max(0, num(u, "since", 0)), num(u, "ep", -1), 10000, st);
+        // Round 11: at most one answer with lines a second (a busy chat used to bring the tablet back for every line).
+        List<TikTokBridge.ChatLine> lines = bridge.chat(user, Math.max(0, num(u, "since", 0)), num(u, "ep", -1), 10000, st,
+                TikTokBridge.CHAT_GAP_MS);
         JSONArray a = new JSONArray();
         for (TikTokBridge.ChatLine l : lines) a.put(new JSONObject().put("s", l.seq).put("n", l.nick).put("t", l.text));
         return new JSONObject().put("ok", true).put("seq", st.seq).put("epoch", st.epoch).put("open", st.open)
