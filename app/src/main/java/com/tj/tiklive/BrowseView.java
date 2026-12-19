@@ -264,11 +264,11 @@ final class BrowseView extends LinearLayout {
         return !addedVisible && pageHadLives && !end && emptyPagesSoFar < AUTO_MORE;
     }
 
-    /** Records how busy a topic was: lives × 1e9 + viewers (only lives count first, viewers break ties). */
+    /** Records how busy a topic was: viewers × 1000 + lives (people watching count first, the number of lives breaks ties). */
     static long scoreOf(List<Room> rooms) {
         long views = 0;
         for (Room r : rooms) if (r.viewers > 0) views += r.viewers;
-        return rooms.size() * 1_000_000_000L + Math.min(views, 999_999_999L);
+        return Math.min(views, 999_999_999_999L) * 1000L + Math.min(rooms.size(), 999);
     }
 
     // ---------------------------------------------------------------- what the activity tells it
@@ -379,11 +379,26 @@ final class BrowseView extends LinearLayout {
         }
         boolean fewest = prefs.browseFewest();
         Collections.sort(shown, fewest ? Room.BY_FEWEST : Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
+        guessOn = prefs.guessFemale();
+        guessAgree = guessMarked = 0;
+        if (guessOn) {
+            // How often the guess agrees with the owner's own marks, over the lives in the grid (shown in Settings).
+            for (Room r : all.values()) {
+                Integer m = r.user.isEmpty() ? null : marks.get(r.user);
+                if (m == null || m == Prefs.NONE || prefs.markOf(r.user) == Prefs.NONE) continue;    // auto ♀ is not the owner's
+                guessMarked++;
+                if ((m == Prefs.FEMALE) == r.femaleGuess()) guessAgree++;
+            }
+        }
         if (f == 3) {                                        // female first: marked ones on top, each group keeps the viewer order
-            List<Room> top = new ArrayList<>(), rest = new ArrayList<>();
-            for (Room r : shown) (markFor(r) == Prefs.FEMALE ? top : rest).add(r);
+            List<Room> top = new ArrayList<>(), guessed = new ArrayList<>(), rest = new ArrayList<>();
+            for (Room r : shown) {
+                int m = markFor(r);
+                (m == Prefs.FEMALE ? top : guessOn && m == Prefs.NONE && r.femaleGuess() ? guessed : rest).add(r);
+            }
             shown.clear();
             shown.addAll(top);
+            shown.addAll(guessed);
             shown.addAll(rest);
         }
         filterBtn.setText(FILTERS[f]);
@@ -406,12 +421,38 @@ final class BrowseView extends LinearLayout {
      */
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
-        info.setText(infoText(shown.size(), hidden, prefs.browseFewest(), Topics.label(prefs.browseTopic()), loading, note));
+        info.setText(infoText(shown.size(), hidden, prefs.browseFewest(), Topics.label(prefs.browseTopic()), loading, note, looking));
     }
 
+    /** The phone is still looking for lives (Browse "All"): the count line says so. */
+    void setLooking(boolean on) {
+        if (looking == on) return;
+        looking = on;
+        updateInfo();
+    }
+
+    private boolean looking;
+    private boolean guessOn;
+    private int guessAgree, guessMarked;
+
+    /** "The name guess agreed with your marks on A of B": for Settings ("" when off or nothing marked is in the grid). */
+    String guessStat() {
+        if (!guessOn) return "";
+        if (guessMarked == 0) return "No creator you marked is in the grid now, so the guess cannot be checked yet.";
+        return "The name guess agrees with your own marks on " + guessAgree + " of " + guessMarked + " marked creators in the grid ("
+                + (guessAgree * 100 / guessMarked) + "%).";
+    }
+
+    /** Index of the first card on the screen (an automatic reload only happens near the top). */
+    int firstVisible() { return grid.getFirstVisiblePosition(); }
+
     static String infoText(int shownN, int hiddenN, boolean fewest, String topic, boolean loading, String note) {
+        return infoText(shownN, hiddenN, fewest, topic, loading, note, false);
+    }
+
+    static String infoText(int shownN, int hiddenN, boolean fewest, String topic, boolean loading, String note, boolean looking) {
         if (shownN == 0 && !loading) return hiddenN > 0 ? "No lives to show · " + hiddenN + " hidden by the filter." : "No lives to show.";
-        String t = shownN + " found so far · " + topic;
+        String t = shownN + " found" + (looking ? " · still looking" : " so far") + " · " + topic;
         if (hiddenN > 0) t += " · " + hiddenN + " hidden";
         t += " · " + (fewest ? "Fewest viewers" : "Most viewers") + " (of those seen)";
         if (note != null && !note.isEmpty() && shownN > 0) t += "\n" + note;
@@ -478,7 +519,7 @@ final class BrowseView extends LinearLayout {
             // The handle too, so two creators with the same display name can be told apart.
             String handle = !r.nick.isEmpty() && !r.user.isEmpty() ? "@" + r.user + " · " : "";
             sub.setText(handle + (r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
-                    + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : ""));
+                    + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : guessOn && r.femaleGuess() ? "  ♀?" : ""));
             if (covers != null) covers.load(r.cover, img, coverWidth());
             else { img.setTag(r.cover); img.setImageDrawable(null); }
         }

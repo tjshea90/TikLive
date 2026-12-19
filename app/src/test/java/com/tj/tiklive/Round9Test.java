@@ -238,4 +238,28 @@ public class Round9Test {
         assertFalse(BrowseView.shouldAskAgain(false, false, false, 0));   // the phone had nothing: no loop
         assertFalse(BrowseView.shouldAskAgain(false, true, true, 0));
     }
+
+    @Test public void femaleGuessReadsNamesOnly() {
+        assertTrue(Room.guessFemale("Queen Bee", "bee"));
+        assertTrue(Room.guessFemale("Ana 💅", "ana"));
+        assertTrue(Room.guessFemale("", "its_girl_maria"));
+        assertFalse(Room.guessFemale("Sherlock", "sher.lock"));         // "her" inside a word is not "her"
+        assertFalse(Room.guessFemale("Mike", "mike99"));
+        assertFalse(Room.guessFemale(null, null));
+        Room r = new Room();
+        r.nick = "Lady Gaming";
+        assertTrue(r.femaleGuess());
+    }
+
+    @Test public void savedBrowseListIsShownOnlyWhileRecent() {
+        long now = 10L * 24 * 3_600_000L;
+        assertTrue(PlayerActivity.savedListUsable(now - 60_000, now));
+        assertFalse(PlayerActivity.savedListUsable(now - 7 * 3_600_000L, now));
+        assertFalse(PlayerActivity.savedListUsable(0, now));
+        assertFalse(PlayerActivity.savedListUsable(now + 60_000, now));      // a clock set back: not trusted
+        assertTrue(PlayerActivity.savedListNote(now - 12 * 60_000, now).startsWith("From 12 min ago"));
+        assertTrue(PlayerActivity.savedListNote(now - 10_000, now).startsWith("From a moment ago"));
+        assertTrue(BrowseView.infoText(40, 0, false, "All", false, "", true).contains("still looking"));
+        assertFalse(BrowseView.infoText(40, 0, false, "All", false, "", false).contains("still looking"));
+    }
 }

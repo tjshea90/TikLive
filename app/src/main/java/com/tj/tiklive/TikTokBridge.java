@@ -711,6 +711,50 @@ public final class TikTokBridge {
         } finally { leave(); }
     }
 
+    /** Lives in the LIVE feed's kept list that are live now (the tablet's "N found" while the phone keeps looking). */
+    public int liveCount() {
+        synchronized (lock) {
+            int k = 0;
+            for (Room r : feed.values()) if (r.isLive()) k++;
+            return k;
+        }
+    }
+
+    /**
+     * Browse "All" from what is kept, with no page load: a quick first page while the real one loads, or the list
+     * again after the phone kept looking. Null when fewer than {@code min} lives are kept.
+     */
+    public List<Room> keptAll(int from, int n, int sort, int min) {
+        synchronized (lock) {
+            prune(feed, SystemClock.elapsedRealtime());
+            List<Room> l = liveOnly(feed.values());
+            if (l.size() < min) return null;
+            sortRooms(l, sort);
+            snap = l;
+            return sub(snap, from, n);
+        }
+    }
+
+    /**
+     * One step of the phone looking for more lives while the tablet's Browse is open (worker thread, every few
+     * seconds): asks the open LIVE page for its next page. Never loads or takes a page. Answers "ok", "wait" (a tablet
+     * request is using the page) or why it should stop: "taken" (another page is open), "full", "end", "check",
+     * "signin".
+     */
+    public String harvestStep() {
+        synchronized (lock) {
+            if (!"live".equals(page)) return "taken";
+            if (captcha) return "check";
+            if (feed.size() >= MAX_FEED) return "full";
+            if (!feedHasMore) return "end";
+            if (activeLists > 0 || state.startsWith("loading")) return "wait";
+            lastUse = SystemClock.elapsedRealtime();      // the page is in use: it must not idle out meanwhile
+        }
+        if (manualBusy()) return "signin";
+        more();
+        return "ok";
+    }
+
     static void sortRooms(List<Room> l, int sort) {
         if (sort == SORT_MOST) Collections.sort(l, Room.BY_VIEWERS);           // stable: ties keep the order seen
         else if (sort == SORT_FEWEST) Collections.sort(l, Room.BY_FEWEST);
@@ -1104,17 +1148,6 @@ public final class TikTokBridge {
             Pool p = pools.get(topicId);
             int done = p == null ? 0 : p.next;
             return "The phone searched " + done + " of " + totalSources + " TikTok pages and found no lives (search may need a login).";
-        }
-    }
-
-    /** While the helper sleeps: drop lives not seen for 30 minutes from every list (the lists themselves stay). */
-    public void pruneAll() {
-        synchronized (lock) {
-            long now = SystemClock.elapsedRealtime();
-            prune(feed, now);
-            prune(found, now);
-            prune(searchFound, now);
-            for (Pool p : pools.values()) prune(p.rooms, now);
         }
     }
 

@@ -146,10 +146,12 @@ public class Round8Test {
         assertTrue(BrowseView.infoText(0, 2, false, "All", false, "").contains("2 hidden"));
     }
 
-    @Test public void topicScoreCountsLivesFirst() {
-        long few = BrowseView.scoreOf(Arrays.asList(room("a", 900_000)));
+    @Test public void topicScoreCountsViewersFirst() {
+        // Round 9: people watching count first; the number of lives only breaks ties.
+        long busy = BrowseView.scoreOf(Arrays.asList(room("a", 900_000)));
         long many = BrowseView.scoreOf(Arrays.asList(room("a", 1), room("b", 1)));
-        assertTrue(many > few);
+        assertTrue(busy > many);
+        assertTrue(BrowseView.scoreOf(Arrays.asList(room("a", 5), room("b", 5))) > BrowseView.scoreOf(Arrays.asList(room("a", 10))));
     }
 
     @Test public void coverSamplingKeepsBothSides() {

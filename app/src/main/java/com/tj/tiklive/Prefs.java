@@ -190,6 +190,10 @@ public final class Prefs {
     }
 
     /** Off by default: count creators TikTok calls female as ♀ (TikTok rarely says; never overrides a mark). */
+    /** Off unless the owner turns it on: "♀ first" puts creators whose names look female next after the marked ones. */
+    public boolean guessFemale() { return p.getBoolean("guessFemale", false); }
+    public void setGuessFemale(boolean on) { p.edit().putBoolean("guessFemale", on).apply(); }
+
     public boolean autoFemale() { return p.getBoolean("autoFemale", false); }
     public void setAutoFemale(boolean on) { p.edit().putBoolean("autoFemale", on).apply(); }
 

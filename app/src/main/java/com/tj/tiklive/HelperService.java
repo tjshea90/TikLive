@@ -325,12 +325,29 @@ public final class HelperService extends Service {
                     if (stopped()) { body = err("the helper is stopping"); break; }
                     if (busyPage) { body = err(busyText); break; }
                     int q = num(u, "quality", -1);
-                    List<Room> fr;
-                    if ("1".equals(u.getQueryParameter("keep"))) fr = bridge.browseAll(from(u), count(u), 26000, num(u, "sort", TikTokBridge.SORT_NONE));
-                    else fr = bridge.feed(from(u), count(u), 20000);
-                    body = rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q);
+                    List<Room> fr = null;
+                    boolean keep = "1".equals(u.getQueryParameter("keep")), fresh = true;
+                    int sort = num(u, "sort", TikTokBridge.SORT_NONE);
+                    if (keep && from(u) == 0 && ("1".equals(u.getQueryParameter("kept")) || "1".equals(u.getQueryParameter("quick")))) {
+                        // kept=1: the list again from what the phone found meanwhile (no page load). quick=1: the
+                        // kept lives at once when there are 40, and the tablet asks again for the fresh list.
+                        fr = bridge.keptAll(0, count(u), sort, "1".equals(u.getQueryParameter("kept")) ? 1 : 40);
+                        fresh = fr == null;
+                    }
+                    if (fr == null) {
+                        if (keep) fr = bridge.browseAll(from(u), count(u), 26000, sort);
+                        else fr = bridge.feed(from(u), count(u), 20000);
+                    }
+                    if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
+                    JSONObject fo = new JSONObject(rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q));
+                    if (keep) fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh);
+                    body = fo.toString();
                     break;
                 }
+                case "/feedinfo":
+                    // Cheap: what the phone has found for Browse "All" and whether it is still looking (no page work).
+                    body = new JSONObject().put("ok", true).put("total", bridge.liveCount()).put("busy", harvesting).toString();
+                    break;
                 case "/topic": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : topic(u); break;
                 case "/search": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : search(u); break;
                 case "/chat": body = stopped() ? err("the helper is stopping") : chat(u); break;
@@ -378,6 +395,50 @@ public final class HelperService extends Service {
     }
 
     /** The CPU stays awake while at least one request works (45 s at most each, so a lost release cannot drain the battery). */
+    // ---------------------------------------------------------------- looking for more lives while Browse is open
+
+    private volatile long harvestUntil;
+    private volatile boolean harvesting;
+    static final long HARVEST_ASK_MS = 60_000, HARVEST_MAX_MS = 180_000, HARVEST_STEP_MS = 3000;
+
+    /**
+     * The tablet's Browse "All" asked: for the next minute (each ask extends it, 3 minutes at most in one go) the phone
+     * asks its open LIVE page for another page every 3 s, so the grid grows without the owner scrolling. It never
+     * loads a page or takes one from chat or a search, and stops when the list is full, TikTok has no more, wants a
+     * check, sign-in starts or the helper sleeps. One short thread, only while it runs.
+     */
+    private void harvest() {
+        harvestUntil = SystemClock.elapsedRealtime() + HARVEST_ASK_MS;
+        synchronized (this) {
+            if (harvesting) return;
+            harvesting = true;
+        }
+        final TikTokBridge b = bridge;
+        new Thread(() -> {
+            long start = SystemClock.elapsedRealtime();
+            int asks = 0, before = b.liveCount();
+            String why = "the tablet stopped asking";
+            try {
+                while (true) {
+                    busyStart();
+                    try { Thread.sleep(HARVEST_STEP_MS); } finally { busyEnd(); }
+                    long now = SystemClock.elapsedRealtime();
+                    if (now > harvestUntil) break;
+                    if (now - start > HARVEST_MAX_MS) { why = "3 minutes"; break; }
+                    if (stopping || asleep || running != this) { why = "the helper rests"; break; }
+                    String st = b.harvestStep();
+                    if ("wait".equals(st)) continue;
+                    if (!"ok".equals(st)) { why = st; break; }
+                    asks++;
+                }
+            } catch (InterruptedException ignored) {
+            } finally {
+                harvesting = false;
+                Diag.log("kept looking for lives: " + asks + " asks, " + (b.liveCount() - before) + " more (stopped: " + why + ")");
+            }
+        }, "harvest").start();
+    }
+
     private synchronized void busyStart() {
         active.incrementAndGet();
         // An update's 2-minute hold is never shortened to 45 s by a request that starts meanwhile.

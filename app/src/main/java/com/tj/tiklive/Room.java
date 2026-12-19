@@ -35,6 +35,29 @@ public final class Room {
     /** The quality the phone trimmed the streams for (toJson(q)), or -1 when they are all there. */
     public int fq = -1;
     private String normCache, rawCache;     // title + names, ready for topic matching (worked out once)
+    private int guessCache = -1;            // femaleGuess(), worked out once
+
+    /**
+     * A guess, from the display name and @name only, that the creator is a woman (words such as "girl", "queen",
+     * "her", or emoji such as 💅 👸 🎀 ♀). Used only when the owner turns it on, only to order "♀ first", and shown
+     * as a dim "♀?": it is often wrong, so it never hides anyone and never marks anyone.
+     */
+    public boolean femaleGuess() {
+        if (guessCache < 0) guessCache = guessFemale(nick, user) ? 1 : 0;
+        return guessCache == 1;
+    }
+
+    private static final String[] GUESS_EMOJI = {"💅", "👸", "💄", "👗", "🎀", "💃", "👩", "🙋‍♀", "💁‍♀", "🧚‍♀", "♀", "👠", "👛", "🌸"};
+    private static final java.util.regex.Pattern GUESS_WORDS = java.util.regex.Pattern.compile(
+            "(^|[^a-z])(girl|girly|girlie|gurl|queen|princess|lady|miss|mrs|sis|mama|mommy|momma|wife|gal|she|her|chica|reina|"
+                    + "babygirl|bbygirl|goddess|diva|barbie|mami|hermosa|bella)(s)?($|[^a-z])");
+
+    static boolean guessFemale(String nick, String user) {
+        String n = (nick == null ? "" : nick) + " " + (user == null ? "" : user);
+        for (String e : GUESS_EMOJI) if (n.contains(e)) return true;
+        String l = n.toLowerCase(java.util.Locale.ROOT).replace('_', ' ').replace('.', ' ');
+        return GUESS_WORDS.matcher(l).find();
+    }
 
     /** Title and names, normalised for {@link Topics#matchesNorm} (cached). */
     String normText() {

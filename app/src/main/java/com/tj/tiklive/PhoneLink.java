@@ -40,6 +40,9 @@ public final class PhoneLink {
     private static final long GOOD_MS = 30_000;
     private static final Object PROBE = new Object();
 
+    /** A network link came up: the next request asks every route again (the last good address is still tried first). */
+    static void networkChanged() { goodAt = 0; }
+
     public PhoneLink(Context c) {
         app = c.getApplicationContext();
         prefs = new Prefs(app);
@@ -261,6 +264,13 @@ public final class PhoneLink {
     public List<Room> rooms(String path, int timeoutMs, String[] meta, AtomicReference<HttpURLConnection> handle) throws Exception {
         JSONObject o = new JSONObject(getText(path, timeoutMs, handle));
         if (meta != null && meta.length >= 2) { meta[0] = o.optString("why", ""); meta[1] = o.optString("via", ""); }
+        if (meta != null && meta.length >= 5) {
+            // Browse "All" only: how many lives the phone holds, whether it is still looking, and whether this was its
+            // fresh list or a quick one from what it kept (an older phone sends none of these).
+            meta[2] = o.has("total") ? Integer.toString(o.optInt("total")) : "";
+            meta[3] = o.optBoolean("busy") ? "1" : "";
+            meta[4] = o.optBoolean("fresh", true) ? "" : "kept";
+        }
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         JSONArray a = o.optJSONArray("rooms");
         List<Room> out = new ArrayList<>();

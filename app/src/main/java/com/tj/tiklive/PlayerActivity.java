@@ -121,6 +121,28 @@ public final class PlayerActivity extends Activity {
     // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
     private BrowseView browse;
     private boolean browseOpen, browseLoading;
+    // Browse "All": the phone is still looking for lives (polled with /feedinfo while true); its last count; whether the
+    // one automatic reload after it stopped was done for this list.
+    private boolean phoneLooking, keptReloadDone;
+    private int phoneTotal;
+    private final Runnable feedInfoPoll = this::pollFeedInfo;
+    // Browse failed (or is waiting) because the phone could not be reached: a new network link retries it at once.
+    private boolean browseLinkDown;
+    // Watches for a network link coming up while TikLive is on the screen (the tablet joining the phone's hotspot).
+    private android.net.ConnectivityManager.NetworkCallback netWatch;
+    private long netWatchFrom, netActedAt;
+    private final Runnable onNewLink = this::newLink;
+
+    private void newLink() {
+        if (!started || destroyed) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - netActedAt < 5000) return;          // links flap: once per 5 s at most
+        netActedAt = now;
+        PhoneLink.networkChanged();
+        Diag.log("network link up: waking the phone" + (browseOpen && browseLinkDown ? ", Browse again" : ""));
+        tellPhone("/wake?p=0");
+        if (browseOpen && browseLinkDown && !browseLoading) loadBrowse(true);
+    }
     private CappedColumn chatRows;                     // the live's chat: one row per message, newest at the bottom
     private final List<TextView> chatRowViews = new ArrayList<>();
     private TextView chatState;                        // one light line: what the phone is doing with the chat
@@ -408,6 +430,38 @@ public final class PlayerActivity extends Activity {
         // within a minute). Right after a list request (which opens the phone's page itself) it says p=0, so the
         // phone does not load its LIVE page a second time and cancel the first load.
         tellPhone(wakePath(SystemClock.elapsedRealtime() - lastAskAt <= 2000));
+        watchNetwork(true);
+    }
+
+    /**
+     * On the screen only: a link that comes up (Wi-Fi joined, tether up) wakes the phone and retries a Browse that
+     * could not reach it, without waiting for ⟳. The links already up when it starts are ignored (onStart has just
+     * asked). Fails softly: without it, the retries and ⟳ work as before.
+     */
+    private void watchNetwork(boolean on) {
+        android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (cm == null) return;
+        try {
+            if (!on) {
+                if (netWatch != null) cm.unregisterNetworkCallback(netWatch);
+                netWatch = null;
+                main.removeCallbacks(onNewLink);
+                return;
+            }
+            if (netWatch != null) return;
+            netWatchFrom = SystemClock.elapsedRealtime();
+            netWatch = new android.net.ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(android.net.Network n) {
+                    if (SystemClock.elapsedRealtime() - netWatchFrom < 2000) return;    // the links that were already up
+                    main.removeCallbacks(onNewLink);
+                    main.postDelayed(onNewLink, 1500);          // let the address settle first
+                }
+            };
+            cm.registerNetworkCallback(new android.net.NetworkRequest.Builder().build(), netWatch);
+        } catch (Exception e) {
+            netWatch = null;
+            Diag.log("network watch off: " + e);
+        }
     }
 
     /** "/wake", or "/wake?p=0" (wake, but do not open the LIVE page now) when a list request has just gone out. */
@@ -455,6 +509,8 @@ public final class PlayerActivity extends Activity {
 
     @Override
     protected void onStop() {
+        watchNetwork(false);
+        main.removeCallbacks(feedInfoPoll);
         stopChat();
         tellPhone("/sleep");           // TikLive left the screen: the phone closes its TikTok page and rests
         started = false;
@@ -1060,7 +1116,93 @@ public final class PlayerActivity extends Activity {
         browse.setVisibility(View.VISIBLE);
         if (!viaBack) { browse.buildChips(); browse.rebuild(); }    // the busiest topics move to the front (not under a finger)
         browse.onShow();
-        if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+        if (browse.isEmpty()) loadBrowse(true, 0, "quick");
+        else if (SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+    }
+
+    /**
+     * Browse "All" while the phone keeps looking: every 15 s a cheap /feedinfo. When the phone stops, the grid is
+     * reloaded once from what it found (only near the top of the grid, so nobody loses their place; further down the
+     * line says ⟳ shows them).
+     */
+    private void pollFeedInfo() {
+        if (!started || destroyed || !browseOpen || !phoneLooking) return;
+        final int gen = browseGen;
+        bg.execute(() -> {
+            JSONObject o;
+            try { o = link.get("/feedinfo", 4000); } catch (Exception e) { o = null; }
+            final JSONObject f = o;
+            main.post(() -> {
+                if (gen != browseGen || !started || destroyed || !browseOpen || browse == null) return;
+                if (f == null || !f.optBoolean("ok")) { phoneLooking = false; browse.setLooking(false); return; }
+                int total = f.optInt("total", phoneTotal);
+                boolean busy = f.optBoolean("busy");
+                boolean grew = total > phoneTotal;
+                phoneTotal = total;
+                if (busy) { main.postDelayed(feedInfoPoll, 15_000); return; }
+                phoneLooking = false;
+                browse.setLooking(false);
+                if (!grew && total <= browseFetched) return;
+                if (keptReloadDone || browseLoading) return;
+                keptReloadDone = true;
+                if (browse.firstVisible() < 3) loadBrowse(true, 0, "kept");
+                else browse.setNote("The phone found " + total + " lives: ⟳ shows them in order.");
+            });
+        });
+    }
+
+    // ---------------------------------------------------------------- the last Browse list, kept on the tablet
+
+    private static final int SAVED_MAX = 120;
+
+    /** Keeps the grid's first page on the tablet (its own worker; no stream addresses: they expire). */
+    private void saveList(String topic, List<Room> rooms) {
+        final List<Room> copy = new ArrayList<>(rooms.subList(0, Math.min(rooms.size(), SAVED_MAX)));
+        final java.io.File dir = getCacheDir();
+        bg.execute(() -> {
+            try {
+                org.json.JSONArray a = new org.json.JSONArray();
+                for (Room r : copy) { JSONObject o = r.toJson(-1); o.remove("streams"); o.remove("fq"); a.put(o); }
+                String body = new JSONObject().put("topic", topic).put("at", System.currentTimeMillis()).put("rooms", a).toString();
+                java.io.File tmp = new java.io.File(dir, "browse.json.tmp");
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) { out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+                if (!tmp.renameTo(new java.io.File(dir, "browse.json"))) tmp.delete();
+            } catch (Exception e) { Diag.log("browse list not kept: " + e); }
+        });
+    }
+
+    /** An empty grid opening: the list kept from last time shows at once, marked with its age, until the phone answers. */
+    private void paintSavedList(String topic, int gen) {
+        final java.io.File f = new java.io.File(getCacheDir(), "browse.json");
+        bg.execute(() -> {
+            List<Room> rooms = new ArrayList<>();
+            long at;
+            try {
+                if (!f.isFile() || f.length() > 2_000_000) return;
+                byte[] b;
+                try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { b = Net.readAll(in, 2_000_000).getBytes(java.nio.charset.StandardCharsets.UTF_8); }
+                JSONObject o = new JSONObject(new String(b, java.nio.charset.StandardCharsets.UTF_8));
+                at = o.optLong("at");
+                if (!topic.equals(o.optString("topic")) || !savedListUsable(at, System.currentTimeMillis())) return;
+                org.json.JSONArray a = o.optJSONArray("rooms");
+                if (a != null) for (int i = 0; i < a.length(); i++) rooms.add(Room.fromJson(a.getJSONObject(i)));
+            } catch (Exception e) { return; }
+            if (rooms.isEmpty()) return;
+            final long age = at;
+            main.post(() -> {
+                if (gen != browseGen || !browseLoading || browse == null || !browse.isEmpty() || !browseOpen) return;
+                browse.replaceAll(rooms);
+                browse.setLoading(true, savedListNote(age, System.currentTimeMillis()));     // the line while it loads
+            });
+        });
+    }
+
+    /** A kept list is shown when it is under 6 hours old (older ones are mostly ended lives). */
+    static boolean savedListUsable(long at, long now) { return at > 0 && now >= at && now - at < 6 * 3_600_000L; }
+
+    static String savedListNote(long at, long now) {
+        long min = Math.max(0, (now - at) / 60_000);
+        return "From " + (min < 1 ? "a moment" : min == 1 ? "1 min" : min + " min") + " ago · the phone is finding today's lives…";
     }
 
     /** {@code resume}: go back to the live that was playing (or say how to start one). */
@@ -1072,6 +1214,7 @@ public final class PlayerActivity extends Activity {
         browseGen++;
         PhoneLink.cancel(browseCall);
         browseLoading = false;
+        main.removeCallbacks(feedInfoPoll);
         browse.setLoading(false, "");
         browse.setVisibility(View.GONE);
         browse.onHide();
@@ -1087,16 +1230,31 @@ public final class PlayerActivity extends Activity {
     private void loadBrowse(boolean fresh) { loadBrowse(fresh, 0); }
 
     /** {@code attempt}: 0 for a load the user (or a screen change) started, 1 and 2 for the automatic retries. */
-    private void loadBrowse(boolean fresh, int attempt) {
+    private void loadBrowse(boolean fresh, int attempt) { loadBrowse(fresh, attempt, ""); }
+
+    /**
+     * {@code how}: "" a normal load; "quick" (Browse opened with an empty grid) lets the phone answer at once with the
+     * lives it kept, then the fresh list is asked 8 s later; "kept" is the list again from what the phone found while
+     * it kept looking (no page load on the phone).
+     */
+    private void loadBrowse(boolean fresh, int attempt, String how) {
         if (browseLoading || destroyed || browse == null) return;
         browseLoading = true;
+        if (fresh && !"kept".equals(how)) keptReloadDone = false;
+        if (!Topics.ALL.equals(prefs.browseTopic()) && phoneLooking) {     // "still looking" is about All only
+            phoneLooking = false;
+            browse.setLooking(false);
+        }
         final int gen = ++browseGen;
         final int from = fresh ? 0 : browseFetched;
         final String topic = prefs.browseTopic();
         final boolean all = Topics.ALL.equals(topic);
         browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
-        final String[] meta = {"", ""};            // the phone's reason for an empty list, and where a topic's lives came from
+        // The phone's reason for an empty list, where a topic's lives came from, then (All) its count, still looking, kept.
+        final String[] meta = {"", "", "", "", ""};
+        final String extra = !all || !fresh ? "" : "kept".equals(how) ? "&kept=1" : "quick".equals(how) ? "&quick=1" : "";
+        if (fresh && attempt == 0 && browse.isEmpty() && how.isEmpty()) paintSavedList(topic, gen);
         final int sort = prefs.browseFewest() ? 2 : 1;
         final boolean force = fresh && forceSearch;
         forceSearch = false;
@@ -1111,7 +1269,7 @@ public final class PlayerActivity extends Activity {
                 // All: the phone sorts its whole kept list by viewers (not only this page), and each live carries just
                 // the two streams this tablet would try first.
                 String qs = "&quality=" + prefs.quality();
-                got = all ? link.rooms("/feed?from=" + from + "&n=40&keep=1&sort=" + sort + qs, 35000, meta, handle)
+                got = all ? link.rooms("/feed?from=" + from + "&n=40&keep=1&sort=" + sort + qs + extra, 35000, meta, handle)
                           : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40&sort=" + sort
                                   + (force ? "&force=1" : "") + qs, 45000, meta, handle);
             }
@@ -1131,6 +1289,7 @@ public final class PlayerActivity extends Activity {
                     // out) try again after 4 s and 8 s before giving up.
                     if (fresh && !phoneSaid && attempt < 2 && started && SystemClock.elapsedRealtime() - askedAt < 10_000) {
                         browse.setLoading(true, "Waiting for the phone…");
+                        browseLinkDown = true;
                         main.postDelayed(() -> {
                             if (gen != browseGen || destroyed || browse == null || browseLoading) return;   // something newer took over
                             if (!started) { browse.setEnd(true); browse.setLoading(false, problem + "\n(⟳ tries again)"); return; }
@@ -1139,11 +1298,28 @@ public final class PlayerActivity extends Activity {
                         return;
                     }
                     browse.setEnd(true);               // no automatic asking again after a failure
+                    browseLinkDown = !phoneSaid;       // a new network link tries again by itself
                     browse.setLoading(false, problem + "\n(⟳ tries again)");
                     return;
                 }
+                browseLinkDown = false;
+                if (all) {
+                    phoneLooking = !meta[3].isEmpty();
+                    if (!meta[2].isEmpty()) phoneTotal = Integer.parseInt(meta[2]);
+                    browse.setLooking(phoneLooking);
+                    main.removeCallbacks(feedInfoPoll);
+                    if (phoneLooking) main.postDelayed(feedInfoPoll, 15_000);
+                }
+                if (fresh && "quick".equals(how) && "kept".equals(meta[4])) {
+                    // A quick list from what the phone kept: the fresh one is asked in 8 s (it replaces this one in place).
+                    main.postDelayed(() -> {
+                        if (gen != browseGen || destroyed || !started || !browseOpen || browseLoading) return;
+                        loadBrowse(true);
+                    }, 8000);
+                }
                 if (fresh && !all) prefs.setTopicWorked(!g.isEmpty());
                 if (fresh) { browseFetched = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
+                if (fresh && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
                 else browse.addAll(g);
                 browseFetched += g.size();
                 browseAt = SystemClock.elapsedRealtime();
@@ -1773,6 +1949,12 @@ public final class PlayerActivity extends Activity {
         col.addView(heading("BROWSE AND CHAT", true));
         col.addView(check("Open on Browse (instead of playing a random live)", prefs.openOnBrowse(), prefs::setOpenOnBrowse));
         col.addView(check("Show creators I marked ♂ in the LIVE feed and search", prefs.showMarkedMale(), prefs::setShowMarkedMale));
+        col.addView(check("Guess ♀ from names and emoji (only orders “♀ first”; shown as a dim ♀?)", prefs.guessFemale(), on -> {
+            prefs.setGuessFemale(on);
+            if (browse != null) browse.rebuild();
+        }));
+        String stat = browse == null ? "" : browse.guessStat();
+        if (!stat.isEmpty()) col.addView(Ui.text(this, stat, 13, 0xFFBBBBBB));
         col.addView(check("Show the live's chat (the phone reads it)", prefs.showChat(), on -> {
             prefs.setShowChat(on);
             if (on) startChat(); else stopChat();
