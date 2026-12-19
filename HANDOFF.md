@@ -19,7 +19,8 @@ Docs of this round: `docs/ROUND10_DATA.md` (asks 2, 3, 5, 6: TikTok endpoints, w
       still steps back one screen.
 - [x] Asks 2, 3, 5, 6 (data worker): see docs/ROUND10_DATA.md. [x] Review + fixes (docs/ROUND10_REVIEW_FIXES.md; L9/L11/L12 on the
       wake path fixed here: app context in the LinkMeter thread, LinkMeter asked from the 2nd failed /wake, null answer = "did not answer").
-- [ ] CI branch build green, then release (ff main), then Tj tests on BOTH devices with the new LinkMeter on BOTH devices.
+- [x] CI branch build green (run 21: unit tests, APK, package + key check). Released by the "Round 10: release" commit on main.
+- [ ] Tj installs TikLive AND LinkMeter v0.2.321 on BOTH devices and tests (nothing was run on a device or against TikTok).
 Device checks and log lines: the report in the task; logs `asked LinkMeter`, `LinkMeter:`, `phone back after LinkMeter's help`,
 `wake from LinkMeter:` (phone), `closed with ✕`, `chat send`, `profile @`, `follow @`, `TikTok refused the phone`.
 
