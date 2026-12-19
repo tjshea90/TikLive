@@ -28,6 +28,8 @@ public final class Room {
     public int status = 0;        // 0 unknown, 2 live, 4 ended
     public String cover = "";
     public final List<Stream> streams = new ArrayList<>();
+    /** Phone only: SystemClock.elapsedRealtime() when the helper last saw this room (kept lists drop old ones). */
+    public long seenAt;
 
     public static final class Stream {
         public String quality = "";  // origin, uhd, hd, sd, ld, FULL_HD1, HD1, SD1, SD2, hls
@@ -62,6 +64,13 @@ public final class Room {
 
     /** Most viewers first; a room whose count TikTok did not give (-1) goes last. Used with a stable sort. */
     static final java.util.Comparator<Room> BY_VIEWERS = (a, b) -> Long.compare(b.viewers, a.viewers);
+
+    /** Fewest viewers first (smaller, everyday streamers); a room whose count is unknown still goes last. */
+    static final java.util.Comparator<Room> BY_FEWEST = (a, b) -> {
+        boolean ua = a.viewers < 0, ub = b.viewers < 0;
+        if (ua != ub) return ua ? 1 : -1;
+        return Long.compare(a.viewers, b.viewers);
+    };
 
     public boolean isLive() { return status == 2 || (status == 0 && !streams.isEmpty()); }
     public boolean hasStreams() { return !streams.isEmpty(); }

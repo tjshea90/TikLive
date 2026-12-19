@@ -38,13 +38,35 @@
     if (out.length) { try { B.rooms(JSON.stringify(out), String(src || '')); } catch (e) {} }
   }
 
+  function isFeed(src) { return /webcast[^?]*feed/i.test(String(src || '')); }
+
+  // A LIVE feed answer says where the next page starts (has_more, max_time, cursor, offset...). Hand that to Java,
+  // so "more" asks for the NEXT page instead of the same one again.
+  var PAGE_KEYS = ['has_more', 'max_time', 'min_time', 'cursor', 'next_cursor', 'offset', 'next_offset'];
+  function feedPage(j, src) {
+    if (!isFeed(src) || !j || typeof j !== 'object') return;
+    var info = {}, n = 0;
+    var holders = [j.extra, j, (j.data && !Array.isArray(j.data)) ? j.data : null];
+    for (var h = 0; h < holders.length; h++) {
+      var o = holders[h];
+      if (!o || typeof o !== 'object') continue;
+      for (var i = 0; i < PAGE_KEYS.length; i++) {
+        var k = PAGE_KEYS[i], v = o[k];
+        if (info[k] === undefined && v !== undefined && v !== null && typeof v !== 'object') { info[k] = v; n++; }
+      }
+    }
+    if (n) { try { B.page(String(src), JSON.stringify(info)); } catch (e) {} }
+  }
+
   function harvest(text, src) {
     if (!text || typeof text !== 'string' || text.length < 20) return;
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return;
-    if (text.indexOf('stream_url') < 0 && text.indexOf('liveRoom') < 0) return;
+    var feed = isFeed(src);
+    if (!feed && text.indexOf('stream_url') < 0 && text.indexOf('liveRoom') < 0) return;
     var j;
     try { j = JSON.parse(text); } catch (e) { return; }
+    if (feed) feedPage(j, src);
     harvestObj(j, src);
   }
   window.__tlHarvest = harvest;
@@ -77,7 +99,7 @@
         try {
           B.seen(String(x.__tlu));
           if (x.responseType === '' || x.responseType === 'text') harvest(x.responseText, x.__tlu);
-          else if (x.responseType === 'json' && x.response) harvestObj(x.response, x.__tlu);
+          else if (x.responseType === 'json' && x.response) { feedPage(x.response, x.__tlu); harvestObj(x.response, x.__tlu); }
         } catch (e) {}
       });
     }
@@ -93,6 +115,11 @@
       if (id === 'RENDER_DATA') { try { t = decodeURIComponent(t); } catch (e) {} }
       harvest(t, 'page:' + id);
     });
+    // Probe for a later chat feature: does a signed-out live page show its chat at all? Only counted, never read.
+    if (/\/@[^/]+\/live/.test(location.pathname)) {
+      var chat = document.querySelectorAll('[data-e2e="chat-message"], [data-e2e*="chat-message"], [class*="ChatMessage"], [class*="chat-message"]').length;
+      try { B.note('chat lines on the live page: ' + chat); } catch (e) {}
+    }
     var cap = document.querySelector('#captcha_container, .captcha_verify_container, [class*="captcha-verify"], [id*="captcha-verify"]');
     try { B.state(cap ? 'captcha' : 'ok', String(location.href)); } catch (e) {}
   };

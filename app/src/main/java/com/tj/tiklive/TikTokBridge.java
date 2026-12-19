@@ -42,6 +42,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class TikTokBridge {
     public static final String LIVE_URL = "https://www.tiktok.com/live";
     private static final long IDLE_MS = 5 * 60 * 1000L;
+    /** Kept lists (Browse) drop a live the helper has not seen for this long: most of them have ended by then. */
+    static final long KEEP_MS = 30 * 60 * 1000L;
+    /** No list grows past this many lives (memory on the phone, and the tablet's grid). */
+    static final int MAX_LIST = 1500;
 
     private static TikTokBridge instance;
 
@@ -60,6 +64,21 @@ public final class TikTokBridge {
     private volatile String state = "idle";
     private volatile boolean captcha;
     private String lastFeedUrl = "";
+    // Where the LIVE feed's next page starts, from TikTok's own last feed answer (bridge.js feedPage).
+    private final LinkedHashMap<String, String> feedCursor = new LinkedHashMap<>();
+    private boolean feedHasMore = true;
+    private String lastReplay = "";
+    private String lastNote = "";
+
+    /** One Browse topic's pool: the lives found by its searches so far, and which search comes next. */
+    private static final class Pool {
+        final LinkedHashMap<String, Room> rooms = new LinkedHashMap<>();
+        int next;                 // index of the next source page to open
+        String url = "";          // the source page open now ("" = none yet)
+        long loadedAt, lastAdd, lastMore;
+        int mores;                // times this source page was asked for more
+    }
+    private final LinkedHashMap<String, Pool> pools = new LinkedHashMap<>();
     private final ArrayDeque<String> seenUrls = new ArrayDeque<>();
     private final AtomicInteger ids = new AtomicInteger();
 
@@ -249,13 +268,26 @@ public final class TikTokBridge {
     // ---------------------------------------------------------------- what the helper serves (worker threads)
 
     /** Rooms from the LIVE feed, from index {@code from}; asks the page for more when there are not enough. */
-    public List<Room> feed(int from, int n, long waitMs) {
+    public List<Room> feed(int from, int n, long waitMs) { return feed(from, n, waitMs, false); }
+
+    /**
+     * {@code keep} (Browse): a first page keeps the lives found in the last {@link #KEEP_MS} and opens the LIVE page
+     * again to add new ones, so reloading Browse grows the list instead of starting from nothing.
+     */
+    public List<Room> feed(int from, int n, long waitMs, boolean keep) {
         touch();
         boolean onPage;
         synchronized (lock) {
             // from=0 is the tablet starting a new browsing session: forget the lives seen earlier (many have ended)
             // and open the LIVE page again, so the list is today's and does not grow for as long as the helper runs.
-            if (from == 0) { feed.clear(); page = ""; }
+            if (from == 0) {
+                if (keep) prune(feed, SystemClock.elapsedRealtime());
+                else feed.clear();
+                page = "";
+                feedCursor.clear();
+                feedHasMore = true;
+                lastReplay = "";
+            }
             onPage = "live".equals(page);
         }
         if (!onPage) load("live", LIVE_URL);
@@ -269,7 +301,7 @@ public final class TikTokBridge {
                 if (feed.size() > from && now - start > 6000) break;   // some now beats more later
                 ready = "live".equals(page) && !state.startsWith("loading");
             }
-            if (ready && asked < 4 && now - lastAsk > 2500) { more(); asked++; lastAsk = now; }
+            if (ready && asked < 8 && now - lastAsk > 2000) { more(); asked++; lastAsk = now; }
             sleepWait(1000);
         }
         synchronized (lock) { return slice(feed, from, n); }
@@ -312,12 +344,126 @@ public final class TikTokBridge {
 
     private void more() {
         js("window.__tlMore && window.__tlMore()");
-        String url;
-        synchronized (lock) { url = lastFeedUrl; }
-        if (!url.isEmpty()) {
-            String clean = url.replaceAll("([?&])(X-Bogus|X-Gnarly|_signature|msToken)=[^&]*", "$1").replaceAll("&&+", "&");
-            String id = Integer.toString(ids.incrementAndGet());
-            js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(clean) + ")");
+        String next;
+        synchronized (lock) {
+            if (lastFeedUrl.isEmpty() || !feedHasMore) return;
+            next = nextFeedUrl(lastFeedUrl, feedCursor);
+            // The same address again would only bring the same lives back: wait for a new cursor from TikTok.
+            if (next.equals(lastReplay)) return;
+            lastReplay = next;
+        }
+        String id = Integer.toString(ids.incrementAndGet());
+        js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(next) + ")");
+    }
+
+    /**
+     * The LIVE feed address for the next page: TikTok's last feed address without its signature (the page signs the
+     * repeat itself), with the paging values from TikTok's last feed answer put in. A value the answer calls
+     * {@code next_cursor}/{@code next_offset} goes into the address as {@code cursor}/{@code offset}.
+     */
+    static String nextFeedUrl(String last, java.util.Map<String, String> cursor) {
+        String u = last.replaceAll("([?&])(X-Bogus|X-Gnarly|_signature|msToken)=[^&]*", "$1").replaceAll("&&+", "&");
+        if (u.endsWith("&")) u = u.substring(0, u.length() - 1);
+        u = u.replace("?&", "?");
+        for (java.util.Map.Entry<String, String> e : cursor.entrySet()) {
+            String k = e.getKey();
+            if ("min_time".equals(k)) continue;          // the newest end of the page: not where the next one starts
+            if ("next_cursor".equals(k)) k = "cursor";
+            else if ("next_offset".equals(k)) k = "offset";
+            if (cursor.containsKey(k) && !k.equals(e.getKey())) continue;   // both given: the plain name wins
+            String v = Net.enc(e.getValue());
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("([?&])" + java.util.regex.Pattern.quote(k) + "=[^&]*").matcher(u);
+            if (m.find()) u = u.substring(0, m.start()) + m.group(1) + k + "=" + v + u.substring(m.end());
+            else u += (u.indexOf('?') >= 0 ? "&" : "?") + k + "=" + v;
+        }
+        return u;
+    }
+
+    /** Drops the lives not seen for {@link #KEEP_MS}. Call holding {@code lock}. */
+    static void prune(LinkedHashMap<String, Room> m, long now) {
+        java.util.Iterator<Room> it = m.values().iterator();
+        while (it.hasNext()) {
+            Room r = it.next();
+            if (r.seenAt > 0 && now - r.seenAt > KEEP_MS) it.remove();
+        }
+    }
+
+    // ---------------------------------------------------------------- Browse topics (several searches, one pool)
+
+    /**
+     * Lives for a Browse topic, from index {@code from}. The phone opens the topic's search pages one after another
+     * (asking each for more a couple of times) and merges every live into the topic's pool, which is kept between
+     * calls: a first page (from=0) drops lives older than {@link #KEEP_MS} and goes on with the next searches, and
+     * starts the searches over once all have been done. Returns what it has after about 8 s, or at the deadline.
+     */
+    public List<Room> topic(String id, List<String> sources, int from, int n, long waitMs) {
+        touch();
+        if (sources.isEmpty()) return new ArrayList<>();
+        final String kind = "topic:" + id;
+        Pool pool;
+        synchronized (lock) {
+            pool = pools.get(id);
+            if (pool == null) { pool = new Pool(); pools.put(id, pool); }
+            if (from == 0) {
+                prune(pool.rooms, SystemClock.elapsedRealtime());
+                if (pool.next >= sources.size()) pool.next = 0;   // all searched: go round again for new lives
+                pool.url = "";                                     // and open a page now, not only when asked
+            }
+        }
+        long start = SystemClock.elapsedRealtime(), end = start + waitMs;
+        while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
+            long now = SystemClock.elapsedRealtime();
+            String open = null;
+            boolean askMore = false, done;
+            synchronized (lock) {
+                int have = pool.rooms.size();
+                if (have >= from + n) break;
+                if (have > from && now - start > 8000) break;          // some now beats more later
+                if (captcha) break;                                     // TikTok wants a check: the phone says so
+                boolean onPage = kind.equals(page) && !pool.url.isEmpty();
+                boolean loading = state.startsWith("loading");
+                boolean sourceDone = !onPage
+                        || (!loading && now - pool.loadedAt > 6000 && now - Math.max(pool.lastAdd, pool.lastMore) > 4000 && pool.mores >= 2)
+                        || now - pool.loadedAt > 18000;
+                if (sourceDone) {
+                    if (pool.next >= sources.size()) {
+                        done = true;
+                    } else {
+                        open = sources.get(pool.next++);
+                        pool.url = open;
+                        pool.loadedAt = now;
+                        pool.lastAdd = now;
+                        pool.lastMore = now;
+                        pool.mores = 0;
+                        done = false;
+                    }
+                } else {
+                    done = false;
+                    if (!loading && now - pool.loadedAt > 3000 && now - pool.lastMore > 2500 && pool.mores < 2) {
+                        askMore = true;
+                        pool.mores++;
+                        pool.lastMore = now;
+                    }
+                }
+            }
+            if (done) break;                                            // every search done and nothing more to add
+            if (open != null) load(kind, open);
+            else if (askMore) js("window.__tlMore && window.__tlMore()");
+            sleepWait(800);
+        }
+        synchronized (lock) { return slice(pool.rooms, from, n); }
+    }
+
+    /** How many lives the topic pools hold (for /diag). */
+    public String poolsText() {
+        synchronized (lock) {
+            StringBuilder b = new StringBuilder();
+            for (java.util.Map.Entry<String, Pool> e : pools.entrySet()) {
+                b.append(e.getKey()).append(": ").append(e.getValue().rooms.size()).append(" lives, next search ")
+                        .append(e.getValue().next).append('\n');
+            }
+            b.append("feed paging: ").append(feedCursor).append(feedHasMore ? "" : " (no more)");
+            return b.toString();
         }
     }
 
@@ -349,15 +495,23 @@ public final class TikTokBridge {
             try {
                 JSONArray a = new JSONArray(json);
                 synchronized (lock) {
+                    long now = SystemClock.elapsedRealtime();
+                    Pool pool = page.startsWith("topic:") ? pools.get(page.substring(6)) : null;
                     boolean toFeed = "live".equals(page) && !src.contains("search");
-                    LinkedHashMap<String, Room> target = toFeed ? feed : found;
+                    LinkedHashMap<String, Room> target = pool != null ? pool.rooms : toFeed ? feed : found;
                     for (int i = 0; i < a.length(); i++) {
                         Room r = Room.parseAny(a.optJSONObject(i));
                         if (r == null || r.status == 4) continue;
+                        r.seenAt = now;
                         Room old = target.get(r.key());
-                        if (old == null) { target.put(r.key(), r); added++; }
-                        else if (r.hasStreams() || !old.hasStreams()) target.put(r.key(), merge(old, r));
+                        if (old == null) {
+                            if (target.size() >= MAX_LIST) continue;
+                            target.put(r.key(), r);
+                            added++;
+                        } else if (r.hasStreams() || !old.hasStreams()) target.put(r.key(), merge(old, r));
+                        else old.seenAt = now;
                     }
+                    if (pool != null && added > 0) pool.lastAdd = now;
                     total = target.size();
                     lock.notifyAll();
                 }
@@ -374,6 +528,42 @@ public final class TikTokBridge {
                 while (seenUrls.size() > 40) seenUrls.removeFirst();
                 if (url.contains("/webcast/feed") || (url.contains("feed") && url.contains("webcast"))) lastFeedUrl = absolute(url);
             }
+        }
+
+        /** Paging values from a LIVE feed answer (bridge.js feedPage). */
+        @JavascriptInterface
+        public void page(String url, String json) {
+            try {
+                JSONObject o = new JSONObject(json);
+                synchronized (lock) {
+                    if (!"live".equals(page)) return;
+                    lastFeedUrl = absolute(url);
+                    feedCursor.clear();
+                    java.util.Iterator<String> it = o.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        Object v = o.opt(k);
+                        if ("has_more".equals(k)) {
+                            feedHasMore = !(Boolean.FALSE.equals(v) || "false".equals(String.valueOf(v)) || "0".equals(String.valueOf(v)));
+                        } else if (v != null && v != JSONObject.NULL) {
+                            feedCursor.put(k, String.valueOf(v));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Diag.log("could not read feed paging: " + e);
+            }
+        }
+
+        /** A short finding from the page, logged when it changes (for example whether a live page shows chat). */
+        @JavascriptInterface
+        public void note(String text) {
+            String t = text == null ? "" : (text.length() > 200 ? text.substring(0, 200) : text);
+            synchronized (lock) {
+                if (t.equals(lastNote)) return;
+                lastNote = t;
+            }
+            Diag.log("page: " + t);
         }
 
         @JavascriptInterface
