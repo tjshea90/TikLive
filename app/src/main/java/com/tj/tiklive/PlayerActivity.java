@@ -40,6 +40,7 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
@@ -54,7 +55,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Tablet. Full-screen live video, swipe up for the next live and down for the one before, like TikTok LIVE.
@@ -68,7 +68,17 @@ public final class PlayerActivity extends Activity {
     private Prefs prefs;
     private PhoneLink link;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService bg = Executors.newFixedThreadPool(2);
+    // Two workers for the phone's lists and lookups. Round 11 (T7): they end after 30 idle seconds (a fixed pool kept
+    // both threads for the whole life of the screen, also in the background); a new task starts one again.
+    private final ExecutorService bg = workers();
+
+    /** The worker pool: two threads at most, each ending after 30 s without work, an unbounded queue as before. */
+    private static ExecutorService workers() {
+        java.util.concurrent.ThreadPoolExecutor t = new java.util.concurrent.ThreadPoolExecutor(2, 2, 30, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<>());
+        t.allowCoreThreadTimeOut(true);
+        return t;
+    }
 
     private FrameLayout root;
     private SurfaceView surface;
@@ -207,6 +217,8 @@ public final class PlayerActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         surface = new SurfaceView(this);
+        // Round 11 (T6): the video surface is there only while a player is (makePlayer shows it, dropPlayer hides it).
+        surface.setVisibility(View.INVISIBLE);
         root.addView(surface, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
 
         center = Ui.text(this, "", 17, Color.WHITE);
@@ -669,9 +681,11 @@ public final class PlayerActivity extends Activity {
         // The grid's own "loading" flag goes too, or ⟳ and More stay greyed out when TikLive comes back.
         if (browse != null) browse.setLoading(false, "");
         pendingStep = false;
-        if (player != null) { player.release(); player = null; }
+        dropPlayer(false);
         main.removeCallbacks(watchdog);
         if (browse != null) browse.release();       // no picture work in the background
+        // Round 11 (T15): the creator whose chat was read last is saved once here, not on every live swiped past.
+        if (!lastChatUser.isEmpty()) prefs.setLastCreator(lastChatUser);
         Updater.activityStopped();
         super.onStop();
     }
@@ -730,6 +744,7 @@ public final class PlayerActivity extends Activity {
         if (browse != null) browse.release();
         listGen++;
         playGen++;
+        dropPlayer(false);                           // also a release still waiting for its frame (none after onStop)
         main.removeCallbacksAndMessages(null);
         bg.shutdownNow();
         super.onDestroy();
@@ -754,6 +769,9 @@ public final class PlayerActivity extends Activity {
 
     private void makePlayer() {
         if (player != null) return;
+        finishRelease();                                     // the last player's decoder goes first: one at a time
+        surface.setVisibility(View.VISIBLE);
+        droppedFrames = 0;
         int[] b = bufferFor(prefs.streamMode());
         DefaultLoadControl lc = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(b[0], b[1], b[2], b[3])
@@ -765,6 +783,7 @@ public final class PlayerActivity extends Activity {
         player.setVolume(prefs.muted() ? 0f : 1f);
         player.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
         player.setHandleAudioBecomingNoisy(true);           // headphones pulled out: pause instead of blasting the speaker
+        player.addAnalyticsListener(decoderLog);
         // Audio focus: another app's sound (a call, a video) pauses or ducks the live, and a short one gives it back.
         player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true);
@@ -779,7 +798,7 @@ public final class PlayerActivity extends Activity {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
                     if (bufferingSince == 0) bufferingSince = SystemClock.elapsedRealtime();
-                    if (sourceAt == 0) { rebuffers++; noteStall(); }
+                    if (countsAsStall(sourceAt, SystemClock.elapsedRealtime(), seekAt)) { rebuffers++; noteStall(); }
                 } else {
                     bufferingSince = 0;
                 }
@@ -827,6 +846,76 @@ public final class PlayerActivity extends Activity {
                 failSource(e.getErrorCodeName());
             }
         });
+    }
+
+    /**
+     * Round 11 (T12): which video decoder plays, and the frames it could not show in time. A software decoder (the
+     * hardware one failed and ExoPlayer fell back) costs the tablet far more battery, so the log says it plainly.
+     * Main thread (the analytics events come on the player's thread, which is this one).
+     */
+    private final AnalyticsListener decoderLog = new AnalyticsListener() {
+        @Override public void onVideoDecoderInitialized(EventTime t, String name, long initializedMs, long tookMs) {
+            decoderName = name == null ? "" : name;
+            Diag.log("video decoder " + decoderName + " (" + decoderKind(decoderName) + ", ready in " + tookMs + " ms)");
+            streamLine();
+        }
+        @Override public void onDroppedVideoFrames(EventTime t, int n, long elapsedMs) {
+            if (n > 0) { droppedFrames += n; streamLine(); }
+        }
+    };
+    private String decoderName = "";
+    private int droppedFrames;              // video frames the decoder could not show in time on this source
+
+    /**
+     * "hardware" or "software" for a decoder's name (round 11; pure, unit-tested). Android's own software decoders are
+     * c2.android.* and OMX.google.*; vendors mark theirs with ".sw" (c2.mtk.sw..., OMX.MTK.VIDEO.DECODER.SW...).
+     */
+    static String decoderKind(String name) {
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (n.isEmpty()) return "unknown";
+        boolean sw = n.startsWith("c2.android.") || n.startsWith("omx.google.") || n.startsWith("c2.google.")
+                || n.startsWith("omx.ffmpeg.") || n.contains(".sw.") || n.endsWith(".sw");
+        return sw ? "software: uses more battery" : "hardware";
+    }
+
+    /** A player waiting for the next frame to be released (round 11, see {@link #dropPlayer}). */
+    private ExoPlayer releasing;
+    private final Runnable releaseLater = () -> {
+        ExoPlayer p = releasing;
+        releasing = null;
+        if (p != null) p.release();
+        if (player == null && releasing == null) surface.setVisibility(View.INVISIBLE);
+    };
+
+    /** A release still waiting for its frame is done now (before a new player is made, or the screen goes). */
+    private void finishRelease() {
+        if (releasing == null) return;
+        main.removeCallbacks(releaseLater);
+        releaseLater.run();
+    }
+
+    /**
+     * The live player goes (round 11: T6, S1, T18). The field is cleared first, so the player's own last events find no
+     * player: before, a release that timed out (ExoPlayer waits up to 500 ms for its decoders) reported an error that
+     * failSource treated as a failed stream and "played" the next source on the released player. {@code afterFrame}
+     * (Browse or a profile opening): ExoPlayer.release() blocks this thread until the decoders are freed, so it waits
+     * until the screen that replaces the live has been drawn; that screen shows at once instead of after the release.
+     * Then the video surface is hidden: no layer holding the live's last frame stays behind the grid or a profile (and
+     * none can cover a profile's post video). Main thread.
+     */
+    private void dropPlayer(boolean afterFrame) {
+        finishRelease();
+        ExoPlayer p = player;
+        if (p == null) return;
+        player = null;
+        if (droppedFrames > 0) { Diag.log("video frames dropped on the last source: " + droppedFrames); droppedFrames = 0; }
+        if (afterFrame) {
+            releasing = p;
+            main.post(releaseLater);    // queued behind the traversal that draws the new screen (setVisibility asked for it)
+            return;
+        }
+        p.release();
+        surface.setVisibility(View.INVISIBLE);
     }
 
     private String label() {
@@ -954,6 +1043,7 @@ public final class PlayerActivity extends Activity {
         player.setPlayWhenReady(true);
         bufferingSince = sourceAt = SystemClock.elapsedRealtime();
         if (rebuffers > 0) { Diag.log("stalls on the last source: " + rebuffers); rebuffers = 0; }
+        if (droppedFrames > 0) { Diag.log("video frames dropped on the last source: " + droppedFrames); droppedFrames = 0; }
         stallTimes.clear();
         firstFrameMs = -1;
         pausedByAudio = false;
@@ -989,7 +1079,9 @@ public final class PlayerActivity extends Activity {
     }
 
     private void streamLine() {
-        lastStreamText = (firstFrameMs >= 0 ? "first frame " + firstFrameMs + " ms · " : "") + label() + " · " + rebuffers + " stalls";
+        lastStreamText = (firstFrameMs >= 0 ? "first frame " + firstFrameMs + " ms · " : "") + label() + " · " + rebuffers + " stalls"
+                + (droppedFrames > 0 ? " · " + droppedFrames + " frames dropped" : "")
+                + (decoderName.isEmpty() ? "" : " · " + decoderKind(decoderName) + " decoder");
     }
 
     /** The source failed: try the next one, then ask the phone for fresh addresses once, then move on. */
@@ -1016,6 +1108,9 @@ public final class PlayerActivity extends Activity {
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             if (player == null || room == null) return;
+            // Round 11 (T8): nothing is loading (the live was stopped, "none of these are live", a lookup or a reconnect
+            // on its way): no more ticks every second. playSource (and a tap after a pause) start it again.
+            if (idleWatch(player.getPlaybackState())) return;
             // How far behind live: HLS knows its live offset (minus the offset it aims for); FLV only its buffer.
             long off = player.isCurrentMediaItemLive() ? player.getCurrentLiveOffset() : C.TIME_UNSET;
             long ahead = off != C.TIME_UNSET ? off - liveTarget() : player.getTotalBufferedDuration();
@@ -1024,9 +1119,10 @@ public final class PlayerActivity extends Activity {
                 if (ahead > 5000 && speed == 1f) player.setPlaybackParameters(new PlaybackParameters(1.08f));
                 else if (ahead < 2000 && speed != 1f) player.setPlaybackParameters(PlaybackParameters.DEFAULT);
                 // Far behind: jump, but only where the stream can seek (a jump in FLV restarts the download).
+                // The time is noted BEFORE the jump: ExoPlayer reports the buffering it causes from inside the call (T9).
                 if (player.isCurrentMediaItemSeekable()) {
-                    if (off != C.TIME_UNSET && ahead > 6000) player.seekToDefaultPosition();
-                    else if (off == C.TIME_UNSET && ahead > 15000) player.seekTo(player.getBufferedPosition() - 2000);
+                    if (off != C.TIME_UNSET && ahead > 6000) { seekAt = SystemClock.elapsedRealtime(); player.seekToDefaultPosition(); }
+                    else if (off == C.TIME_UNSET && ahead > 15000) { seekAt = SystemClock.elapsedRealtime(); player.seekTo(player.getBufferedPosition() - 2000); }
                 }
             }
             if (bufferingSince > 0 && SystemClock.elapsedRealtime() - bufferingSince > STALL_MS) {
@@ -1038,6 +1134,24 @@ public final class PlayerActivity extends Activity {
             main.postDelayed(this, 1000);
         }
     };
+
+    /** Whether the watchdog can rest: nothing is prepared (IDLE) or the stream ended (round 11; pure, unit-tested). */
+    static boolean idleWatch(int playbackState) {
+        return playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED;
+    }
+
+    /** When the watchdog last jumped towards live itself (its own buffering is not a stall). */
+    private long seekAt;
+    static final long OWN_SEEK_MS = 3000;
+
+    /**
+     * Whether a pause to buffer counts as a stall (round 11, T9; pure, unit-tested): only after the first frame
+     * ({@code sourceAt} 0), and not within {@link #OWN_SEEK_MS} of the watchdog's own jump towards live. Before, that jump
+     * counted as one of the three stalls in 45 s that step the live down to a smaller picture.
+     */
+    static boolean countsAsStall(long sourceAt, long now, long seekAt) {
+        return sourceAt == 0 && !(seekAt > 0 && now >= seekAt && now - seekAt < OWN_SEEK_MS);
+    }
 
     /** Remembers a room as dead for a while; expired entries are dropped once the map grows, so it never keeps growing. */
     private void markDead(String key, long ms) {
@@ -1206,6 +1320,7 @@ public final class PlayerActivity extends Activity {
             autoSkips = 0;
             for (Room r : list) deadUntil.remove(r.key());
             if (player != null) player.stop();
+            stopChat();               // round 11 (T17): the last live's chat no longer keeps its page open on the phone
             say("None of these are live right now.\nSwipe up to try again.");
             return;
         }
@@ -1286,7 +1401,7 @@ public final class PlayerActivity extends Activity {
         playGen++;                                    // a lookup still on its way must not start a stream behind the grid
         main.removeCallbacks(watchdog);
         bufferingSince = 0;
-        if (player != null) { player.release(); player = null; }     // frees the decoder while browsing
+        dropPlayer(true);                             // frees the decoder while browsing, once the grid is drawn (S1)
         keepAwake(false);                             // the screen may sleep again after a minute
         say("");
         browse.setVisibility(View.VISIBLE);
@@ -1776,7 +1891,7 @@ public final class PlayerActivity extends Activity {
         final int gen = chatGen;
         final String user = room.user;
         chatUser = user;
-        prefs.setLastCreator(user);
+        lastChatUser = user;              // saved in onStop (T15): a write of the whole settings file per live was too often
         chatBox.setVisibility(View.VISIBLE);
         chatState.setText(chatStateText("loading", 0));
         new Thread(() -> {
@@ -1864,6 +1979,9 @@ public final class PlayerActivity extends Activity {
     static long chatLinkWait(int fails) {
         return Math.min(20_000L, 6000L << Math.max(0, Math.min(fails - 1, 2)));
     }
+
+    /** The creator whose chat was read last (round 11, T15): saved to the settings once, when TikLive leaves the screen. */
+    private String lastChatUser = "";
 
     private String chatDraft = "";             // a message that did not go out is kept for the next try
     /** A message is on its way (the phone may take up to a minute): 💬 waits for its answer (review M2). Main thread. */
@@ -2170,7 +2288,7 @@ public final class PlayerActivity extends Activity {
                 prefs.setStreamMode(m);
                 for (int j = 0; j < mbtns.size(); j++) Ui.select(mbtns.get(j), j == m);
                 // The buffer sizes are fixed when the player is made: make it again for the live that plays.
-                if (player != null) { player.release(); player = null; }
+                dropPlayer(false);
                 if (room != null && !browseOpen) playRoom(room);
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -2390,7 +2508,7 @@ public final class PlayerActivity extends Activity {
 
     /** Settings "Chat test": the phone opens the playing creator's live page and says what chat it could read. */
     private void testChat(TextView out, boolean video) {
-        final String user = room != null && !room.user.isEmpty() ? room.user : prefs.lastCreator();
+        final String user = room != null && !room.user.isEmpty() ? room.user : !lastChatUser.isEmpty() ? lastChatUser : prefs.lastCreator();
         if (user.isEmpty()) { out.setText("Play a live first, then press this."); return; }
         out.setText("The phone is opening @" + user + "'s live page" + (video ? " with its video" : "") + "… (about 15 seconds)");
         new Thread(() -> {
@@ -2575,7 +2693,7 @@ public final class PlayerActivity extends Activity {
         playGen++;                                    // a lookup still on its way must not start a stream behind it
         main.removeCallbacks(watchdog);
         bufferingSince = 0;
-        if (player != null) { player.release(); player = null; }
+        dropPlayer(true);                             // after the profile is drawn (S1)
         keepAwake(false);
         say("");
     }
