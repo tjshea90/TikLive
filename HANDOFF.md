@@ -6,7 +6,7 @@ Started from 0cbd877 (v1.0.15 + 1 commit, = claude/aihub-access-check-hf4t22 = m
 Release: merge work branch into claude/aihub-access-check-hf4t22, then fast-forward main (CI releases only from main).
 Build locally: Maven relay first (`python3 ~/.aihub/maven/mvnproxy.py ensure`), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
 - [x] A  - [x] B  - [x] C  - [x] D  - [x] E  - [x] tests green (81 unit/screen tests, sdk 29 + 34; one at 170 dpi, font 1.2)
-- [ ] released (release commit "Round 9: release", pushed to main by fast-forward; CI tags v1.0.<run number>)
+- [x] released v1.0.17 (2bffea0 "Round 9: release", CI run 17 green; main = claude/aihub-access-check-hf4t22)
 Next: Tj installs the new build on BOTH devices (new endpoints /loginqr, /feedinfo; /ping full=1; /feed total/busy/fresh/quick/kept;
 /chat ep; /topic sort/force; /chatprobe video). Lock the helper to the tablet once (posting, update and the QR code need it).
 Then send the phone log (phone: Show log) and the tablet log (⚙ Show log). Look for: `ws opened`, `ws frames N, chat M, dom K`,
