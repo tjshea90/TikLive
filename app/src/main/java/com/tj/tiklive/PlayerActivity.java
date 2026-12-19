@@ -1724,23 +1724,27 @@ public final class PlayerActivity extends Activity {
             int since = 0;
             String epoch = "";
             int quiet = 0;
+            int linkFails = 0;                        // asks in a row that could not reach the phone
             while (gen == chatGen && started && !destroyed) {
-                long wait = 0;
+                long wait;
+                final long askAt = SystemClock.elapsedRealtime();
                 try {
                     // ep: the numbers "since" belongs to; a phone whose numbers started over sends its history again.
                     JSONObject o = link.get("/chat?u=" + Uri.encode(user) + "&since=" + since
                             + (epoch.isEmpty() ? "" : "&ep=" + Uri.encode(epoch)), 20000);
                     if (gen != chatGen) return;
+                    linkFails = 0;
                     String state = o.optString("state", "");
                     String phoneWords = "";
-                    if (!o.optBoolean("ok")) { state = "phone"; phoneWords = o.optString("error", ""); wait = 8000; }
+                    if (!o.optBoolean("ok")) { state = "phone"; phoneWords = o.optString("error", ""); }
                     String ep = o.optString("epoch", "");
                     final boolean reset = o.has("epoch") && !ep.equals(epoch);
                     if (reset) { epoch = ep; since = 0; }
                     since = Math.max(since, o.optInt("seq", since));
                     final List<CharSequence> add = new ArrayList<>();
                     org.json.JSONArray a = o.optJSONArray("lines");
-                    if (a != null) for (int i = 0; i < a.length(); i++) {
+                    // Only the newest lines are ever shown (15 at most): older ones in a big batch are not styled at all.
+                    if (a != null) for (int i = Math.max(0, a.length() - CHAT_LINES_BIG); i < a.length(); i++) {
                         JSONObject l = a.getJSONObject(i);
                         String t = l.optString("t", "").trim();
                         if (!t.isEmpty()) add.add(chatLine(l.optString("n", "").trim(), t));
@@ -1754,21 +1758,51 @@ public final class PlayerActivity extends Activity {
                         chatState.setText(chatStateText(st, chatShown.size(), pw));
                     });
                     if (add.isEmpty()) quiet++; else quiet = 0;
-                    if ("none".equals(state)) wait = 15000;                          // no chat box on this page: rarely ask again
-                    else if ("error".equals(state)) wait = 10000;
-                    else if ("busy".equals(state) || "signin".equals(state)) wait = 10000;
-                    else if (!o.optBoolean("open", true)) wait = 4000;               // the phone's page is busy with a list
-                    else if (quiet >= 3) wait = Math.min(8000, 1000L * quiet);       // a quiet chat: the phone already waited 10 s
+                    wait = chatWait(o.optBoolean("ok"), state, o.optBoolean("open", true), quiet,
+                            SystemClock.elapsedRealtime() - askAt);
                 } catch (InterruptedException e) {
                     return;
                 } catch (Exception e) {
                     if (gen != chatGen) return;
                     main.post(() -> { if (gen == chatGen) chatState.setText(chatStateText("link", chatShown.size())); });
-                    wait = 6000;
+                    wait = chatLinkWait(++linkFails);
                 }
                 if (wait > 0) try { Thread.sleep(wait); } catch (InterruptedException ie) { return; }
             }
         }, "chat").start();
+    }
+
+    /** The least time from the start of one /chat ask to the next (round 11): at most one ask a second on a busy chat. */
+    static final long CHAT_MIN_GAP_MS = 1000;
+
+    /**
+     * How long the chat reader rests before its next /chat ask (round 11; pure, unit-tested). The phone holds an ask for
+     * up to 10 s while nothing is new, but answers at once when one new line is there, so on a busy chat the asks used
+     * to follow each other as fast as the lines came, each one a request, a turn of the phone's wake lock and a redraw
+     * here. Now they are at least {@link #CHAT_MIN_GAP_MS} apart, counted from the start of the last ask, so a quiet
+     * chat (already held by the phone) waits nothing more, and a busy one shows its new lines once a second, in a batch.
+     * {@code ok}: the phone said yes; {@code open}: its page is on this live; {@code quiet}: answers in a row with no new
+     * line; {@code askMs}: how long the last ask took. The waits per state are the ones from before round 11, except
+     * that a "no" from the phone now always waits 8 s (it could drop to 3 s after three of them).
+     */
+    static long chatWait(boolean ok, String state, boolean open, int quiet, long askMs) {
+        long wait;
+        if (!ok) wait = 8000;                                             // the phone said no (locked, too old): later
+        else if ("none".equals(state)) wait = 15000;                      // no chat box on this page: rarely ask again
+        else if ("error".equals(state)) wait = 10000;
+        else if ("busy".equals(state) || "signin".equals(state)) wait = 10000;
+        else if (!open) wait = 4000;                                      // the phone's page is busy with a list
+        else if (quiet >= 3) wait = Math.min(8000, 1000L * quiet);        // a quiet chat: the phone already waited 10 s
+        else wait = 0;
+        return Math.max(wait, CHAT_MIN_GAP_MS - Math.max(0, askMs));
+    }
+
+    /**
+     * After {@code fails} asks in a row that could not reach the phone: 6 s, 12 s, then 20 s (round 11; it was 6 s every
+     * time, and each try asks every route to the phone again). Pure, unit-tested.
+     */
+    static long chatLinkWait(int fails) {
+        return Math.min(20_000L, 6000L << Math.max(0, Math.min(fails - 1, 2)));
     }
 
     private String chatDraft = "";             // a message that did not go out is kept for the next try
