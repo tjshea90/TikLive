@@ -70,7 +70,8 @@ cannot wake it).
 ## Browse revamp: topics, paging, small streamers (Tj, 2026-12-19) - NOT tested on devices
 Tj: "Build all the fixes and new features you can confidently build now" (after the chat/browse study,
 `/mnt/project-files/tiklive/TIKLIVE_CHAT_BROWSE_STUDY_2026-12-18.md` in the Claude project, not in this repo).
-Branch `claude/browse-topics-2vsdym`, released by fast-forwarding `main`.
+Branch `claude/browse-topics-2vsdym`, released by fast-forwarding `main` (built and unit-tested green on Actions
+before the release; the release is the newest `v1.0.N` tag).
 - **Feed paging:** `bridge.js` `feedPage()` hands TikTok's paging values from every LIVE feed answer (`has_more`,
   `max_time`, `cursor`, `next_cursor`, `offset`...) to `TikTokBridge.Js.page`; `more()` now replays the feed URL with
   the NEXT cursor (`nextFeedUrl`, unit-tested) instead of the same URL, stops when `has_more` is false and never sends
