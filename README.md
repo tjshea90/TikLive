@@ -20,9 +20,12 @@ type its address in the tablet's ⚙ Settings.
 
 ## Using it
 
-- The tablet opens on **Browse**: a grid of the lives the phone found, most viewers first, with cover pictures.
-  Tap one to watch it; swiping then goes through the grid in that order. ⟳ reloads, **More lives** asks for more,
-  the chip (♀ + new / ♀ only / All) filters by your own marks. Turn "Open on Browse" off in ⚙ to start on the feed.
+- The tablet opens on **Browse**: a grid of the lives the phone found, with cover pictures. Pick a topic:
+  **All** (TikTok's LIVE feed), **GTA 6**, **Cats** or **Chatting** (each runs several TikTok LIVE searches and merges
+  them). **Most viewers / Fewest viewers** switches the order (fewest shows smaller, everyday streamers first).
+  Scrolling near the end loads more by itself; ⟳ reloads (lives found in the last 30 minutes stay), **More lives**
+  asks again. Tap one to watch it; swiping then goes through the grid in that order. The chip (♀ + new / ♀ only /
+  All) filters by your own marks. Turn "Open on Browse" off in ⚙ to start on the feed.
 - **Hold** a card or the video to mark that creator ♀ or ♂ (or save them). TikTok gives no gender, so these are your
   own labels, kept only on the tablet. Creators marked ♂ are hidden from Browse's default filter and from the LIVE
   feed and search (⚙ has a switch to show them).

@@ -1,6 +1,7 @@
 # TikLive handoff (read this first)
 
-## State (2026-12-18)
+## State (2026-12-19)
+- Newest: Browse revamp (topics, paging, fewest viewers) - see its section below. Untested on devices.
 - DONE, untested on devices and against TikTok: the whole first version (phone helper + tablet player, feed,
   search, @name, favorites, share-from-phone, settings, log). Builds only on GitHub Actions (no Android SDK in the
   Claude container; dl.google.com is blocked there).
@@ -65,6 +66,33 @@ request (the tablet's `/wait` poll comes every ~25 s while open) puts it to slee
 (`UpdateReceiver` BOOT_COMPLETED). The phone screen asks once to let TikLive ignore battery optimisation (keeps the
 listener's network in Doze). Shizuku not used. "Turn helper off" on the phone still stops it fully (then the tablet
 cannot wake it).
+
+## Browse revamp: topics, paging, small streamers (Tj, 2026-12-19) - NOT tested on devices
+Tj: "Build all the fixes and new features you can confidently build now" (after the chat/browse study,
+`/mnt/project-files/tiklive/TIKLIVE_CHAT_BROWSE_STUDY_2026-12-18.md` in the Claude project, not in this repo).
+Branch `claude/browse-topics-2vsdym`, released by fast-forwarding `main`.
+- **Feed paging:** `bridge.js` `feedPage()` hands TikTok's paging values from every LIVE feed answer (`has_more`,
+  `max_time`, `cursor`, `next_cursor`, `offset`...) to `TikTokBridge.Js.page`; `more()` now replays the feed URL with
+  the NEXT cursor (`nextFeedUrl`, unit-tested) instead of the same URL, stops when `has_more` is false and never sends
+  the same address twice. Up to 8 asks per request (was 4). Which names TikTok really uses: `/diag` shows
+  "feed paging: {...}".
+- **Topics** (`Topics.java`): All (LIVE feed) / GTA 6 / Cats / Chatting. A topic is a list of public TikTok LIVE
+  searches (`tiktok.com/search/live?q=`); `TikTokBridge.topic()` opens them one after another (asks each page for more
+  twice), merging every live into a per-topic pool kept between calls. Phone endpoint `/topic?t=&from=&n=` (30 s;
+  tablet waits 45 s). TikTok search signed-out is still unproven: if it needs a login/check the topic returns nothing
+  and Browse says so.
+- **Kept lists:** rooms carry `seenAt` (phone clock); Browse's first page asks `/feed?...&keep=1`, which keeps the
+  lives seen in the last 30 min (`KEEP_MS`) and reopens the LIVE page to add new ones. Lists cap at 1500 (`MAX_LIST`).
+  The LIVE swipe feed (`/feed` without keep) still starts fresh.
+- **Tablet Browse:** a second row of chips (topics) + "Most viewers / Fewest viewers" (`Room.BY_FEWEST`, unknown
+  counts last), pages of 40, more is asked by itself when scrolling near the end (stops after an empty answer or an
+  error until ⟳ or More lives). A topic change drops the answer in flight (`browseGen`). Prefs `browseTopic`,
+  `browseFewest`. An old phone answers "unknown /topic": the tablet says to update.
+- **Chat:** NOT built. Only a probe: on a `@name/live` page `bridge.js` counts chat-like elements and the log says
+  "page: chat lines on the live page: N". If N > 0 on the phone, reading chat from the page (study option A) is the
+  next step. Sign-in/sending chat NOT built (needs a pairing token first and Tj's decision on account risk).
+NOT tested: everything above against TikTok and on both devices (no Android SDK in the Claude container; built and
+unit-tested on GitHub Actions only).
 
 ## How it works
 - `TikTokBridge` (phone): hidden signed-out WebView on tiktok.com/live and /search/live?q=. `assets/bridge.js`
