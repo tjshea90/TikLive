@@ -135,6 +135,9 @@
   if (origFetch) {
     window.fetch = function (input, init) {
       var url = (typeof input === 'string') ? input : (input && input.url) || '';
+      // The page starts sending a chat message: said at once (its answer may take a while), so the phone never tries
+      // another way to send the same message while this one is on its way.
+      if (dataKind(url) === 'chat-send' && !own[url]) { try { B.data('chat-start', String(url), '{}'); } catch (e) {} }
       var p = origFetch.apply(this, arguments);
       if (interesting(url)) {
         p.then(function (r) {
@@ -153,6 +156,7 @@
   XMLHttpRequest.prototype.open = function (m, u) { this.__tlu = u; return XO.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function () {
     var x = this;
+    if (dataKind(x.__tlu) === 'chat-send') { try { B.data('chat-start', String(x.__tlu), '{}'); } catch (e) {} }
     if (interesting(x.__tlu)) {
       x.addEventListener('load', function () {
         try {

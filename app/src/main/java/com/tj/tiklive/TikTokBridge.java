@@ -1360,7 +1360,7 @@ public final class TikTokBridge {
     private final LinkedHashMap<String, String[]> apiReplies = new LinkedHashMap<>();   // id -> {http, text, how}
     private String chatPrepJson, followStateJson, chatToast = "", chatSendAnswer, followAnswer;
     private Integer chatLeftN;
-    private int chatSendSeq, followSeq;
+    private int chatSendSeq, chatStartSeq, followSeq;
     private volatile boolean lastSendSeen;
 
     /** One creator's profile as the phone has read it (the profile page, then more posts asked for). */
@@ -1430,6 +1430,9 @@ public final class TikTokBridge {
             }
             case "follow":
                 synchronized (lock) { followAnswer = text.length() > 4000 ? text.substring(0, 4000) : text; followSeq++; lock.notifyAll(); }
+                return;
+            case "chat-start":
+                synchronized (lock) { chatStartSeq++; lock.notifyAll(); }
                 return;
             case "chat-send":
                 synchronized (lock) { chatSendAnswer = text.length() > 4000 ? text.substring(0, 4000) : text; chatSendSeq++; lock.notifyAll(); }
@@ -1792,8 +1795,8 @@ public final class TikTokBridge {
         if (prep == null) return "unknown-page";
         if (!prep.optBoolean("box")) return prep.optBoolean("login") ? "not-signed-in" : "no-box";
         if (prep.optInt("typed", 0) == 0) return "no-box";
-        int sendSeq0;
-        synchronized (lock) { sendSeq0 = chatSendSeq; }
+        int sendSeq0, startSeq0;
+        synchronized (lock) { sendSeq0 = chatSendSeq; startSeq0 = chatStartSeq; }
         // 1. A real Enter key into the focused box.
         runOnMainWait(() -> {
             if (web == null) return;
@@ -1802,17 +1805,17 @@ public final class TikTokBridge {
             web.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER, 0));
             web.dispatchKeyEvent(new android.view.KeyEvent(t, t + 40, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER, 0));
         }, 1500);
-        String r = boxOutcome(sendSeq0, 1500, "enter");
+        String r = boxOutcome(sendSeq0, startSeq0, 2500, "enter");
         if (r != null) return r;
         // 2. A real tap on the send button.
         JSONObject send = prep.optJSONObject("send");
         if (send != null && tapAt(send)) {
-            r = boxOutcome(sendSeq0, 1500, "tap");
+            r = boxOutcome(sendSeq0, startSeq0, 2500, "tap");
             if (r != null) return r;
         }
         // 3. The page's own events from script (what earlier versions did).
         js("window.__tlChatSynth && window.__tlChatSynth()");
-        r = boxOutcome(sendSeq0, 1500, "script");
+        r = boxOutcome(sendSeq0, startSeq0, 2500, "script");
         if (r != null) return r;
         String w;
         synchronized (lock) { w = chatToast == null ? "" : chatToast; }
@@ -1823,11 +1826,18 @@ public final class TikTokBridge {
      * After one way of sending: the page's own chat request's answer when it made one, "sent" when the box emptied,
      * null when the text is still in the box (nothing went: the next way may be tried).
      */
-    private String boxOutcome(int sendSeq0, long ms, String how) {
+    private String boxOutcome(int sendSeq0, int startSeq0, long ms, String how) {
         long end = SystemClock.elapsedRealtime() + ms;
+        boolean extended = false;
         synchronized (lock) {
             while (chatSendSeq == sendSeq0 && SystemClock.elapsedRealtime() < end) {
-                try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return "unknown"; }
+                // The page started its own chat request: wait for its answer (8 s more, once) and try no other way.
+                if (chatStartSeq != startSeq0 && !extended) { extended = true; end = SystemClock.elapsedRealtime() + 8000; }
+                try { lock.wait(Math.max(1, Math.min(500, end - SystemClock.elapsedRealtime()))); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return "unknown"; }
+            }
+            if (chatSendSeq == sendSeq0 && chatStartSeq != startSeq0) {
+                Diag.log("chat send route: " + how + ", the page's request got no answer in time");
+                return "unknown";                                      // on its way: never sent a second time
             }
             if (chatSendSeq != sendSeq0) {
                 String r = TikTokWeb.chatResult(200, chatSendAnswer);
