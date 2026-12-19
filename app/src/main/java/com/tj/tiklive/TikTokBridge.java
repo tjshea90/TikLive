@@ -1649,7 +1649,13 @@ public final class TikTokBridge {
      * Unfollowing uses the request (the button's unfollow menu differs). Never more than one request that can change
      * the state. Answers "following", "not-following", "requested", "already", "not-signed-in", "rejected:..." or why not.
      */
+    private final Object followTurn = new Object();     // one follow at a time (two quick presses never interleave)
+
     public String follow(String user, boolean on, long waitMs) {
+        synchronized (followTurn) { return followInner(user, on, waitMs); }
+    }
+
+    private String followInner(String user, boolean on, long waitMs) {
         if (!signedIn()) return "not-signed-in";
         if (manualBusy()) return "busy";
         long end = SystemClock.elapsedRealtime() + waitMs;

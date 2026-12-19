@@ -180,7 +180,9 @@ final class ProfileView extends FrameLayout {
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View cv, ViewGroup parent) {
                 Cell cell = cv instanceof Cell ? (Cell) cv : new Cell(parent.getContext());
-                int w = Math.max(1, grid.getWidth() / 3);
+                // Before the first layout the grid has no width yet: the screen's width stands in for it.
+                int gw = grid.getWidth() > 0 ? grid.getWidth() : getResources().getDisplayMetrics().widthPixels;
+                int w = Math.max(1, gw / 3);
                 cell.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, w * 4 / 3));
                 cell.bind(posts.get(i), w);
                 return cell;

@@ -2319,6 +2319,7 @@ public final class PlayerActivity extends Activity {
         }
         profile.bringToFront();
         profile.setVisibility(View.VISIBLE);
+        if (browseOpen && browse != null) browse.onHide();      // the grid's covers wait under it (cache kept)
         stopChat();
         playGen++;                                    // a lookup still on its way must not start a stream behind it
         main.removeCallbacks(watchdog);
@@ -2333,7 +2334,8 @@ public final class PlayerActivity extends Activity {
         if (profile == null || profile.getVisibility() != View.VISIBLE) return;
         profile.release();
         profile.setVisibility(View.GONE);
-        if (!resume || browseOpen) return;            // Browse under it shows again by itself
+        if (browseOpen && browse != null) { browse.onShow(); return; }    // Browse under it shows again
+        if (!resume) return;
         if (room != null && started) playRoom(room);
         else say("Tap Browse to pick a live, or LIVE for the feed.");
     }
@@ -2354,7 +2356,7 @@ public final class PlayerActivity extends Activity {
         if (u.isEmpty() || !prefs.followOnFavorite()) return;
         if (!added && !prefs.followedByApp(u)) return;      // followed by hand (or never): left as it is
         toast(added ? "Following @" + u + " on TikTok…" : "Unfollowing @" + u + " on TikTok…");
-        new Thread(() -> {
+        new Thread(() -> { synchronized (FOLLOW_TURN) {        // two quick presses go one after the other, in order
             String msg;
             try {
                 JSONObject o = link.get("/follow?u=" + Uri.encode(u) + "&on=" + (added ? 1 : 0), 45000);
@@ -2369,6 +2371,8 @@ public final class PlayerActivity extends Activity {
             Diag.log("follow on favorite @" + u + ": " + msg);
             final String m = msg;
             main.post(() -> { if (!destroyed) toast(m); });
-        }, "follow").start();
+        } }, "follow").start();
     }
+
+    private static final Object FOLLOW_TURN = new Object();
 }
