@@ -139,8 +139,7 @@ public final class HelperService extends Service {
     public void onDestroy() {
         running = null;
         stopping = true;
-        main.removeCallbacks(tick);
-        main.removeCallbacks(sleepNow);
+        main.removeCallbacksAndMessages(null);       // the tick, a pending sleep, and every other post
         try { if (server != null) server.close(); } catch (Exception ignored) { }
         if (pool != null) pool.shutdownNow();
         if (wake != null && wake.isHeld()) wake.release();

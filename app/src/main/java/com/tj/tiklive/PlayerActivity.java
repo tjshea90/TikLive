@@ -217,7 +217,7 @@ public final class PlayerActivity extends Activity {
         Button favs = Ui.pill(this, "Favorites");
         favBtn = Ui.pill(this, "☆");
         muteBtn = Ui.pill(this, "");
-        Button next = Ui.pill(this, "▲");
+        Button next = Ui.pill(this, "Next");
         Button settings = Ui.pill(this, "⚙");
         chatBtn = Ui.pill(this, "💬");
         chatBtn.setContentDescription("Send a chat message");
@@ -382,8 +382,25 @@ public final class PlayerActivity extends Activity {
     private void tellPhone(String path) {
         // Its own short thread, not the shared pool: onDestroy shuts the pool down at once, and a /sleep queued behind
         // slow Browse or lookup calls would be dropped (the phone would then rest only after its 3-minute fallback).
+        // /wake is tried again after 3 s and 8 s: the tablet often joins the hotspot just after the app opens. Each try
+        // stops if the app left the screen meanwhile (then a /sleep is the latest word).
+        final boolean wake = "/wake".equals(path);
+        final int g = shareGen;
         new Thread(() -> {
-            try { link.get(path, 5000); } catch (Exception e) { Diag.log("phone " + path + ": " + e.getMessage()); }
+            long[] waits = wake ? new long[]{0, 3000, 8000} : new long[]{0};
+            for (int i = 0; i < waits.length; i++) {
+                try {
+                    if (waits[i] > 0) Thread.sleep(waits[i]);
+                    if (wake && (!started || g != shareGen)) return;
+                    JSONObject o = link.get(path, 5000);
+                    if (wake) Diag.log("phone woke: " + o.optString("state", "?") + " (try " + (i + 1) + ")");
+                    return;
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Exception e) {
+                    Diag.log("phone " + path + " try " + (i + 1) + ": " + e.getMessage());
+                }
+            }
         }, "tell-phone").start();
     }
 
@@ -875,6 +892,10 @@ public final class PlayerActivity extends Activity {
                 @Override public void onTopic(String id) { browseTopicChanged(); }
                 @Override public void onAddTopic() { askTopic(); }
                 @Override public void onHoldTopic(String id) { removeTopic(id); }
+                @Override public void onSort() {
+                    // All: the phone orders its whole kept list, so ask again; a topic is sorted here (its list is small).
+                    if (Topics.ALL.equals(prefs.browseTopic())) browseTopicChanged();
+                }
             });
             root.addView(browse, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
@@ -887,6 +908,7 @@ public final class PlayerActivity extends Activity {
         keepAwake(false);                             // the screen may sleep again after a minute
         say("");
         browse.setVisibility(View.VISIBLE);
+        if (!viaBack) { browse.buildChips(); browse.rebuild(); }    // the busiest topics move to the front (not under a finger)
         browse.onShow();
         if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
     }
@@ -1066,7 +1088,7 @@ public final class PlayerActivity extends Activity {
         final String u = r.user.toLowerCase(Locale.ROOT);
         final boolean fav = prefs.isFavorite(u);
         String[] items = {"♀  Mark as female", "♂  Mark as male (hide from the feed and search)", "Clear the mark",
-                fav ? "Remove from favorites" : "Save to favorites"};
+                fav ? "Remove from favorites" : "Save to favorites", "Open in the TikTok app on the phone (to chat there)"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("@" + r.user)
                 .setItems(items, (d, w) -> {
@@ -1074,6 +1096,7 @@ public final class PlayerActivity extends Activity {
                         case 0: prefs.mark(u, Prefs.FEMALE); break;
                         case 1: prefs.mark(u, Prefs.MALE); break;
                         case 2: prefs.mark(u, Prefs.NONE); break;
+                        case 4: openOnPhone(r.user); return;
                         default: if (fav) prefs.removeFavorite(u); else prefs.addFavorite(u);
                     }
                     if (browse != null) browse.rebuild();
@@ -1084,6 +1107,20 @@ public final class PlayerActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Cancel", null).show();
+    }
+
+    /** Asks the phone to open this creator's live in the TikTok app there (it leaves a notification as well). */
+    private void openOnPhone(String user) {
+        toast("Asking the phone…");
+        new Thread(() -> {
+            String r;
+            try {
+                JSONObject o = link.get("/openapp?u=" + Uri.encode(user), 8000);
+                r = o.optBoolean("ok") ? o.optString("note", "Sent to the phone.") : phoneSays(o.optString("error"));
+            } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
+            final String msg = r;
+            main.post(() -> toast(msg));
+        }, "open-app").start();
     }
 
     private CheckBox check(String label, boolean on, java.util.function.Consumer<Boolean> set) {
@@ -1423,7 +1460,12 @@ public final class PlayerActivity extends Activity {
         int p = Ui.dp(this, 20);
         col.setPadding(p, p / 2, p, 0);
 
-        col.addView(heading("PICTURE", false));
+        TextView phoneStatus = Ui.text(this, "Phone: asking…", 13, 0xFFBBBBBB);
+        col.addView(heading("PHONE", false));
+        col.addView(phoneStatus);
+        testPhone(phoneStatus);              // one /ping: whether the phone is awake, signed in and locked to this tablet
+
+        col.addView(heading("PICTURE", true));
         col.addView(Ui.text(this, "Quality (lower is smoother)", 15, Color.WHITE));
         int[] qs = {360, 480, 540, 720, 1080, 0};
         String[] names = {"360p", "480p", "540p", "720p", "1080p", "Best"};
@@ -1453,6 +1495,30 @@ public final class PlayerActivity extends Activity {
             qrow.addView(b, lp);
         }
         col.addView(qcol);
+        col.addView(Ui.text(this, "Stream (smooth keeps more video ready; low delay is closer to live but may pause)", 15, Color.WHITE));
+        String[] modes = {"Smooth", "Normal", "Low delay"};
+        LinearLayout mrow = new LinearLayout(this);
+        List<Button> mbtns = new ArrayList<>();
+        for (int i = 0; i < modes.length; i++) {
+            final int m = i;
+            Button b = Ui.pill(this, modes[i]);
+            mbtns.add(b);
+            Ui.select(b, prefs.streamMode() == m);
+            b.setOnClickListener(v -> {
+                if (m == prefs.streamMode()) return;
+                prefs.setStreamMode(m);
+                for (int j = 0; j < mbtns.size(); j++) Ui.select(mbtns.get(j), j == m);
+                // The buffer sizes are fixed when the player is made: make it again for the live that plays.
+                if (player != null) { player.release(); player = null; }
+                if (room != null && !browseOpen) playRoom(room);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMarginEnd(Ui.dp(this, 6));
+            mrow.addView(b, lp);
+        }
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mlp.topMargin = Ui.dp(this, 6);
+        col.addView(mrow, mlp);
 
         col.addView(heading("PHONE LINK", true));
         TextView addrLabel = Ui.text(this, "Phone address (leave empty to find it by itself). Now: " + link.host(), 15, Color.WHITE);
@@ -1576,7 +1642,15 @@ public final class PlayerActivity extends Activity {
                 long t0 = SystemClock.elapsedRealtime();
                 JSONObject o = link.get("/ping", 5000);
                 long ms = SystemClock.elapsedRealtime() - t0;
-                r = "Phone found at " + link.host() + ": TikLive " + o.optString("version", "?") + ", answered in " + ms + " ms."
+                String st = o.optString("state", "");
+                String route = link.route();
+                r = "Phone found at " + link.host() + (route.isEmpty() ? "" : " (" + route + ")") + ": TikLive " + o.optString("version", "?")
+                        + ", answered in " + ms + " ms."
+                        + ("asleep".equals(st) ? "\nResting: it wakes when TikLive asks for lives."
+                            : "signin".equals(st) ? "\nSign-in open on the phone: lists wait until you press Done there."
+                            : "awake".equals(st) ? "\nAwake." : "")
+                        + (o.has("signedIn") ? (o.optBoolean("signedIn") ? "\nSigned in to TikTok on the phone (chat can be sent)."
+                                : "\nNot signed in to TikTok on the phone (reading chat still works; sending needs it).") : "")
                         + (o.optBoolean("check") ? "\nTikTok wants a check: open TikLive on the phone." : "")
                         + (!o.optBoolean("locked") ? "\nThe phone is not locked: any device on the network can use it."
                                 : o.optBoolean("you") ? "\nThe phone is locked to this tablet."

@@ -303,7 +303,7 @@ public final class MainActivity extends Activity {
         if (signing) s += "\nSign-in mode: the tablet waits until you press Done signing in.";
         s += signedIn ? "\nSigned in to TikTok on this phone." : "\nNot signed in to TikTok (only needed to send chat).";
         if (!s.equals(shownStatus)) { shownStatus = s; status.setText(s); }
-        setIfChanged(toggle, on ? "Turn helper off (the tablet can't wake it until you turn it on here)" : "Turn helper on");
+        setIfChanged(toggle, on ? "Turn helper off completely (the tablet can't wake it until you turn it on here)" : "Turn helper on");
         setIfChanged(loginBtn, signing ? "Done signing in" : signedIn ? "Signed in to TikTok · Sign out" : "Sign in to TikTok on this phone (optional)");
         offerLockOnce();
     }

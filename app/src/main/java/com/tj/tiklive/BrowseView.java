@@ -43,6 +43,8 @@ final class BrowseView extends LinearLayout {
         default void onAddTopic() { }
         /** A typed topic's chip was held: offer to remove it. */
         default void onHoldTopic(String id) { }
+        /** Most / fewest was switched: the phone sorts its whole list, so All asks again. */
+        default void onSort() { }
     }
 
     private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first"};
@@ -56,6 +58,12 @@ final class BrowseView extends LinearLayout {
     private final Button filterBtn, refreshBtn, moreBtn, sortBtn;
     private final List<Button> topicBtns = new ArrayList<>();
     private final List<String> topicIds = new ArrayList<>();
+    private String styledTopic;                   // the chip drawn as chosen (chips are restyled only when it changes)
+    // Per topic: how many lives and viewers it had last time (this run only), to put the busiest chips first.
+    private final java.util.HashMap<String, Long> topicScore = new java.util.HashMap<>();
+    // Each shown room's mark, looked up once per rebuild instead of on every bind while scrolling.
+    private final java.util.HashMap<String, Integer> marks = new java.util.HashMap<>();
+    private int seen;                             // lives the phone sent for this topic (live or not)
     private LinearLayout chips;
     private boolean end;                          // the phone had nothing more: no automatic asking until a reload
     private final BaseAdapter adapter;
@@ -88,7 +96,9 @@ final class BrowseView extends LinearLayout {
         settings.setContentDescription("Settings");
         close.setContentDescription("Close Browse");
         filterBtn.setContentDescription("Which creators to show");
-        for (Button b : new Button[]{filterBtn, refreshBtn, settings, close}) {
+        sortBtn = Ui.pill(c, "", true);
+        sortBtn.setContentDescription("Order of the lives");
+        for (Button b : new Button[]{sortBtn, filterBtn, refreshBtn, settings, close}) {
             b.setPadding(Ui.dp(c, 11), 0, Ui.dp(c, 11), 0);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMarginStart(Ui.dp(c, 6));
@@ -99,8 +109,6 @@ final class BrowseView extends LinearLayout {
         // Second row: the topics, then the order. Scrolls sideways if the tablet is too narrow for all of it.
         chips = new LinearLayout(c);
         chips.setGravity(Gravity.CENTER_VERTICAL);
-        sortBtn = Ui.pill(c, "", true);
-        sortBtn.setContentDescription("Order of the lives");
         buildChips();
         HorizontalScrollView chipScroll = new HorizontalScrollView(c);
         chipScroll.setHorizontalScrollBarEnabled(false);
@@ -114,7 +122,7 @@ final class BrowseView extends LinearLayout {
         addView(info);
 
         grid = new GridView(c);
-        grid.setNumColumns(3);
+        grid.setNumColumns(prefs.browseCols());
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setHorizontalSpacing(Ui.dp(c, 6));
         grid.setVerticalSpacing(Ui.dp(c, 8));
@@ -147,24 +155,69 @@ final class BrowseView extends LinearLayout {
             }
         });
         grid.setOnItemClickListener((parent, v, pos, id) -> listener.onPick(new ArrayList<>(shown), pos));
-        grid.setOnItemLongClickListener((parent, v, pos, id) -> { listener.onHold(shown.get(pos)); return true; });
-        filterBtn.setOnClickListener(v -> { prefs.setBrowseFilter((prefs.browseFilter() + 1) % FILTERS.length); rebuild(); });
+        grid.setOnItemLongClickListener((parent, v, pos, id) -> {
+            if (pos < 0 || pos >= shown.size()) return false;      // the list changed under the finger
+            listener.onHold(shown.get(pos));
+            return true;
+        });
+        filterBtn.setOnClickListener(v -> filterMenu());
         refreshBtn.setOnClickListener(v -> listener.onRefresh());
         moreBtn.setOnClickListener(v -> { end = false; listener.onMore(); });
-        sortBtn.setOnClickListener(v -> { prefs.setBrowseFewest(!prefs.browseFewest()); rebuild(); });
+        sortBtn.setOnClickListener(v -> { prefs.setBrowseFewest(!prefs.browseFewest()); rebuild(); listener.onSort(); });
         settings.setOnClickListener(v -> listener.onSettings());
         close.setOnClickListener(v -> listener.onClose());
         rebuild();
     }
 
-    /** The topic chips (built-in, then typed ones), a "＋" to type a new one, then the order button. */
+    /** The filter button: pick who to show, the grid size, auto ♀, or mark every shown creator ♀ at once. */
+    private void filterMenu() {
+        Context c = getContext();
+        int f = prefs.browseFilter();
+        String[] items = new String[FILTERS.length + 3];
+        for (int i = 0; i < FILTERS.length; i++) items[i] = (i == f ? "● " : "○ ") + FILTER_TEXT[i];
+        items[FILTERS.length] = "Mark all shown as ♀ (" + unmarkedShown().size() + " unmarked)";
+        items[FILTERS.length + 1] = (prefs.autoFemale() ? "☑" : "☐") + " Count creators TikTok calls female as ♀";
+        items[FILTERS.length + 2] = prefs.browseCols() == 3 ? "Bigger covers (2 columns)" : "More covers (3 columns)";
+        new android.app.AlertDialog.Builder(c, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Show")
+                .setItems(items, (d, w) -> {
+                    if (w < FILTERS.length) { prefs.setBrowseFilter(w); rebuild(); return; }
+                    if (w == FILTERS.length) {
+                        List<String> u = unmarkedShown();
+                        if (!u.isEmpty()) prefs.markAllFemale(u);
+                        rebuild();
+                    } else if (w == FILTERS.length + 1) {
+                        prefs.setAutoFemale(!prefs.autoFemale());
+                        rebuild();
+                    } else {
+                        prefs.setBrowseCols(prefs.browseCols() == 3 ? 2 : 3);
+                        grid.setNumColumns(prefs.browseCols());
+                        adapter.notifyDataSetChanged();
+                    }
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    private static final String[] FILTER_TEXT = {"Hide creators marked ♂", "Only creators marked ♀", "Show everyone", "♀ first, then the rest"};
+
+    private List<String> unmarkedShown() {
+        List<String> out = new ArrayList<>();
+        for (Room r : shown) if (!r.user.isEmpty() && markFor(r) == Prefs.NONE) out.add(r.user);
+        return out;
+    }
+
+    private int markFor(Room r) {
+        Integer m = marks.get(r.user);
+        return m != null ? m : prefs.effectiveMark(r);
+    }
+
+    /** The topic chips (busiest first, typed ones last) and a "＋" to type a new one. */
     void buildChips() {
         Context c = getContext();
         chips.removeAllViews();
         topicBtns.clear();
         topicIds.clear();
-        topicIds.addAll(java.util.Arrays.asList(Topics.IDS));
-        topicIds.addAll(prefs.customTopics());
+        topicIds.addAll(orderedTopics());
         for (int i = 0; i < topicIds.size(); i++) {
             final String id = topicIds.get(i);
             Button b = Ui.pill(c, Topics.label(id), true);
@@ -182,9 +235,27 @@ final class BrowseView extends LinearLayout {
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         plp.setMarginStart(Ui.dp(c, 6));
         chips.addView(plus, plp);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.setMarginStart(Ui.dp(c, 14));
-        chips.addView(sortBtn, slp);
+        styledTopic = null;
+    }
+
+    /** Built-in topics after All in order of how busy they were (lives, then viewers), typed ones last as added. */
+    List<String> orderedTopics() {
+        List<String> built = new ArrayList<>(java.util.Arrays.asList(Topics.IDS).subList(1, Topics.IDS.length));
+        Collections.sort(built, (a, b) -> Long.compare(score(b), score(a)));     // stable: unknown ones keep their place
+        List<String> out = new ArrayList<>();
+        out.add(Topics.ALL);
+        out.addAll(built);
+        out.addAll(prefs.customTopics());
+        return out;
+    }
+
+    private long score(String id) { Long v = topicScore.get(id); return v == null ? 0 : v; }
+
+    /** Records how busy a topic was: lives × 1e9 + viewers (only lives count first, viewers break ties). */
+    static long scoreOf(List<Room> rooms) {
+        long views = 0;
+        for (Room r : rooms) if (r.viewers > 0) views += r.viewers;
+        return rooms.size() * 1_000_000_000L + Math.min(views, 999_999_999L);
     }
 
     // ---------------------------------------------------------------- what the activity tells it
@@ -209,7 +280,7 @@ final class BrowseView extends LinearLayout {
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
 
-    void clear() { all.clear(); end = false; rebuild(); }
+    void clear() { all.clear(); end = false; seen = 0; rebuild(); }
 
     /** The phone had no more lives for this topic: stop asking by itself (the More button still asks). */
     void setEnd(boolean e) { end = e; }
@@ -220,6 +291,7 @@ final class BrowseView extends LinearLayout {
         note = "";
         all.clear();
         end = false;
+        seen = 0;
         rebuild();
         listener.onTopic(id);
     }
@@ -230,7 +302,9 @@ final class BrowseView extends LinearLayout {
         String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         all.clear();
         end = false;
+        seen = rooms.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);
+        topicScore.put(prefs.browseTopic(), scoreOf(rooms));
         rebuild();
         if (topKey != null) {
             for (int i = 0; i < shown.size(); i++) {
@@ -243,6 +317,7 @@ final class BrowseView extends LinearLayout {
         // New lives sort in among the old ones: keep the card at the top of the screen where it is, not its row number.
         int first = grid.getFirstVisiblePosition();
         String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
+        seen += rooms.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
         rebuild();
         if (topKey != null) {
@@ -267,23 +342,29 @@ final class BrowseView extends LinearLayout {
         int f = prefs.browseFilter();
         if (f < 0 || f >= FILTERS.length) f = 0;
         hidden = 0;
+        marks.clear();
         for (Room r : all.values()) {
             if (!r.isLive()) continue;                       // ended lives are not "hidden by the filter"
-            if (Prefs.visible(f, prefs.markOf(r.user))) shown.add(r); else hidden++;
+            int m = prefs.effectiveMark(r);
+            if (!r.user.isEmpty()) marks.put(r.user, m);
+            if (Prefs.visible(f, m)) shown.add(r); else hidden++;
         }
         boolean fewest = prefs.browseFewest();
         Collections.sort(shown, fewest ? Room.BY_FEWEST : Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
         if (f == 3) {                                        // female first: marked ones on top, each group keeps the viewer order
             List<Room> top = new ArrayList<>(), rest = new ArrayList<>();
-            for (Room r : shown) (prefs.markOf(r.user) == Prefs.FEMALE ? top : rest).add(r);
+            for (Room r : shown) (markFor(r) == Prefs.FEMALE ? top : rest).add(r);
             shown.clear();
             shown.addAll(top);
             shown.addAll(rest);
         }
         filterBtn.setText(FILTERS[f]);
-        sortBtn.setText(fewest ? "▲ Fewest viewers" : "▼ Most viewers");
+        sortBtn.setText(fewest ? "▲ Fewest" : "▼ Most");
         String topic = prefs.browseTopic();
-        for (int i = 0; i < topicBtns.size(); i++) Ui.select(topicBtns.get(i), topicIds.get(i).equals(topic), true);
+        if (!topic.equals(styledTopic)) {
+            styledTopic = topic;
+            for (int i = 0; i < topicBtns.size(); i++) Ui.select(topicBtns.get(i), topicIds.get(i).equals(topic), true);
+        }
         adapter.notifyDataSetChanged();
         updateInfo();
     }
@@ -291,14 +372,22 @@ final class BrowseView extends LinearLayout {
     /** A line under the count: for example that the lives came from the LIVE feed. Cleared by the next topic. */
     void setNote(String n) { note = n == null ? "" : n; updateInfo(); }
 
+    /**
+     * Says what the grid really is: the lives found so far (TikTok never gives a full list), how many the filter
+     * hides, and that the order is over those seen, not over all of TikTok.
+     */
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
-        String t = shown.isEmpty() && !loading ? "No lives to show."
-                : shown.size() + " lives · " + Topics.label(prefs.browseTopic()) + " · "
-                + (prefs.browseFewest() ? "fewest viewers first" : "most viewers first");
-        if (hidden > 0) t += " (" + hidden + " hidden by the filter)";
-        if (!note.isEmpty() && !shown.isEmpty()) t += "\n" + note;
-        info.setText(t);
+        info.setText(infoText(shown.size(), hidden, prefs.browseFewest(), Topics.label(prefs.browseTopic()), loading, note));
+    }
+
+    static String infoText(int shownN, int hiddenN, boolean fewest, String topic, boolean loading, String note) {
+        if (shownN == 0 && !loading) return hiddenN > 0 ? "No lives to show · " + hiddenN + " hidden by the filter." : "No lives to show.";
+        String t = shownN + " found so far · " + topic;
+        if (hiddenN > 0) t += " · " + hiddenN + " hidden";
+        t += " · " + (fewest ? "Fewest viewers" : "Most viewers") + " (of those seen)";
+        if (note != null && !note.isEmpty() && shownN > 0) t += "\n" + note;
+        return t;
     }
 
     // ---------------------------------------------------------------- one card
@@ -308,6 +397,8 @@ final class BrowseView extends LinearLayout {
         private final ImageView img;
         private final TextView letter, name, sub, badge;
         private Room current;
+        // Made once per card (a drawable has its own pressed state, so cards don't share one) and swapped on bind.
+        private final android.graphics.drawable.Drawable badgeOn, badgeOff;
 
         Cell(Context c) {
             super(c);
@@ -323,13 +414,15 @@ final class BrowseView extends LinearLayout {
             badge = Ui.text(c, "♀", 18, Color.WHITE);
             badge.setGravity(Gravity.CENTER);
             badge.setFocusable(false);
+            badgeOn = Ui.shape(Ui.dp(c, 22), 0xFFFF5FA2, 0xFFFFFFFF);
+            badgeOff = Ui.shape(Ui.dp(c, 22), 0x66000000, 0x44FFFFFF);
             badge.setContentDescription("Mark as female");
             badge.setOnClickListener(v -> {
                 if (current == null || current.user.isEmpty()) return;
-                prefs.mark(current.user, prefs.markOf(current.user) == Prefs.FEMALE ? Prefs.NONE : Prefs.FEMALE);
+                prefs.mark(current.user, markFor(current) == Prefs.FEMALE ? Prefs.NONE : Prefs.FEMALE);
                 rebuild();
             });
-            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(Ui.dp(c, 36), Ui.dp(c, 36), Gravity.TOP | Gravity.END);
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(Ui.dp(c, 44), Ui.dp(c, 44), Gravity.TOP | Gravity.END);   // a finger-sized target
             blp.setMargins(0, Ui.dp(c, 4), Ui.dp(c, 4), 0);
             art.addView(badge, blp);
             addView(art, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 150)));
@@ -349,12 +442,14 @@ final class BrowseView extends LinearLayout {
             art.setBackgroundColor(Color.HSVToColor(new float[]{hue, 0.45f, 0.35f}));
             letter.setText(who.isEmpty() ? "?" : who.substring(0, 1).toUpperCase(Locale.ROOT));
             name.setText(r.nick.isEmpty() ? "@" + r.user : r.nick);
-            int mark = prefs.markOf(r.user);
+            int mark = markFor(r);
             current = r;
             badge.setVisibility(r.user.isEmpty() ? View.GONE : View.VISIBLE);
-            badge.setBackground(Ui.shape(Ui.dp(getContext(), 18), mark == Prefs.FEMALE ? 0xFFFF5FA2 : 0x66000000, mark == Prefs.FEMALE ? 0xFFFFFFFF : 0x44FFFFFF));
+            badge.setBackground(mark == Prefs.FEMALE ? badgeOn : badgeOff);
             badge.setAlpha(mark == Prefs.FEMALE ? 1f : 0.7f);
-            sub.setText((r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
+            // The handle too, so two creators with the same display name can be told apart.
+            String handle = !r.nick.isEmpty() && !r.user.isEmpty() ? "@" + r.user + " · " : "";
+            sub.setText(handle + (r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
                     + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : ""));
             if (covers != null) covers.load(r.cover, img, Ui.dp(getContext(), 130));
             else { img.setTag(r.cover); img.setImageDrawable(null); }

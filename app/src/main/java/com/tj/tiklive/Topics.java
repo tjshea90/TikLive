@@ -14,7 +14,7 @@ final class Topics {
     private Topics() {}
 
     static final String ALL = "all";
-    static final String[] IDS = {ALL, "gta", "cats", "chat", "gaming", "music", "dance"};
+    static final String[] IDS = {ALL, "gta", "cats", "chat", "gaming", "music", "dance", "sports", "asmr", "cooking", "pets", "fitness"};
     /** Topics the owner typed: id "w:" + the words (letters, digits and spaces, at most 30). */
     static final String CUSTOM = "w:";
     static final int MAX_CUSTOM = 4;
@@ -27,6 +27,11 @@ final class Topics {
             case "gaming": return "Gaming";
             case "music": return "Music";
             case "dance": return "Dance";
+            case "sports": return "Sports";
+            case "asmr": return "ASMR";
+            case "cooking": return "Cooking";
+            case "pets": return "Pets";
+            case "fitness": return "Fitness";
             default:
                 if (isCustom(id)) {
                     String w = id.substring(CUSTOM.length());
@@ -159,6 +164,22 @@ final class Topics {
                 break;
             case "dance":
                 w = new String[]{"dance", "dancing", "choreo", "tiktok dance", "salsa", "twerk"};
+                break;
+            case "sports":
+                w = new String[]{"sports", "football", "soccer", "basketball", "nba", "nfl", "boxing", "ufc", "golf",
+                        "tennis", "watch party"};
+                break;
+            case "asmr":
+                w = new String[]{"asmr", "asmr live", "whisper", "tapping", "mouth sounds", "relaxing", "sleep"};
+                break;
+            case "cooking":
+                w = new String[]{"cooking", "cook with me", "baking", "recipe", "kitchen", "mukbang", "food"};
+                break;
+            case "pets":
+                w = new String[]{"pets", "dog", "dogs", "puppy", "puppies", "cats", "kitten", "parrot", "bunny", "pet live"};
+                break;
+            case "fitness":
+                w = new String[]{"fitness", "workout", "gym", "yoga", "pilates", "training", "workout with me", "running"};
                 break;
             default:
                 if (isCustom(id)) return new ArrayList<>(Collections.singletonList(id.substring(CUSTOM.length())));
