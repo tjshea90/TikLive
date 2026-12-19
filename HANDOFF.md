@@ -22,7 +22,8 @@ webkit stubs; `/home/claude/tlcheck/runtests.sh` = plain JUnit (120 tests OK). R
 - [x] Tablet: chat paced, QR loop ends off screen, wake/sleep order, preload only when needed, covers decoded for their cell,
       kept list at once, player released after the next screen is drawn, idle watchdog/threads, decoder + dropped frames logged,
       no chat after "none live" (T1-T19, R1-R4).
-- [ ] Released (see the "Round 11: release" commit on main) - then Tj installs on BOTH devices (Update in ⚙ updates both) and
+- [x] Released v1.0.26 ("Round 11: release" 3f4f5c5 on main, CI run 50547662770 green: unit tests, APK, package + key check).
+- [ ] Tj installs on BOTH devices (Update in ⚙ updates both) and
       checks the lists at the end of the two docs. Nothing was run on a device or against TikTok.
 
 
