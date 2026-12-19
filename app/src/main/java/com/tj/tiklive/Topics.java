@@ -20,7 +20,7 @@ final class Topics {
         switch (id) {
             case "gta": return "GTA 6";
             case "cats": return "Cats";
-            case "chat": return "Chatting";
+            case "chat": return "Just chatting";
             default: return "All";
         }
     }

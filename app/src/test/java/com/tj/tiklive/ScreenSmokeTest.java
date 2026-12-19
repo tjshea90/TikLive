@@ -103,6 +103,57 @@ public class ScreenSmokeTest {
         bv.onHide();
     }
 
+    private BrowseView plainGrid(Prefs prefs) {
+        return new BrowseView(app, prefs, new BrowseView.Listener() {
+            @Override public void onPick(List<Room> shown, int index) { }
+            @Override public void onRefresh() { }
+            @Override public void onMore() { }
+            @Override public void onClose() { }
+            @Override public void onSettings() { }
+            @Override public void onHold(Room r) { }
+        });
+    }
+
+    @Test public void femaleFirstPutsMarkedOnTopAndReloadKeepsThePlace() {
+        Prefs prefs = new Prefs(app);
+        prefs.mark("c", Prefs.FEMALE);
+        prefs.setBrowseFilter(3);
+        BrowseView bv = plainGrid(prefs);
+        List<Room> rooms = new ArrayList<>();
+        rooms.add(room("a", 10));
+        rooms.add(room("e", 5000));
+        rooms.add(room("c", 300));
+        rooms.add(room("d", -1));
+        bv.replaceAll(rooms);
+        bv.onShow();
+        List<Room> shown = bv.shownRooms();
+        assertEquals("c", shown.get(0).user);      // marked first
+        assertEquals("e", shown.get(1).user);      // then by viewers
+        assertEquals("a", shown.get(2).user);
+        assertEquals("d", shown.get(3).user);
+        bv.replaceAll(rooms);                      // a reload does not lose or duplicate anything
+        assertEquals(4, bv.shownRooms().size());
+        bv.onHide();
+    }
+
+    @Test public void savedDeadTopicOpensOnAll() {
+        Prefs prefs = new Prefs(app);
+        prefs.setBrowseTopic("cats");
+        prefs.setTopicWorked(false);
+        ActivityController<PlayerActivity> c = Robolectric.buildActivity(PlayerActivity.class).create().start().resume();
+        assertEquals(Topics.ALL, new Prefs(app).browseTopic());
+        c.pause().stop().destroy();
+        prefs.setBrowseTopic("cats");              // choosing a topic again tries it again
+        assertTrue(prefs.topicWorked());
+    }
+
+    @Test public void backFromAFreshBrowseLeaves() {
+        ActivityController<PlayerActivity> c = Robolectric.buildActivity(PlayerActivity.class).create().start().resume();
+        c.get().onBackPressed();
+        assertTrue(c.get().isFinishing());
+        c.pause().stop().destroy();
+    }
+
     @Test public void tabletOpensOnBrowseWithoutCrashing() {
         ActivityController<PlayerActivity> c = Robolectric.buildActivity(PlayerActivity.class).create().start().resume();
         Activity a = c.get();

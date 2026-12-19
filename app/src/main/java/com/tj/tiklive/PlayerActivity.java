@@ -103,6 +103,7 @@ public final class PlayerActivity extends Activity {
     // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
     private BrowseView browse;
     private boolean browseOpen, browseLoading;
+    private boolean browseViaBack;            // the grid was opened by Back from a live picked in it: Back again leaves
     private int browseGen;                    // bumped when the topic changes, so an older answer is dropped
     private int browseFetched;                // rooms the phone has handed out for the grid (More starts here)
     private long browseAt;
@@ -125,6 +126,8 @@ public final class PlayerActivity extends Activity {
         keepAwake(false);
         buildUi();
         Diag.log("tablet player opened; phone at " + link.base());
+        // A topic that came back empty last time is not remembered: start on All instead of an empty tab.
+        if (!Topics.ALL.equals(prefs.browseTopic()) && !prefs.topicWorked()) prefs.setBrowseTopic(Topics.ALL);
         if (prefs.openOnBrowse()) openBrowse(); else loadList("feed", "");
     }
 
@@ -342,8 +345,22 @@ public final class PlayerActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (browseOpen && room != null) { closeBrowse(true); return; }     // back to the live that was playing
-        super.onBackPressed();
+        switch (backAction(browseOpen, room != null, browseViaBack, kind.equals("browse") && browse != null)) {
+            case BACK_RESUME: closeBrowse(true); return;                    // back to the live that was playing
+            case BACK_GRID: openBrowse(true); return;                       // a live picked in the grid: back to the grid
+            default: super.onBackPressed();
+        }
+    }
+
+    static final int BACK_EXIT = 0, BACK_RESUME = 1, BACK_GRID = 2;
+
+    /**
+     * What Back does. Grid open over a live: resume the live (unless the grid was itself opened by Back, then leave).
+     * A live picked in the grid ({@code fromGrid}): reopen the grid. Anything else leaves the app.
+     */
+    static int backAction(boolean browseOpen, boolean hasRoom, boolean viaBack, boolean fromGrid) {
+        if (browseOpen) return hasRoom && !viaBack ? BACK_RESUME : BACK_EXIT;
+        return fromGrid ? BACK_GRID : BACK_EXIT;
     }
 
     @Override
@@ -567,9 +584,16 @@ public final class PlayerActivity extends Activity {
         }
     };
 
+    /** Remembers a room as dead for a while; expired entries are dropped once the map grows, so it never keeps growing. */
+    private void markDead(String key, long ms) {
+        long now = SystemClock.elapsedRealtime();
+        deadUntil.put(key, now + ms);
+        if (deadUntil.size() > 64) deadUntil.values().removeIf(t -> t < now);
+    }
+
     private void skip(String why) {
         Diag.log("skip: " + why);
-        if (room != null) deadUntil.put(room.key(), SystemClock.elapsedRealtime() + 120_000);
+        if (room != null) markDead(room.key(), 120_000);
         toast(why);
         autoSkips++;
         if (kind.equals("shared") || list.size() <= 1 || autoSkips >= 12) {
@@ -723,7 +747,10 @@ public final class PlayerActivity extends Activity {
 
     // ---------------------------------------------------------------- Browse
 
-    private void openBrowse() {
+    private void openBrowse() { openBrowse(false); }
+
+    private void openBrowse(boolean viaBack) {
+        browseViaBack = viaBack;
         if (browse == null) {
             browse = new BrowseView(this, prefs, new BrowseView.Listener() {
                 @Override public void onPick(List<Room> shown, int index) { browsePick(shown, index); }
@@ -752,6 +779,7 @@ public final class PlayerActivity extends Activity {
     private void closeBrowse(boolean resume) {
         if (!browseOpen) return;
         browseOpen = false;
+        browseViaBack = false;
         browse.setVisibility(View.GONE);
         browse.onHide();
         if (!resume) return;
@@ -809,14 +837,16 @@ public final class PlayerActivity extends Activity {
                     browse.setLoading(false, problem + "\n(⟳ tries again)");
                     return;
                 }
-                if (fresh) { browse.clear(); browseFetched = 0; }
-                browse.addAll(g);
+                if (fresh && !all) prefs.setTopicWorked(!g.isEmpty());
+                if (fresh) { browseFetched = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
+                else browse.addAll(g);
                 browseFetched += g.size();
                 browseAt = SystemClock.elapsedRealtime();
                 if (g.isEmpty()) browse.setEnd(true);
                 String none = all ? "No more lives right now."
-                        : "No more lives for " + Topics.label(topic) + " right now. (TikTok search may be asking for a check: look at the phone.)";
-                browse.setLoading(false, g.isEmpty() ? (fresh ? (all ? "No lives right now." : none) : none) : "");
+                        : "No more lives for " + Topics.label(topic) + " right now.";
+                if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + ": TikTok's search gave no lives (it may be asking for a check: look at the phone). Tap All for every live.";
+                browse.setLoading(false, g.isEmpty() ? (fresh && all ? "No lives right now." : none) : "");
             });
         });
     }
@@ -878,7 +908,7 @@ public final class PlayerActivity extends Activity {
                     if (browse != null) browse.rebuild();
                     showInfo();
                     if (w == 1 && !browseOpen && r == room && !prefs.showMarkedMale()) {
-                        deadUntil.put(r.key(), SystemClock.elapsedRealtime() + 3_600_000L);   // not again soon, even in this list
+                        markDead(r.key(), 3_600_000L);   // not again soon, even in this list
                         userStep(1);
                     }
                 })

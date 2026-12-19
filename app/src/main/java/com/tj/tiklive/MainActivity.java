@@ -131,7 +131,7 @@ public final class MainActivity extends Activity {
         col.addView(pageBox, pb);
 
         TextView help = Ui.text(this,
-                "Keep this on while you watch on the tablet. The tablet joins the phone's hotspot and finds the phone by itself.\n\n"
+                "Leave this on. It rests by itself when TikLive closes on the tablet and wakes when it opens. The tablet joins the phone's hotspot and finds the phone by itself.\n\n"
                         + "To send one live: open it in the TikTok app, tap Share, then TikLive.\n\n"
                         + "If TikTok asks for a check, tap Show TikTok page and do it here. Never sign in on the tablet.",
                 14, 0xFF999999);
@@ -219,7 +219,7 @@ public final class MainActivity extends Activity {
         if (on && HelperService.portBusy()) s += "\nPort " + HelperService.PORT + " is busy, so the tablet can't connect. Restart the phone.";
         if (on && br.captcha()) s += "\nTikTok wants a check: tap Show TikTok page.";
         status.setText(s);
-        toggle.setText(on ? "Turn helper off" : "Turn helper on");
+        toggle.setText(on ? "Turn helper off (the tablet can't wake it then)" : "Turn helper on");
     }
 
     /** Checks GitHub for a newer TikLive and installs it (silently on a recent Android, else after one tap). */

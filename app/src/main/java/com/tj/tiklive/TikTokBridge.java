@@ -510,7 +510,7 @@ public final class TikTokBridge {
                             target.put(r.key(), r);
                             added++;
                         } else if (r.hasStreams() || !old.hasStreams()) target.put(r.key(), merge(old, r));
-                        else old.seenAt = now;
+                        else { old.seenAt = now; if (r.viewers >= 0) old.viewers = r.viewers; }   // keep its streams, take the new count
                     }
                     if (pool != null && added > 0) pool.lastAdd = now;
                     total = target.size();

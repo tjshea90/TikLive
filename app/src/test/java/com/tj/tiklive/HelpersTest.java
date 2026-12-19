@@ -140,6 +140,22 @@ public class HelpersTest {
         assertFalse(Prefs.visible(1, Prefs.MALE));
         // 2: everything
         assertTrue(Prefs.visible(2, Prefs.MALE));
+        // 3: female first (male still hidden)
+        assertTrue(Prefs.visible(3, Prefs.FEMALE));
+        assertTrue(Prefs.visible(3, Prefs.NONE));
+        assertFalse(Prefs.visible(3, Prefs.MALE));
+    }
+
+    @Test public void backButtonChoices() {
+        for (int mask = 0; mask < 16; mask++) {
+            boolean open = (mask & 1) != 0, has = (mask & 2) != 0, via = (mask & 4) != 0, grid = (mask & 8) != 0;
+            int got = PlayerActivity.backAction(open, has, via, grid);
+            int want = open ? (has && !via ? PlayerActivity.BACK_RESUME : PlayerActivity.BACK_EXIT)
+                            : (grid ? PlayerActivity.BACK_GRID : PlayerActivity.BACK_EXIT);
+            assertEquals("mask " + mask, want, got);
+        }
+        assertEquals(PlayerActivity.BACK_GRID, PlayerActivity.backAction(false, true, false, true));   // pick, then Back
+        assertEquals(PlayerActivity.BACK_EXIT, PlayerActivity.backAction(true, true, true, true));     // the Back-opened grid leaves
     }
 
     @Test public void coverIsDecodedNoBiggerThanNeeded() {

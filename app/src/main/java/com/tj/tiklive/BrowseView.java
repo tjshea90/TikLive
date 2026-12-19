@@ -41,12 +41,13 @@ final class BrowseView extends LinearLayout {
         default void onTopic(String id) { }
     }
 
-    private static final String[] FILTERS = {"♀ + new", "♀ only", "All"};
+    private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first"};
 
     private final Prefs prefs;
     private final Listener listener;
     private final LinkedHashMap<String, Room> all = new LinkedHashMap<>();
     private final List<Room> shown = new ArrayList<>();
+    private int hidden;                                   // live rooms the filter hides (set by rebuild)
     private final TextView info;
     private final Button filterBtn, refreshBtn, moreBtn, sortBtn;
     private final Button[] topicBtns = new Button[Topics.IDS.length];
@@ -194,6 +195,21 @@ final class BrowseView extends LinearLayout {
         listener.onTopic(id);
     }
 
+    /** A reload: the new first page replaces the old list, and the card at the top of the screen stays there if it is still live. */
+    void replaceAll(List<Room> rooms) {
+        int first = grid.getFirstVisiblePosition();
+        String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
+        all.clear();
+        end = false;
+        for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);
+        rebuild();
+        if (topKey != null) {
+            for (int i = 0; i < shown.size(); i++) {
+                if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
+            }
+        }
+    }
+
     void addAll(List<Room> rooms) {
         // New lives sort in among the old ones: keep the card at the top of the screen where it is, not its row number.
         int first = grid.getFirstVisiblePosition();
@@ -201,7 +217,7 @@ final class BrowseView extends LinearLayout {
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
         rebuild();
         if (topKey != null) {
-            for (int i = 1; i < shown.size(); i++) {
+            for (int i = 0; i < shown.size(); i++) {
                 if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
             }
         }
@@ -220,11 +236,21 @@ final class BrowseView extends LinearLayout {
     void rebuild() {
         shown.clear();
         int f = prefs.browseFilter();
+        if (f < 0 || f >= FILTERS.length) f = 0;
+        hidden = 0;
         for (Room r : all.values()) {
-            if (r.isLive() && Prefs.visible(f, prefs.markOf(r.user))) shown.add(r);
+            if (!r.isLive()) continue;                       // ended lives are not "hidden by the filter"
+            if (Prefs.visible(f, prefs.markOf(r.user))) shown.add(r); else hidden++;
         }
         boolean fewest = prefs.browseFewest();
         Collections.sort(shown, fewest ? Room.BY_FEWEST : Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
+        if (f == 3) {                                        // female first: marked ones on top, each group keeps the viewer order
+            List<Room> top = new ArrayList<>(), rest = new ArrayList<>();
+            for (Room r : shown) (prefs.markOf(r.user) == Prefs.FEMALE ? top : rest).add(r);
+            shown.clear();
+            shown.addAll(top);
+            shown.addAll(rest);
+        }
         filterBtn.setText(FILTERS[f]);
         sortBtn.setText(fewest ? "▲ Fewest viewers" : "▼ Most viewers");
         String topic = prefs.browseTopic();
@@ -235,7 +261,6 @@ final class BrowseView extends LinearLayout {
 
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
-        int hidden = all.size() - shown.size();
         String t = shown.isEmpty() && !loading ? "No lives to show."
                 : shown.size() + " lives · " + Topics.label(prefs.browseTopic()) + " · "
                 + (prefs.browseFewest() ? "fewest viewers first" : "most viewers first");

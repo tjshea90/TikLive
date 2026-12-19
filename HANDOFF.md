@@ -1,6 +1,7 @@
 # TikLive handoff (read this first)
 
 ## State (2026-12-19)
+- Sixth audit (see "Sixth audit" below) is the newest.
 - Fifth audit (AI Hub order, built + unit tests green locally, released from main): see "Fifth audit" below. Newest = that.
 - Newest: Browse revamp (topics, paging, fewest viewers) - see its section below. Untested on devices.
 - DONE, untested on devices and against TikTok: the whole first version (phone helper + tablet player, feed,
@@ -34,6 +35,20 @@
   Test-connection button (I2 part), serialising WebView requests, audio focus, wake-lock changes.
 - Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView
   destroy, wake-lock changes (see the audit message).
+
+## Sixth audit (AI Hub order, 2026-12-19) - built + unit tests green locally (25), NOT tested on devices
+Started from 77d696d (= v1.0.12 = `main` = `claude/browse-topics-2vsdym`), worked on `claude/aihub-access-check-hf4t22`,
+released by fast-forwarding `main` and `claude/browse-topics-2vsdym` (CI releases only from main).
+Kept (small, checked in the code): F1 Back from a live picked in Browse reopens the grid (`PlayerActivity.backAction`, tested),
+Back from that grid leaves; F2 a topic whose first page came back empty is not reopened at start (`Prefs.topicWorked`);
+F7 a fresh copy with no streams still updates the viewer count; F10 `deadUntil` pruned past 64 entries; F12 filter names
+"Hide ♂ / ♀ only / Show all / ♀ first"; F14 "hidden by the filter" counts only live rooms; F15 a Browse reload keeps your place
+(`BrowseView.replaceAll`); F16 "Chatting" chip is "Just chatting"; F17 phone off-switch/help text says the tablet cannot wake a
+stopped helper; empty-topic message says what happened (wording only).
+NOT done (needs a device, TikTok's real pages or Tj's say): F3 one-page-at-a-time on the phone, F4 phone `why` field, F5 topic
+fallback from the LIVE feed, F6, F8 pairing lock, F9 phone prune while asleep, F11 cover retry limit, F13 badge, F18 settings
+groups, F19 custom topics, F20 chat probe button; chat overlay, sign-in, signing-key rotation, network config, Bluetooth/VPN.
+NEXT: Tj installs, checks Back, the filter names and the dead-topic start; sends the phone log (`/diag` "pools").
 
 ## Fifth audit (AI Hub order, 2026-12-19) - built + unit tests green locally, NOT tested on devices
 Started from 635ff00 (= v1.0.11 = `main` = `claude/browse-topics-2vsdym`), worked on `claude/tiklive-ai-audit-jay4vl`,

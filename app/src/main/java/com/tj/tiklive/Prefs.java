@@ -109,7 +109,7 @@ public final class Prefs {
         p.edit().putString("female", String.join(",", female)).putString("male", String.join(",", male)).apply();
     }
 
-    /** Browse filter: 0 = female + unmarked (male hidden), 1 = female only, 2 = all. */
+    /** Browse filter: 0 = hide male (female + unmarked), 1 = female only, 2 = show all, 3 = female first (nobody hidden but male). */
     public int browseFilter() { return p.getInt("browseFilter", 0); }
     public void setBrowseFilter(int f) { p.edit().putInt("browseFilter", f).apply(); }
 
@@ -118,7 +118,11 @@ public final class Prefs {
         String t = p.getString("browseTopic", Topics.ALL);
         return Topics.known(t) ? t : Topics.ALL;
     }
-    public void setBrowseTopic(String t) { p.edit().putString("browseTopic", Topics.known(t) ? t : Topics.ALL).apply(); }
+    public void setBrowseTopic(String t) { p.edit().putString("browseTopic", Topics.known(t) ? t : Topics.ALL).putBoolean("topicWorked", true).apply(); }
+
+    /** False once a topic's first page came back empty from the phone: the next start opens on All instead of a dead tab. */
+    public boolean topicWorked() { return p.getBoolean("topicWorked", true); }
+    public void setTopicWorked(boolean ok) { if (ok != topicWorked()) p.edit().putBoolean("topicWorked", ok).apply(); }
 
     /** Browse order: false = most viewers first, true = fewest viewers first (smaller streamers). */
     public boolean browseFewest() { return p.getBoolean("browseFewest", false); }
@@ -129,7 +133,7 @@ public final class Prefs {
         switch (filter) {
             case 1: return mark == FEMALE;
             case 2: return true;
-            default: return mark != MALE;
+            default: return mark != MALE;      // 0 and 3 (female first)
         }
     }
 
