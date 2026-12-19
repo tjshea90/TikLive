@@ -8,7 +8,7 @@ Build locally works here: /opt/android-sdk exists; run the Maven relay first (~/
 `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
 Progress (tick as committed): see git log "Round 8 group X" commits. Release commit: "Round 8: release" (no [no-release]).
 Next: Tj tries it on both devices; send the tablet log (⚙ Show log) - look for `chat names:`, `first frame`, `feed params`, `phone woke`.
-- [x] A  - [x] B  - [x] C  - [x] D  - [x] E  - [x] tests green (53 unit/screen tests, sdk 29 + 34)  - [ ] released
+- [x] A  - [x] B  - [x] C  - [x] D  - [x] E  - [x] tests green (53 unit/screen tests, sdk 29 + 34)  - [x] released v1.0.15 (7ade27a, CI run 15 green)
 
 ## Round 8 (AI Hub merged report) - built + 53 unit/screen tests green locally (sdk 29 and 34). NOT tested on a device or against TikTok.
 Both devices need the new build (new phone endpoints and fields: /openapp, /chat epoch+state, /say result, /ping signedIn+state,
