@@ -792,11 +792,13 @@ public final class PlayerActivity extends Activity {
             catch (Exception e) { why = e.getMessage(); }
             final List<Room> g = got;
             final String w = why;
-            final String problem = said ? "The phone says: " + why : phoneProblem(why);
+            final boolean phoneSaid = said;
             main.post(() -> {
                 if (gen != listGen || destroyed) return;
                 loadingMore = false;
                 if (g == null) {
+                    // Made only on a failure (it reads the Wi-Fi address).
+                    final String problem = phoneSaid ? "The phone says: " + w : phoneProblem(w);
                     if (pendingStep) { pendingStep = false; say(problem); }
                     if (list.isEmpty()) say(problem + "\n\nTap ⚙ for settings, or LIVE to try again.");
                     return;
@@ -961,12 +963,13 @@ public final class PlayerActivity extends Activity {
             catch (Exception e) { why = e.getMessage(); }
             final List<Room> g = got;
             final boolean phoneSaid = said;
-            final String problem = said ? phoneSays(why) : phoneProblem(why);
+            final String w = why;
             main.post(() -> {
                 if (gen != browseGen) return;          // another topic was chosen meanwhile: that load answers
                 browseLoading = false;
                 if (destroyed) return;
                 if (g == null) {
+                    final String problem = phoneSaid ? phoneSays(w) : phoneProblem(w);     // made only on a failure
                     // The tablet often joins the phone's hotspot a few seconds after the app opens: for a link that is
                     // not up yet (a failure that came at once, not the phone's answer and not a long wait that timed
                     // out) try again after 4 s and 8 s before giving up.
@@ -1703,6 +1706,8 @@ public final class PlayerActivity extends Activity {
                 .setNegativeButton("Later", null).show();
     }
 
+    static final int PHONE_LOG_CAP = 16_000;
+
     private void showLog() {
         TextView t = Ui.text(this, "Asking the phone…", 12, Color.WHITE);
         t.setTextIsSelectable(true);
@@ -1722,6 +1727,7 @@ public final class PlayerActivity extends Activity {
         new Thread(() -> {
             String phone;
             try { phone = link.getText("/diag", 8000); } catch (Exception e) { phone = "Couldn't reach the phone: " + e.getMessage(); }
+            if (phone.length() > PHONE_LOG_CAP) phone = "…\n" + phone.substring(phone.length() - PHONE_LOG_CAP);   // a huge TextView is slow on the Go tablet
             final String all = mine + "\n\nPHONE\n" + phone;
             main.post(() -> t.setText(all));
         }, "log-fetch").start();

@@ -96,17 +96,6 @@ public final class TikTokApi {
         return room;
     }
 
-    /** True/false per room id, from webcast room/check_alive; null when TikTok would not say. */
-    public static JSONArray checkAlive(String commaIds) {
-        try {
-            Net.Resp r = Net.get(WEBCAST + "/room/check_alive/?" + BASE_PARAMS + "&room_ids=" + Net.enc(commaIds),
-                    TIMEOUT, true);
-            return new JSONObject(r.body).optJSONArray("data");
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     private static Room fromLivePage(String user, long deadline) {
         try {
             Net.Resp r = Net.get(WEB + "/@" + Net.enc(user) + "/live", left(deadline), true);

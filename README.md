@@ -21,15 +21,23 @@ type its address in the tablet's ⚙ Settings.
 ## Using it
 
 - The tablet opens on **Browse**: a grid of the lives the phone found, with cover pictures. Pick a topic:
-  **All** (TikTok's LIVE feed), **GTA 6**, **Cats** or **Chatting** (each runs several TikTok LIVE searches and merges
-  them). **Most viewers / Fewest viewers** switches the order (fewest shows smaller, everyday streamers first).
-  Scrolling near the end loads more by itself; ⟳ reloads (lives found in the last 30 minutes stay), **More lives**
-  asks again. Tap one to watch it; swiping then goes through the grid in that order. The chip (♀ + new / ♀ only /
-  All) filters by your own marks. Turn "Open on Browse" off in ⚙ to start on the feed.
+  **All** (TikTok's LIVE feed), **GTA 6**, **Cats**, **Just chatting**, **Gaming**, **Music**, **Dance**, **Sports**,
+  **ASMR**, **Cooking**, **Pets**, **Fitness**, or **＋** to type your own (each runs several TikTok LIVE searches and
+  merges them; when TikTok finds nothing, the phone picks LIVE feed lives whose title, name, hashtags or emoji match,
+  and the line under the count says so). The busiest topics move to the front. **▼ Most / ▲ Fewest** (top bar) switches
+  the order; for All the phone sorts everything it has kept, and the count says "found so far" because TikTok never
+  gives a full list. Scrolling near the end loads more by itself; ⟳ reloads (lives found in the last 30 minutes stay),
+  **More lives** asks again. Tap one to watch it; swiping then goes through the grid in that order. The filter button
+  opens a menu: hide ♂ / ♀ only / everyone / ♀ first, **Mark all shown as ♀**, "count creators TikTok calls female as
+  ♀", and 2 or 3 columns. Turn "Open on Browse" off in ⚙ to start on the feed.
 - **Hold** a card or the video to mark that creator ♀ or ♂ (or save them). TikTok gives no gender, so these are your
   own labels, kept only on the tablet. Creators marked ♂ are hidden from Browse's default filter and from the LIVE
   feed and search (⚙ has a switch to show them).
-- **Swipe up** for the next live, **swipe down** for the one before (or the ▲ button, or the d-pad).
+- **Swipe up** for the next live, **swipe down** for the one before (or the **Next** button, or the d-pad).
+- **Chat:** with "Show the live's chat" on (⚙), the phone reads the live's chat and the tablet shows it bottom-left,
+  names in colour; a grey line says what the phone is doing (opening, waiting, no chat on this live, busy). Tap the
+  chat for 15 lines instead of 8. Sending (💬, off by default) needs you signed in to TikTok **on the phone**.
+- **Hold** the video for **Open in the TikTok app on the phone**, to chat there with your own account.
 - **Search** finds lives by words; `@name` opens that person's live directly.
 - **☆** (Save; or double-tap the video) adds the person to Favorites. Favorites can be swiped through; ones that
   aren't live are skipped.
@@ -37,8 +45,15 @@ type its address in the tablet's ⚙ Settings.
 - **Tap** the video to hide or show the buttons.
 - **From the phone:** in the TikTok app, open a live, tap Share, then **TikLive**. The tablet plays it next.
 - Hold a name in **Favorites** to remove it.
-- ⚙ Settings: picture quality (720p by default; lower is smoother), the phone's address, **Test the phone**,
-  **Update TikLive**, and a log to send if something doesn't work.
+- ⚙ Settings: the phone's status (awake / resting / signed in), picture quality (720p by default; lower is smoother),
+  stream mode (Smooth / Normal / Low delay), the phone's address, **Test the phone** (shows which route answered:
+  hotspot, USB or Bluetooth tether, VPN), **Update TikLive**, and a log to send if something doesn't work.
+- **Signing in (optional, phone only):** on the phone press "Sign in to TikTok on this phone". Google, Apple and Facebook
+  buttons are blocked inside apps (Google shows "this browser may not be secure"), so use email / username and
+  password or the phone-number code, then press **Done signing in**. While the sign-in page is open, the tablet waits.
+- **Rest:** the phone rests (no page, no CPU work) a minute after TikLive leaves the tablet's screen and wakes when it
+  opens. Turning the helper off on the phone stops it completely; then even shares from the TikTok app are refused
+  until you turn it on again.
 - **Updating:** press Update on the tablet (it also asks the phone to update) or on the phone. The first time,
   Android asks to allow TikLive to install apps. The tablet (Android 10) always shows its own install screen; a recent
   phone may update without one. When the phone has a newer version, the tablet offers to update once.
@@ -49,7 +64,8 @@ phone, tap **Show TikTok page** and do the check there.
 ## Limits
 
 - Public lives only. Age-restricted lives need a signed-in account and won't open.
-- No chat, gifts or comments: video and sound only.
+- Chat is read by the phone from TikTok's web page; it may be missing when TikTok shows no chat to a signed-out page.
+  No gifts.
 - TikTok changes its site often; when lives stop appearing, the log in ⚙ Settings shows which step failed.
 
 ## Build

@@ -7,7 +7,39 @@ Release: merge work branch into claude/aihub-access-check-hf4t22, then fast-forw
 Build locally works here: /opt/android-sdk exists; run the Maven relay first (~/.aihub/maven/mvnproxy.py ensure), then
 `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
 Progress (tick as committed): see git log "Round 8 group X" commits.
-- [x] A  - [x] B  - [x] C  - [x] D  - [ ] E  - [ ] tests green  - [ ] released
+- [x] A  - [x] B  - [x] C  - [x] D  - [x] E  - [x] tests green (53 unit/screen tests, sdk 29 + 34)  - [ ] released
+
+## Round 8 (AI Hub merged report) - built + 53 unit/screen tests green locally (sdk 29 and 34). NOT tested on a device or against TikTok.
+Both devices need the new build (new phone endpoints and fields: /openapp, /chat epoch+state, /say result, /ping signedIn+state,
+/feed keep=1&sort=&quality=). Old tablets lose /diag, /update (they lack the key header).
+- **Sign-in (W3, W10):** phone opens TikTok's email login with a phone browser name; Google/Apple/Facebook/X pages are blocked
+  (`LoginGuard`) because Google refuses embedded pages ("browser may not be secure"). "Done signing in" saves cookies and says
+  whether `sessionid` is there; Sign out clears cookies. While signing in (max 10 min) the tablet's list requests get "busy".
+  Not tested against the real thing.
+- **Chat (W2, W9):** overlay bottom-left (230 dp), sibling of the controls, grey state line (loading / waiting / none / busy /
+  sign-in), coloured names, 2-line cap per message, 8 lines, tap for 15. Phone sends an epoch so the tablet resets. Reading
+  starts 2.5 s after the live starts, backs off when quiet. Selectors are still guesses: with none found, the phone logs class
+  names after 8 s (`chat names:`). /say returns sent / typed / no-box / not-signed-in. Not tested against the real thing.
+- **Topics (W8, F6, F7, F30):** a topic never comes back empty: search pages, then LIVE-feed lives matching words, hashtags and
+  emoji ("live"), then the newest LIVE lives ("live-nomatch"), each said under the count. Per-topic 3-minute search latch only
+  after two search pages loaded empty. New topics Sports, ASMR, Cooking, Pets, Fitness; chips ordered by lives/viewers seen.
+- **Browse (W1, F23-F28, F31):** All is sorted by the phone over its whole kept list (up to 1500, 30 min), with a short
+  "Top now" warm-up; honest count line; filter menu (Mark all shown ♀, auto-♀ from TikTok's gender field when present, 2/3
+  columns); 44 dp ♀ badge; @handle on cards.
+- **Rest (W4, W5, F11, F16, F17):** the phone tick stops while asleep, caches are trimmed, its pool threads time out, the wake
+  lock is held only during requests; only /wake cancels a pending /sleep; tablet onStop drops answers in flight. Helper off =
+  fully stopped (shares refused too).
+- **Video (W6, F22, F36):** catch-up uses HLS live offset (FLV: buffer), seeks only when seekable, an ended live moves on
+  after 3 s, a phone outage is "try again" (not dead), headphones out pauses, stream modes Smooth / Normal / Low delay, first-frame
+  time logged (`first frame N ms`) for tuning.
+- **Links (W7, F35):** PhoneLink probes the gateway, last good address, 192.168.43.1 (hotspot), .42.1 (USB), .44.1 (Bluetooth
+  tether) and IPv6; Test shows the route. VPN (100.64/10) tablets may /ping to pair, then need the lock. LinkMeter's ports are untouched.
+- **Safety (F10, F12, F13):** bridge JS calls only from tiktok.com pages; requests with Origin / Sec-Fetch-Site are refused;
+  /say /update /diag /chatprobe /openapp need the tablet key; lock offered once on the phone; shares validated before the helper
+  starts, 15 s lookup cap; a second Update press does not throw away a waiting install.
+- **Skipped (checked):** R1-06 pauseTimers (global, would freeze the working page); clearing covers 60 s after play (owner kept
+  covers while playing; RUNNING_LOW trims instead); preferring sd/ld on Go when Best (owner chose Best); KEEP_MS 15 min (kept 30 so
+  W1 keeps more lives).
 
 ## State (2026-12-19)
 - Seventh round (see below) is the newest; then the sixth audit.

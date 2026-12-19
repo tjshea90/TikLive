@@ -25,7 +25,7 @@ import java.util.List;
 
 /** Starts the real screens in the JVM, so a crash on start or a broken layout shows up before a build is released. */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = 34)
+@Config(sdk = {29, 34})      // 29: the tablet's Android 10 Go; 34: the target
 public class ScreenSmokeTest {
     private Context app;
 
