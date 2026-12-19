@@ -64,6 +64,71 @@ public class HelpersTest {
         assertEquals("unknown", l.get(3).user);
     }
 
+    @Test public void fewestViewersFirstKeepsUnknownLast() {
+        java.util.List<Room> l = new java.util.ArrayList<>();
+        l.add(room("big", 9000));
+        l.add(room("unknown", -1));
+        l.add(room("small", 3));
+        l.add(room("mid", 120));
+        java.util.Collections.sort(l, Room.BY_FEWEST);
+        assertEquals("small", l.get(0).user);
+        assertEquals("mid", l.get(1).user);
+        assertEquals("big", l.get(2).user);
+        assertEquals("unknown", l.get(3).user);
+    }
+
+    @Test public void nextFeedPageUsesTikToksCursorAndDropsTheSignature() {
+        java.util.Map<String, String> c = new java.util.LinkedHashMap<>();
+        c.put("max_time", "1766100000123");
+        c.put("min_time", "5");
+        String last = "https://webcast.tiktok.com/webcast/feed/?aid=1988&count=20&max_time=0&msToken=abc&X-Bogus=xyz";
+        String next = TikTokBridge.nextFeedUrl(last, c);
+        assertTrue(next, next.contains("max_time=1766100000123"));
+        assertFalse(next, next.contains("max_time=0"));
+        assertFalse(next, next.contains("min_time"));            // the newest end is not where the next page starts
+        assertFalse(next, next.contains("X-Bogus"));
+        assertFalse(next, next.contains("msToken"));
+        assertTrue(next, next.startsWith("https://webcast.tiktok.com/webcast/feed/?aid=1988&count=20"));
+        assertFalse(next, next.contains("&&"));
+
+        java.util.Map<String, String> c2 = new java.util.LinkedHashMap<>();
+        c2.put("next_cursor", "40");
+        String n2 = TikTokBridge.nextFeedUrl("https://webcast.tiktok.com/webcast/feed/?aid=1988", c2);
+        assertEquals("https://webcast.tiktok.com/webcast/feed/?aid=1988&cursor=40", n2);
+
+        java.util.Map<String, String> c3 = new java.util.LinkedHashMap<>();
+        c3.put("next_cursor", "99");
+        c3.put("cursor", "40");                                   // both given: the plain name wins
+        String n3 = TikTokBridge.nextFeedUrl("https://webcast.tiktok.com/webcast/feed/?cursor=0&aid=1", c3);
+        assertEquals("https://webcast.tiktok.com/webcast/feed/?cursor=40&aid=1", n3);
+    }
+
+    @Test public void keptListsDropOnlyOldLives() {
+        java.util.LinkedHashMap<String, Room> m = new java.util.LinkedHashMap<>();
+        Room old = room("old", 5); old.seenAt = 1000;
+        Room fresh = room("fresh", 5); fresh.seenAt = 1000 + TikTokBridge.KEEP_MS;
+        Room never = room("never", 5);                            // seenAt 0: not timed, kept
+        m.put("old", old); m.put("fresh", fresh); m.put("never", never);
+        TikTokBridge.prune(m, 2000 + TikTokBridge.KEEP_MS);
+        assertFalse(m.containsKey("old"));
+        assertTrue(m.containsKey("fresh"));
+        assertTrue(m.containsKey("never"));
+    }
+
+    @Test public void topicsAreKeywordSearches() {
+        assertTrue(Topics.known("gta"));
+        assertTrue(Topics.known(Topics.ALL));
+        assertFalse(Topics.known("nope"));
+        assertTrue(Topics.sources(Topics.ALL).isEmpty());
+        for (String id : new String[]{"gta", "cats", "chat"}) {
+            java.util.List<String> s = Topics.sources(id);
+            assertTrue(id, s.size() >= 6);
+            for (String u : s) assertTrue(u, u.startsWith("https://www.tiktok.com/search/live?q=") && !u.contains(" "));
+        }
+        assertEquals("https://www.tiktok.com/search/live?q=gta+6", Topics.sources("gta").get(0));
+        assertEquals("https://www.tiktok.com/search/live?q=q%26a", Topics.searchUrl("q&a"));
+    }
+
     @Test public void browseFilterShowsWhatItSays() {
         // 0: female + unmarked (male hidden)
         assertTrue(Prefs.visible(0, Prefs.FEMALE));

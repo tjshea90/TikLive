@@ -113,6 +113,17 @@ public final class Prefs {
     public int browseFilter() { return p.getInt("browseFilter", 0); }
     public void setBrowseFilter(int f) { p.edit().putInt("browseFilter", f).apply(); }
 
+    /** Browse topic: one of {@link Topics#IDS} ("all" = TikTok's LIVE feed). */
+    public String browseTopic() {
+        String t = p.getString("browseTopic", Topics.ALL);
+        return Topics.known(t) ? t : Topics.ALL;
+    }
+    public void setBrowseTopic(String t) { p.edit().putString("browseTopic", Topics.known(t) ? t : Topics.ALL).apply(); }
+
+    /** Browse order: false = most viewers first, true = fewest viewers first (smaller streamers). */
+    public boolean browseFewest() { return p.getBoolean("browseFewest", false); }
+    public void setBrowseFewest(boolean on) { p.edit().putBoolean("browseFewest", on).apply(); }
+
     /** Whether a creator with this mark shows under that Browse filter. */
     static boolean visible(int filter, int mark) {
         switch (filter) {

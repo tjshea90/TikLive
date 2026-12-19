@@ -9,7 +9,9 @@ import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.AbsListView;
 import android.widget.GridView;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -21,8 +23,10 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Tablet: the Browse screen. A grid of the lives the phone found, most viewers first, each with its cover picture.
- * Nothing plays while it is open. It only draws and keeps the list; the activity does the asking and playing.
+ * Tablet: the Browse screen. A grid of the lives the phone found for the chosen topic (All = TikTok's LIVE feed, or
+ * GTA 6 / Cats / Chatting = several TikTok searches merged), most or fewest viewers first, each with its cover picture.
+ * Scrolling near the end asks for more by itself. Nothing plays while it is open. It only draws and keeps the list;
+ * the activity does the asking and playing.
  */
 final class BrowseView extends LinearLayout {
     interface Listener {
@@ -33,6 +37,8 @@ final class BrowseView extends LinearLayout {
         void onClose();
         void onSettings();
         void onHold(Room r);
+        /** Another topic was chosen (already saved in Prefs): load its first page. */
+        default void onTopic(String id) { }
     }
 
     private static final String[] FILTERS = {"♀ + new", "♀ only", "All"};
@@ -42,7 +48,9 @@ final class BrowseView extends LinearLayout {
     private final LinkedHashMap<String, Room> all = new LinkedHashMap<>();
     private final List<Room> shown = new ArrayList<>();
     private final TextView info;
-    private final Button filterBtn, refreshBtn, moreBtn;
+    private final Button filterBtn, refreshBtn, moreBtn, sortBtn;
+    private final Button[] topicBtns = new Button[Topics.IDS.length];
+    private boolean end;                          // the phone had nothing more: no automatic asking until a reload
     private final BaseAdapter adapter;
     private CoverLoader covers;
     private boolean loading;
@@ -79,6 +87,31 @@ final class BrowseView extends LinearLayout {
         }
         addView(bar);
 
+        // Second row: the topics, then the order. Scrolls sideways if the tablet is too narrow for all of it.
+        LinearLayout chips = new LinearLayout(c);
+        chips.setGravity(Gravity.CENTER_VERTICAL);
+        for (int i = 0; i < Topics.IDS.length; i++) {
+            final String id = Topics.IDS[i];
+            Button b = Ui.pill(c, Topics.label(id));
+            b.setContentDescription("Topic: " + Topics.label(id));
+            b.setOnClickListener(v -> chooseTopic(id));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.setMarginStart(Ui.dp(c, 6));
+            chips.addView(b, lp);
+            topicBtns[i] = b;
+        }
+        sortBtn = Ui.pill(c, "");
+        sortBtn.setContentDescription("Order of the lives");
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.setMarginStart(Ui.dp(c, 14));
+        chips.addView(sortBtn, slp);
+        HorizontalScrollView chipScroll = new HorizontalScrollView(c);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(chips);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = Ui.dp(c, 8);
+        addView(chipScroll, clp);
+
         info = Ui.text(c, "", 13, 0xFFAAAAAA);
         info.setPadding(Ui.dp(c, 2), Ui.dp(c, 6), 0, Ui.dp(c, 6));
         addView(info);
@@ -107,11 +140,21 @@ final class BrowseView extends LinearLayout {
         mlp.topMargin = Ui.dp(c, 8);
         addView(moreBtn, mlp);
 
+        grid.setOnScrollListener(new AbsListView.OnScrollListener() {
+            @Override public void onScrollStateChanged(AbsListView v, int state) { }
+            @Override public void onScroll(AbsListView v, int first, int visible, int total) {
+                // Near the end of what is shown: ask the phone for more, as "More lives" would.
+                if (total > 0 && visible > 0 && first + visible >= total - 6 && !loading && !end) {
+                    v.post(() -> { if (!loading && !end) listener.onMore(); });   // not from inside a layout pass
+                }
+            }
+        });
         grid.setOnItemClickListener((parent, v, pos, id) -> listener.onPick(new ArrayList<>(shown), pos));
         grid.setOnItemLongClickListener((parent, v, pos, id) -> { listener.onHold(shown.get(pos)); return true; });
         filterBtn.setOnClickListener(v -> { prefs.setBrowseFilter((prefs.browseFilter() + 1) % FILTERS.length); rebuild(); });
         refreshBtn.setOnClickListener(v -> listener.onRefresh());
-        moreBtn.setOnClickListener(v -> listener.onMore());
+        moreBtn.setOnClickListener(v -> { end = false; listener.onMore(); });
+        sortBtn.setOnClickListener(v -> { prefs.setBrowseFewest(!prefs.browseFewest()); rebuild(); });
         settings.setOnClickListener(v -> listener.onSettings());
         close.setOnClickListener(v -> listener.onClose());
         rebuild();
@@ -130,7 +173,19 @@ final class BrowseView extends LinearLayout {
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
 
-    void clear() { all.clear(); rebuild(); }
+    void clear() { all.clear(); end = false; rebuild(); }
+
+    /** The phone had no more lives for this topic: stop asking by itself (the More button still asks). */
+    void setEnd(boolean e) { end = e; }
+
+    private void chooseTopic(String id) {
+        if (id.equals(prefs.browseTopic())) return;
+        prefs.setBrowseTopic(id);
+        all.clear();
+        end = false;
+        rebuild();
+        listener.onTopic(id);
+    }
 
     void addAll(List<Room> rooms) {
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
@@ -153,8 +208,12 @@ final class BrowseView extends LinearLayout {
         for (Room r : all.values()) {
             if (r.isLive() && Prefs.visible(f, prefs.markOf(r.user))) shown.add(r);
         }
-        Collections.sort(shown, Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
+        boolean fewest = prefs.browseFewest();
+        Collections.sort(shown, fewest ? Room.BY_FEWEST : Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
         filterBtn.setText(FILTERS[f]);
+        sortBtn.setText(fewest ? "Fewest viewers" : "Most viewers");
+        String topic = prefs.browseTopic();
+        for (int i = 0; i < topicBtns.length; i++) Ui.select(topicBtns[i], Topics.IDS[i].equals(topic));
         adapter.notifyDataSetChanged();
         updateInfo();
     }
@@ -162,7 +221,9 @@ final class BrowseView extends LinearLayout {
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
         int hidden = all.size() - shown.size();
-        String t = shown.isEmpty() && !loading ? "No lives to show." : shown.size() + " lives · most viewers first";
+        String t = shown.isEmpty() && !loading ? "No lives to show."
+                : shown.size() + " lives · " + Topics.label(prefs.browseTopic()) + " · "
+                + (prefs.browseFewest() ? "fewest viewers first" : "most viewers first");
         if (hidden > 0) t += " (" + hidden + " hidden by the filter)";
         info.setText(t);
     }

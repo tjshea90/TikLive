@@ -233,7 +233,7 @@ public final class HelperService extends Service {
                 lastClient = sock.getInetAddress().getHostAddress();
                 // Only real work keeps the phone awake, and only for as long as such work can take (the tablet gives
                 // up on a request well before 2 minutes). /ping, /diag and unknown paths used to hold it for 10.
-                if (path.equals("/feed") || path.equals("/search") || path.equals("/room") || path.equals("/update")) wake.acquire(2 * 60 * 1000L);
+                if (path.equals("/feed") || path.equals("/topic") || path.equals("/search") || path.equals("/room") || path.equals("/update")) wake.acquire(2 * 60 * 1000L);
             }
             sock.setSoTimeout(0);
             String body;
@@ -243,8 +243,10 @@ public final class HelperService extends Service {
                         .put("version", BuildConfigVersion.name(this)).put("code", Updater.installedCode(this))
                         .put("check", bridge.captcha()).put("asleep", asleep).toString(); break;
                 case "/feed":
-                    body = stopped() ? err("the helper is stopping") : rooms(bridge.feed(from(u), count(u), 20000));
+                    body = stopped() ? err("the helper is stopping")
+                            : rooms(bridge.feed(from(u), count(u), 20000, "1".equals(u.getQueryParameter("keep"))));
                     break;
+                case "/topic": body = stopped() ? err("the helper is stopping") : topic(u); break;
                 case "/search": body = stopped() ? err("the helper is stopping") : search(u); break;
                 case "/room": body = room(u.getQueryParameter("t")); break;
                 case "/wake":
@@ -261,6 +263,7 @@ public final class HelperService extends Service {
                 case "/diag":
                     type = "text/plain";
                     body = "state: " + bridge.state() + "\ncheck: " + bridge.captcha() + "\nfeed: " + bridge.feedSize()
+                            + "\n" + bridge.poolsText()
                             + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog:\n" + Diag.dump();
                     break;
                 default: body = err("unknown " + path);
@@ -341,6 +344,17 @@ public final class HelperService extends Service {
             } catch (Exception ignored) { }
         }
         return rooms(r);
+    }
+
+    /**
+     * A Browse topic: "all" is the LIVE feed (kept list), anything else the topic's merged searches. The tablet waits
+     * 45 s; the phone answers within 30 s with what it has.
+     */
+    private String topic(Uri u) throws Exception {
+        String t = u.getQueryParameter("t");
+        if (t == null || !Topics.known(t)) return err("unknown topic");
+        if (Topics.ALL.equals(t)) return rooms(bridge.feed(from(u), count(u), 20000, true));
+        return rooms(bridge.topic(t, Topics.sources(t), from(u), count(u), 30000));
     }
 
     private String room(String t) throws Exception {

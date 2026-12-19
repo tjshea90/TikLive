@@ -103,6 +103,7 @@ public final class PlayerActivity extends Activity {
     // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
     private BrowseView browse;
     private boolean browseOpen, browseLoading;
+    private int browseGen;                    // bumped when the topic changes, so an older answer is dropped
     private int browseFetched;                // rooms the phone has handed out for the grid (More starts here)
     private long browseAt;
 
@@ -580,7 +581,7 @@ public final class PlayerActivity extends Activity {
         switch (kind) {
             case "search": w = "Search: " + query; break;
             case "favorites": w = "Favorites"; break;
-            case "browse": w = "Browse (most viewers)"; break;
+            case "browse": w = "Browse · " + Topics.label(prefs.browseTopic()); break;
             case "shared": w = fromShare ? "From your phone" : "Direct lookup"; break;
             default: w = "LIVE feed";
         }
@@ -717,6 +718,7 @@ public final class PlayerActivity extends Activity {
                 @Override public void onClose() { closeBrowse(true); }
                 @Override public void onSettings() { showSettings(); }
                 @Override public void onHold(Room r) { markMenu(r); }
+                @Override public void onTopic(String id) { browseTopicChanged(); }
             });
             root.addView(browse, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
@@ -743,32 +745,63 @@ public final class PlayerActivity extends Activity {
         else say("Tap Browse to pick a live, or LIVE for the feed.");
     }
 
-    /** The first page of the grid (from the start of the phone's feed) or the next one. */
+    /**
+     * The first page of the grid or the next one, for the chosen topic. "All" asks the phone's kept LIVE feed list
+     * (a reload keeps the lives of the last 30 minutes and adds new ones); a topic asks the phone's merged searches.
+     */
     private void loadBrowse(boolean fresh) {
         if (browseLoading || destroyed || browse == null) return;
         browseLoading = true;
+        final int gen = ++browseGen;
         final int from = fresh ? 0 : browseFetched;
+        final String topic = prefs.browseTopic();
+        final boolean all = Topics.ALL.equals(topic);
         browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
         bg.execute(() -> {
             List<Room> got = null;
             String why = "";
             boolean said = false;
-            try { got = link.rooms("/feed?from=" + from + "&n=24", 35000); }
+            try {
+                got = all ? link.rooms("/feed?from=" + from + "&n=40" + (fresh ? "&keep=1" : ""), 35000)
+                          : link.rooms("/topic?t=" + topic + "&from=" + from + "&n=40", 45000);
+            }
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
             final List<Room> g = got;
-            final String problem = said ? "The phone says: " + why : phoneProblem(why);
+            final String problem = said ? phoneSays(why) : phoneProblem(why);
             main.post(() -> {
+                if (gen != browseGen) return;          // another topic was chosen meanwhile: that load answers
                 browseLoading = false;
                 if (destroyed) return;
-                if (g == null) { browse.setLoading(false, problem + "\n(⟳ tries again)"); return; }
+                if (g == null) {
+                    browse.setEnd(true);               // no automatic asking again after a failure
+                    browse.setLoading(false, problem + "\n(⟳ tries again)");
+                    return;
+                }
                 if (fresh) { browse.clear(); browseFetched = 0; }
                 browse.addAll(g);
                 browseFetched += g.size();
                 browseAt = SystemClock.elapsedRealtime();
-                browse.setLoading(false, g.isEmpty() && !fresh ? "No more lives right now." : "");
+                if (g.isEmpty()) browse.setEnd(true);
+                String none = all ? "No more lives right now."
+                        : "No more lives for " + Topics.label(topic) + " right now. (TikTok search may be asking for a check: look at the phone.)";
+                browse.setLoading(false, g.isEmpty() ? (fresh ? (all ? "No lives right now." : none) : none) : "");
             });
         });
+    }
+
+    /** The phone's own words, or what to do when the phone's TikLive is older than the tablet's. */
+    private static String phoneSays(String why) {
+        if (why != null && why.startsWith("unknown")) return "The phone's TikLive is older than this one: press Update in ⚙ (it updates the phone too).";
+        return "The phone says: " + why;
+    }
+
+    /** Another Browse topic was chosen: forget the load in flight and ask for the new topic's first page. */
+    private void browseTopicChanged() {
+        browseGen++;
+        browseLoading = false;
+        browseFetched = 0;
+        loadBrowse(true);
     }
 
     /** A card was tapped: the grid, in the order shown, becomes the swipe list and the card plays. */

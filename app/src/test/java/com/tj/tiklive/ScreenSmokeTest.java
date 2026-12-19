@@ -92,6 +92,11 @@ public class ScreenSmokeTest {
         bv.rebuild();
         assertEquals(4, bv.shownRooms().size());
         assertEquals("b", bv.shownRooms().get(0).user);
+        prefs.setBrowseFewest(true);     // smaller streamers first, unknown counts still last
+        bv.rebuild();
+        assertEquals("a", bv.shownRooms().get(0).user);
+        assertEquals("d", bv.shownRooms().get(3).user);
+        prefs.setBrowseFewest(false);
         prefs.setBrowseFilter(1);        // female only
         bv.rebuild();
         assertEquals(1, bv.shownRooms().size());
