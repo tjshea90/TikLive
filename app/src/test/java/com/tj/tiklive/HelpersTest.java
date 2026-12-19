@@ -146,6 +146,56 @@ public class HelpersTest {
         assertFalse(Prefs.visible(3, Prefs.MALE));
     }
 
+    @Test public void topicWordsMatchWholeWordsOnly() {
+        assertTrue(Topics.matches("cats", "My cat Luna"));
+        assertTrue(Topics.matches("cats", "CATS 🐱 live"));
+        assertFalse(Topics.matches("cats", "location tour"));
+        assertTrue(Topics.matches("gta", "GTA 6 RP tonight"));
+        assertTrue(Topics.matches("chat", "Q&A tonight"));
+        assertFalse(Topics.matches(Topics.ALL, "cat"));
+        assertFalse(Topics.matches("cats", ""));
+        assertTrue(Topics.matches("w:yoga", "Morning yoga flow"));
+        assertFalse(Topics.matches("w:yoga", "yogaman"));
+    }
+
+    @Test public void typedTopicsAreSafeIds() {
+        assertEquals("w:yoga", Topics.customId("  Yoga! "));
+        assertEquals("w:real estate", Topics.customId("Real   Estate"));
+        assertEquals(null, Topics.customId("!!!"));
+        assertEquals(null, Topics.customId(""));
+        assertTrue(Topics.known("w:yoga"));
+        assertFalse(Topics.known("w:yo&ga"));
+        assertFalse(Topics.known("w:"));
+        assertFalse(Topics.known("w:" + "a".repeat(40)));
+        assertEquals("Yoga", Topics.label("w:yoga"));
+        assertEquals(java.util.Collections.singletonList("real estate"), Topics.words("w:real estate"));
+        assertEquals("https://www.tiktok.com/search/live?q=yoga", Topics.sources("w:yoga").get(0));
+    }
+
+    @Test public void pairingLock() {
+        assertTrue(Pairing.allowed("", "", "/feed"));            // not locked: everyone
+        assertTrue(Pairing.allowed("abc", "", "/ping"));         // /ping always answers (it says whether it is locked)
+        assertFalse(Pairing.allowed("abc", "", "/feed"));
+        assertFalse(Pairing.allowed("abc", "abd", "/feed"));
+        assertTrue(Pairing.allowed("abc", "abc", "/feed"));
+        assertTrue(Pairing.isCgnat(new byte[]{100, 64, 0, 1}));
+        assertTrue(Pairing.isCgnat(new byte[]{100, 127, (byte) 255, (byte) 255}));
+        assertFalse(Pairing.isCgnat(new byte[]{100, 63, (byte) 255, (byte) 255}));
+        assertFalse(Pairing.isCgnat(new byte[]{100, (byte) 128, 0, 1}));
+        assertFalse(Pairing.isCgnat(new byte[]{10, 0, 0, 1}));
+    }
+
+    @Test public void emptyAnswersCarryTheirReason() throws Exception {
+        org.json.JSONObject o = new org.json.JSONObject(HelperService.rooms(new java.util.ArrayList<Room>(), "no lives", ""));
+        assertEquals("no lives", o.getString("why"));
+        assertFalse(o.has("via"));
+        Room r = new Room();
+        r.user = "a";
+        org.json.JSONObject o2 = new org.json.JSONObject(HelperService.rooms(java.util.Collections.singletonList(r), "ignored", "live"));
+        assertFalse(o2.has("why"));                               // a reason only when there is nothing to show
+        assertEquals("live", o2.getString("via"));
+    }
+
     @Test public void backButtonChoices() {
         for (int mask = 0; mask < 16; mask++) {
             boolean open = (mask & 1) != 0, has = (mask & 2) != 0, via = (mask & 4) != 0, grid = (mask & 8) != 0;

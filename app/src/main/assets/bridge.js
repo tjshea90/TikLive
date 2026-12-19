@@ -1,4 +1,4 @@
-// TikLive phone helper: runs inside tiktok.com in a hidden WebView on the phone (never on the tablet, never logged in).
+// TikLive phone helper: runs inside tiktok.com in a hidden WebView on the phone (never on the tablet; signed out unless the owner signs in by hand on the phone).
 // It copies TikTok's own LIVE room data out of the page: every JSON answer the page gets (feed, search, room
 // details) and the data baked into the page. It sends nothing to TikTok by itself except, on the helper's request,
 // a repeat of a feed request the page already made (the page signs it as it signs its own).
@@ -106,6 +106,75 @@
     return XS.apply(this, arguments);
   };
 
+
+  // ---- live chat, read from the page's own chat list (the page decides what it shows signed out or signed in) ----
+  var CHAT_SEL = '[data-e2e="chat-message"], [data-e2e*="chat-message"], [class*="DivChatMessage"], [class*="ChatMessage"], [class*="chat-message"]';
+  var chatSeen = null, chatTimer = 0, chatObs = null, chatLoggedZero = false;
+
+  function chatText(el, q) {
+    var n = el.querySelector(q);
+    return n ? (n.textContent || '').trim() : '';
+  }
+
+  function chatScan() {
+    chatTimer = 0;
+    var els = document.querySelectorAll(CHAT_SEL), found = 0;
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (chatSeen.has(el)) continue;
+      // The same line can match through a parent: take the innermost match only.
+      if (el.querySelector(CHAT_SEL)) continue;
+      chatSeen.add(el);
+      var nick = chatText(el, '[data-e2e*="name"], [data-e2e*="nick"], [class*="Nickname"], [class*="UserName"], [class*="nickname"]');
+      var body = chatText(el, '[data-e2e*="content"], [data-e2e*="comment"], [class*="Content"], [class*="Comment"], [class*="comment"]');
+      var all = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!body) body = nick && all.indexOf(nick) === 0 ? all.slice(nick.length).replace(/^[\s:：-]+/, '') : all;
+      if (body) { found++; try { B.chat(nick, body); } catch (e) {} }
+    }
+    return found;
+  }
+
+  function chatStart() {
+    if (!chatSeen) chatSeen = new WeakSet();
+    if (!chatObs && document.body) {
+      chatObs = new MutationObserver(function () { if (!chatTimer) chatTimer = setTimeout(chatScan, 700); });
+      chatObs.observe(document.body, { childList: true, subtree: true });
+    }
+    chatScan();
+    // Nothing found: say once which chat-like names the page uses (names only, never message text), so the
+    // selectors above can be fixed from the phone's log.
+    if (!chatLoggedZero && !document.querySelector(CHAT_SEL)) {
+      chatLoggedZero = true;
+      setTimeout(function () {
+        if (document.querySelector(CHAT_SEL)) return;
+        var tokens = [], els = document.querySelectorAll('[class*="hat"], [data-e2e*="hat"], [class*="omment"]');
+        for (var i = 0; i < els.length && i < 400 && tokens.length < 4; i++) {
+          var e2e = els[i].getAttribute('data-e2e') || '';
+          var cn = typeof els[i].className === 'string' ? els[i].className : (els[i].className && els[i].className.baseVal) || '';
+          var m = cn.split(/\s+/).filter(function (c) { return /hat|omment/.test(c); }).slice(0, 2).join(' ');
+          var t = (e2e ? 'e2e=' + e2e + ' ' : '') + m;
+          if (t && tokens.indexOf(t) < 0) tokens.push(t);
+        }
+        try { B.note('chat lines on the live page: 0 [' + tokens.join(' | ') + ']'); } catch (e) {}
+      }, 8000);
+    }
+  }
+
+  // Sends a chat message through the page's own chat box (only works when the phone is signed in on its page).
+  window.__tlSay = function (text) {
+    try {
+      var box = document.querySelector('[data-e2e="comment-input"] [contenteditable], [data-e2e*="chat-input"], [data-e2e*="comment-input"], div[contenteditable="true"], textarea, input[type="text"]');
+      if (!box) { B.note('chat send: no chat box on the page (is the phone signed in?)'); return; }
+      box.focus();
+      if (box.isContentEditable) { document.execCommand('selectAll', false, null); document.execCommand('insertText', false, text); }
+      else { var set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value'); if (set && set.set) set.set.call(box, text); else box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); }
+      var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
+      box.dispatchEvent(new KeyboardEvent('keydown', ev));
+      box.dispatchEvent(new KeyboardEvent('keyup', ev));
+      B.note('chat send: tried');
+    } catch (e) { try { B.note('chat send failed: ' + e); } catch (e2) {} }
+  };
+
   // Data baked into the page, and whether TikTok is showing a "verify you are human" check.
   window.__tlScanPage = function () {
     ['SIGI_STATE', '__UNIVERSAL_DATA_FOR_REHYDRATION__', 'RENDER_DATA'].forEach(function (id) {
@@ -115,11 +184,8 @@
       if (id === 'RENDER_DATA') { try { t = decodeURIComponent(t); } catch (e) {} }
       harvest(t, 'page:' + id);
     });
-    // Probe for a later chat feature: does a signed-out live page show its chat at all? Only counted, never read.
-    if (/\/@[^/]+\/live/.test(location.pathname)) {
-      var chat = document.querySelectorAll('[data-e2e="chat-message"], [data-e2e*="chat-message"], [class*="ChatMessage"], [class*="chat-message"]').length;
-      try { B.note('chat lines on the live page: ' + chat); } catch (e) {}
-    }
+    // Chat: on a creator's live page, read the chat lines the page shows (see chatStart).
+    if (/\/@[^/]+\/live/.test(location.pathname)) { try { chatStart(); } catch (e) {} }
     var cap = document.querySelector('#captcha_container, .captcha_verify_container, [class*="captcha-verify"], [id*="captcha-verify"]');
     try { B.state(cap ? 'captcha' : 'ok', String(location.href)); } catch (e) {}
   };

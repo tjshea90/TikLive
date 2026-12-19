@@ -116,9 +116,32 @@ public final class Prefs {
     /** Browse topic: one of {@link Topics#IDS} ("all" = TikTok's LIVE feed). */
     public String browseTopic() {
         String t = p.getString("browseTopic", Topics.ALL);
+        if (Topics.isCustom(t)) return customTopics().contains(t) ? t : Topics.ALL;
         return Topics.known(t) ? t : Topics.ALL;
     }
     public void setBrowseTopic(String t) { p.edit().putString("browseTopic", Topics.known(t) ? t : Topics.ALL).putBoolean("topicWorked", true).apply(); }
+
+    /** The topics the owner typed (at most {@link Topics#MAX_CUSTOM}), in the order added. */
+    public java.util.List<String> customTopics() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String id : p.getString("customTopics", "").split(",")) if (Topics.isCustom(id) && !out.contains(id) && out.size() < Topics.MAX_CUSTOM) out.add(id);
+        return out;
+    }
+    /** Adds a typed topic and returns its id (null when the words are unusable or four are saved already). */
+    public String addCustomTopic(String typed) {
+        String id = Topics.customId(typed);
+        if (id == null) return null;
+        java.util.List<String> l = customTopics();
+        if (!l.contains(id)) { if (l.size() >= Topics.MAX_CUSTOM) return null; l.add(id); }
+        p.edit().putString("customTopics", String.join(",", l)).apply();
+        return id;
+    }
+    public void removeCustomTopic(String id) {
+        java.util.List<String> l = customTopics();
+        l.remove(id);
+        p.edit().putString("customTopics", String.join(",", l)).apply();
+        if (id.equals(p.getString("browseTopic", ""))) setBrowseTopic(Topics.ALL);
+    }
 
     /** False once a topic's first page came back empty from the phone: the next start opens on All instead of a dead tab. */
     public boolean topicWorked() { return p.getBoolean("topicWorked", true); }
@@ -140,6 +163,32 @@ public final class Prefs {
     /** Off by default: lists from the LIVE feed and search leave out creators marked male. */
     public boolean showMarkedMale() { return p.getBoolean("showMale", false); }
     public void setShowMarkedMale(boolean on) { p.edit().putBoolean("showMale", on).apply(); }
+
+    /** On by default: the tablet shows the live's chat (read on the phone from the creator's live page). */
+    public boolean showChat() { return p.getBoolean("showChat", true); }
+    public void setShowChat(boolean on) { p.edit().putBoolean("showChat", on).apply(); }
+
+    /** Off by default: a button to send chat through the phone's own page (works only if the owner signed in on the phone). */
+    public boolean sendChat() { return p.getBoolean("sendChat", false); }
+    public void setSendChat(boolean on) { p.edit().putBoolean("sendChat", on).apply(); }
+
+    /** This device's random key, sent to the phone helper so a locked helper knows its tablet. Made on first use. */
+    public synchronized String tabletKey() {
+        String k = p.getString("tabletKey", "");
+        if (k.length() != 32) {
+            byte[] b = new byte[16];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+            k = sb.toString();
+            p.edit().putString("tabletKey", k).apply();
+        }
+        return k;
+    }
+
+    /** Phone only: the tablet key the helper is locked to ("" = not locked, any device on the network may use it). */
+    public String lockedKey() { return p.getString("lockedKey", ""); }
+    public void setLockedKey(String k) { p.edit().putString("lockedKey", k == null ? "" : k).apply(); }
 
     /** On by default: the tablet opens on the Browse grid instead of playing a random live. */
     public boolean openOnBrowse() { return p.getBoolean("openBrowse", true); }

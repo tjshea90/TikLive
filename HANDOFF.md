@@ -1,7 +1,7 @@
 # TikLive handoff (read this first)
 
 ## State (2026-12-19)
-- Sixth audit (see "Sixth audit" below) is the newest.
+- Seventh round (see below) is the newest; then the sixth audit.
 - Fifth audit (AI Hub order, built + unit tests green locally, released from main): see "Fifth audit" below. Newest = that.
 - Newest: Browse revamp (topics, paging, fewest viewers) - see its section below. Untested on devices.
 - DONE, untested on devices and against TikTok: the whole first version (phone helper + tablet player, feed,
@@ -35,6 +35,26 @@
   Test-connection button (I2 part), serialising WebView requests, audio focus, wake-lock changes.
 - Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView
   destroy, wake-lock changes (see the audit message).
+
+## Seventh round (Tj: "install everything I asked for", 2026-12-19) - built + 31 unit/screen tests green locally, NOT tested on devices
+Built on top of the sixth audit's items. Needs both devices updated (the tablet's `/topic` and `/chat` need the new phone build).
+- **Topics that find nothing (Tj: "Cats does not work"):** when TikTok's search gives a topic's first page nothing, the phone matches the
+  LIVE feed's titles/names against the topic's words (whole words, `Topics.matches`) and the tablet says so under the count; for 5 minutes
+  after that topics skip the search walk (`searchDead`). Empty answers carry a `why` (captcha / page error / "searched N of M pages").
+- **More feeds:** built-in Gaming / Music / Dance, and a "＋" chip to type your own topic (up to 4, hold a chip to remove; ids `w:<words>`).
+- **Chat (read-only overlay):** `bridge.js` reads chat lines from the creator's live page (selectors are guesses: TikTok's real DOM was never
+  seen); phone `/chat?u=&since=` long-poll; tablet shows the last 8 lines over the video (Settings: "Show the live's chat"). If the page shows no
+  chat the column stays hidden. Settings "Chat test (phone)" asks the phone to open the playing creator's page and reports what it found;
+  with 0 lines the phone log has `chat lines on the live page: 0 [class names]` so the selectors can be fixed next round.
+- **Sign-in and sending chat:** phone screen "Sign in to TikTok on this phone (optional)" opens TikTok's login page in the phone's page
+  (hand sign-in; the tablet never signs in). Tablet Settings "Let me send chat" (off by default) adds a 💬 button; the phone types into the
+  page's chat box (`__tlSay`, also a guess). Untested.
+- **Pairing lock (opt-in):** tablet sends a random key (`X-TL-Key`); phone button "Lock the helper to my tablet" keeps the last key seen; a
+  locked helper answers only `/ping` to other devices; 100.64/10 addresses are accepted only while locked. Default off: nothing changes.
+- **Phone WebView:** one request owns the page at a time (`job` counter), stale loops end; sleeping phone prunes old lives; typed-topic pools
+  capped at 8. **Tablet:** stale Browse requests are skipped, LIVE list restart reloads the grid, cover retries stop after 3 misses, ♀ badge
+  on each card, Settings in labelled groups.
+NOT done: automatic female detection (TikTok gives none), signing-key rotation, network-security-config, Bluetooth/VPN transport.
 
 ## Sixth audit (AI Hub order, 2026-12-19) - built + unit tests green locally (25), NOT tested on devices
 Started from 77d696d (= v1.0.12 = `main` = `claude/browse-topics-2vsdym`), worked on `claude/aihub-access-check-hf4t22`,

@@ -29,6 +29,8 @@ final class CoverLoader {
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(3, 3, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     // Addresses that will never give a picture (too big, refused, not an image): not asked again on every bind.
     private final Set<String> failed = new HashSet<>();
+    // Addresses that failed in a way that may pass (a 5xx, a timeout): given up on after three tries, so a flaky CDN is not asked at every bind.
+    private final java.util.Map<String, Integer> misses = new java.util.HashMap<>();
     private final LruCache<String, Bitmap> cache = new LruCache<String, Bitmap>(4 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap b) { return b.getByteCount(); }
     };
@@ -66,7 +68,16 @@ final class CoverLoader {
         closed = true;
         worker.shutdownNow();
         cache.evictAll();
-        synchronized (failed) { failed.clear(); }
+        synchronized (failed) { failed.clear(); misses.clear(); }
+    }
+
+    private void miss(String url) {
+        synchronized (failed) {
+            Integer n = misses.get(url);
+            int k = n == null ? 1 : n + 1;
+            misses.put(url, k);
+            if (k >= 3) failed.add(url);
+        }
     }
 
     private void giveUp(String url) { synchronized (failed) { failed.add(url); } }
@@ -80,7 +91,11 @@ final class CoverLoader {
             c.setRequestProperty("User-Agent", Net.UA);
             c.setRequestProperty("Referer", "https://www.tiktok.com/");
             int code = c.getResponseCode();
-            if (code != 200) { if (code >= 400 && code < 500) giveUp(url); return null; }   // a 5xx may pass: not remembered
+            if (code != 200) {
+                if ((code >= 300 && code < 500)) giveUp(url);      // a redirect to another protocol, or refused: never
+                else miss(url);                                    // a 5xx may pass: three tries
+                return null;
+            }
             byte[] data = readCapped(c.getInputStream());
             if (data == null) { giveUp(url); return null; }
             BitmapFactory.Options o = new BitmapFactory.Options();
@@ -94,6 +109,7 @@ final class CoverLoader {
             if (b == null) giveUp(url);
             return b;
         } catch (Exception e) {
+            miss(url);
             return null;
         } finally {
             if (c != null) c.disconnect();

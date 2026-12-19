@@ -136,6 +136,56 @@ public class ScreenSmokeTest {
         bv.onHide();
     }
 
+    @Test public void typedTopicsGetChipsAndCanBeRemoved() {
+        Prefs prefs = new Prefs(app);
+        String id = prefs.addCustomTopic("Yoga");
+        assertEquals("w:yoga", id);
+        prefs.setBrowseTopic(id);
+        assertEquals("w:yoga", prefs.browseTopic());
+        BrowseView bv = plainGrid(prefs);
+        FrameLayout host = new FrameLayout(app);
+        host.addView(bv, new FrameLayout.LayoutParams(600, 973));
+        host.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(973, View.MeasureSpec.EXACTLY));
+        host.layout(0, 0, 600, 973);
+        prefs.removeCustomTopic(id);
+        assertEquals(Topics.ALL, prefs.browseTopic());
+        bv.buildChips();
+        bv.rebuild();
+        for (int i = 0; i < 4; i++) assertEquals("w:t" + i, prefs.addCustomTopic("t" + i));
+        assertEquals(null, prefs.addCustomTopic("t4"));          // at most four of your own
+        assertEquals(4, prefs.customTopics().size());
+    }
+
+    @Test public void cardBadgeMarksFemale() {
+        Prefs prefs = new Prefs(app);
+        BrowseView bv = plainGrid(prefs);
+        List<Room> rooms = new ArrayList<>();
+        rooms.add(room("a", 10));
+        bv.replaceAll(rooms);
+        bv.onShow();
+        FrameLayout host = new FrameLayout(app);
+        host.addView(bv, new FrameLayout.LayoutParams(600, 973));
+        host.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(973, View.MeasureSpec.EXACTLY));
+        host.layout(0, 0, 600, 973);
+        View badge = findByDescription(bv, "Mark as female");
+        assertTrue("a ♀ badge is on the card", badge != null);
+        badge.performClick();
+        assertEquals(Prefs.FEMALE, prefs.markOf("a"));
+        host.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(973, View.MeasureSpec.EXACTLY));
+        host.layout(0, 0, 600, 973);
+        findByDescription(bv, "Mark as female").performClick();      // again clears it
+        assertEquals(Prefs.NONE, prefs.markOf("a"));
+        bv.onHide();
+    }
+
+    private static View findByDescription(View v, String d) {
+        if (d.equals(String.valueOf(v.getContentDescription())) && v instanceof android.widget.TextView) return v;
+        if (!(v instanceof ViewGroup)) return null;
+        ViewGroup g = (ViewGroup) v;
+        for (int i = 0; i < g.getChildCount(); i++) { View f = findByDescription(g.getChildAt(i), d); if (f != null) return f; }
+        return null;
+    }
+
     @Test public void savedDeadTopicOpensOnAll() {
         Prefs prefs = new Prefs(app);
         prefs.setBrowseTopic("cats");

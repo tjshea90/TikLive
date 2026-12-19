@@ -48,6 +48,7 @@ public final class PhoneLink {
         c.setConnectTimeout(3000);
         c.setReadTimeout(timeoutMs);
         c.setUseCaches(false);
+        c.setRequestProperty("X-TL-Key", prefs.tabletKey());
         try (InputStream in = c.getInputStream()) {
             return Net.readAll(in, 4 << 20);
         } finally {
@@ -64,8 +65,12 @@ public final class PhoneLink {
         HelperError(String m) { super(m); }
     }
 
-    public List<Room> rooms(String path, int timeoutMs) throws Exception {
+    public List<Room> rooms(String path, int timeoutMs) throws Exception { return rooms(path, timeoutMs, null); }
+
+    /** {@code meta}: when given, {@code meta[0]} gets the phone's reason for an empty list and {@code meta[1]} "live" when it came from the LIVE feed. */
+    public List<Room> rooms(String path, int timeoutMs, String[] meta) throws Exception {
         JSONObject o = get(path, timeoutMs);
+        if (meta != null && meta.length >= 2) { meta[0] = o.optString("why", ""); meta[1] = o.optString("via", ""); }
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         JSONArray a = o.optJSONArray("rooms");
         List<Room> out = new ArrayList<>();

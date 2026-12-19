@@ -14,19 +14,80 @@ final class Topics {
     private Topics() {}
 
     static final String ALL = "all";
-    static final String[] IDS = {ALL, "gta", "cats", "chat"};
+    static final String[] IDS = {ALL, "gta", "cats", "chat", "gaming", "music", "dance"};
+    /** Topics the owner typed: id "w:" + the words (letters, digits and spaces, at most 30). */
+    static final String CUSTOM = "w:";
+    static final int MAX_CUSTOM = 4;
 
     static String label(String id) {
         switch (id) {
             case "gta": return "GTA 6";
             case "cats": return "Cats";
             case "chat": return "Just chatting";
-            default: return "All";
+            case "gaming": return "Gaming";
+            case "music": return "Music";
+            case "dance": return "Dance";
+            default:
+                if (isCustom(id)) {
+                    String w = id.substring(CUSTOM.length());
+                    return Character.toUpperCase(w.charAt(0)) + w.substring(1);
+                }
+                return "All";
         }
     }
 
     static boolean known(String id) {
+        if (id == null) return false;
         for (String s : IDS) if (s.equals(id)) return true;
+        return isCustom(id);
+    }
+
+    /** A typed topic: "w:" and 1 to 30 lower-case letters, digits or single spaces (safe to put in an address). */
+    static boolean isCustom(String id) {
+        return id != null && id.matches("w:[a-z0-9]([a-z0-9 ]{0,28}[a-z0-9])?") && !id.contains("  ");
+    }
+
+    /** Turns what the owner typed into a topic id, or null when nothing usable is left. */
+    static String customId(String typed) {
+        if (typed == null) return null;
+        String w = typed.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{Nd} ]", " ").replaceAll("\\s+", " ").trim();
+        w = w.replaceAll("[^a-z0-9 ]", "").replaceAll(" +", " ").trim();     // only plain letters and digits go in the id
+        if (w.length() > 30) w = w.substring(0, 30).trim();
+        String id = CUSTOM + w;
+        return isCustom(id) ? id : null;
+    }
+
+    private static final java.util.Map<String, List<String>> NEEDLES = new java.util.HashMap<>();
+
+    private static String norm(String t) {
+        StringBuilder b = new StringBuilder(" ");
+        boolean gap = true;
+        for (int i = 0; i < t.length(); i++) {
+            char c = Character.toLowerCase(t.charAt(i));
+            if (Character.isLetterOrDigit(c)) { b.append(c); gap = false; }
+            else if (!gap) { b.append(' '); gap = true; }
+        }
+        if (!gap) b.append(' ');
+        return b.toString();
+    }
+
+    /**
+     * Whether a live's title or name says it is about this topic: a whole-word match of one of the topic's words
+     * ("cat" matches "My cat Luna", not "location"). Used when TikTok's search gives nothing.
+     */
+    static boolean matches(String id, String text) {
+        if (text == null || text.isEmpty() || ALL.equals(id)) return false;
+        List<String> needles;
+        synchronized (NEEDLES) {
+            needles = NEEDLES.get(id);
+            if (needles == null) {
+                needles = new ArrayList<>();
+                for (String w : words(id)) { String n = norm(w); if (n.trim().length() > 0) needles.add(n); }
+                NEEDLES.put(id, needles);
+            }
+        }
+        String hay = norm(text);
+        for (String n : needles) if (hay.contains(n)) return true;
         return false;
     }
 
@@ -47,7 +108,18 @@ final class Topics {
                         "get ready with me", "grwm", "makeup", "outfit", "q&a", "cooking", "fitness", "singing",
                         "dance", "talk with me", "bored"};
                 break;
+            case "gaming":
+                w = new String[]{"gaming", "gamer", "minecraft", "fortnite", "roblox", "valorant", "call of duty", "cod",
+                        "gta", "fifa", "ps5", "xbox", "playing", "gameplay"};
+                break;
+            case "music":
+                w = new String[]{"music", "singing", "song", "songs", "guitar", "piano", "karaoke", "dj", "rap", "covers"};
+                break;
+            case "dance":
+                w = new String[]{"dance", "dancing", "choreo", "tiktok dance", "salsa", "twerk"};
+                break;
             default:
+                if (isCustom(id)) return new ArrayList<>(Collections.singletonList(id.substring(CUSTOM.length())));
                 return Collections.emptyList();
         }
         List<String> out = new ArrayList<>();

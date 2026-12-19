@@ -69,6 +69,9 @@ public final class TikTokBridge {
     private boolean feedHasMore = true;
     private String lastReplay = "";
     private String lastNote = "";
+    private int job;                   // bumped by every request that opens a page: an older request sees it and ends
+    private int activeLists;           // list requests running now (chat never takes the page from them)
+    private volatile long searchDeadUntil;   // TikTok's search gave nothing a moment ago: topics use the LIVE feed
 
     /** One Browse topic's pool: the lives found by its searches so far, and which search comes next. */
     private static final class Pool {
@@ -217,6 +220,19 @@ public final class TikTokBridge {
         });
     }
 
+    /** Opens a page for a request and makes that request the page's owner; returns its number. */
+    private int loadOwned(String kind, String url) {
+        int my;
+        synchronized (lock) { my = ++job; lock.notifyAll(); }
+        load(kind, url);
+        return my;
+    }
+
+    private boolean stale(int my) { synchronized (lock) { return job != my; } }
+    private int jobNow() { synchronized (lock) { return job; } }
+    private void enter() { synchronized (lock) { activeLists++; } }
+    private void leave() { synchronized (lock) { activeLists--; lock.notifyAll(); } }
+
     private void runOnMain(Runnable r) {
         if (Looper.myLooper() == Looper.getMainLooper()) r.run(); else main.post(r);
     }
@@ -249,6 +265,12 @@ public final class TikTokBridge {
         });
     }
 
+    /** For the phone screen: opens TikTok's sign-in page, so the owner can sign in by hand (the tablet never does). */
+    public void openLogin() {
+        touch();
+        loadOwned("login", "https://www.tiktok.com/login");
+    }
+
     /** True while the page is on the phone's screen (Show TikTok page). */
     public boolean shown() { return web != null && web.getParent() != null; }
 
@@ -275,6 +297,11 @@ public final class TikTokBridge {
      * again to add new ones, so reloading Browse grows the list instead of starting from nothing.
      */
     public List<Room> feed(int from, int n, long waitMs, boolean keep) {
+        enter();
+        try { return feedInner(from, n, waitMs, keep); } finally { leave(); }
+    }
+
+    private List<Room> feedInner(int from, int n, long waitMs, boolean keep) {
         touch();
         boolean onPage;
         synchronized (lock) {
@@ -290,13 +317,14 @@ public final class TikTokBridge {
             }
             onPage = "live".equals(page);
         }
-        if (!onPage) load("live", LIVE_URL);
+        int my = onPage ? jobNow() : loadOwned("live", LIVE_URL);
         long start = SystemClock.elapsedRealtime(), end = start + waitMs, lastAsk = 0;
         int asked = 0;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             long now = SystemClock.elapsedRealtime();
             boolean ready;
             synchronized (lock) {
+                if (job != my) break;                                   // another request took the page
                 if (feed.size() >= from + n) break;
                 if (feed.size() > from && now - start > 6000) break;   // some now beats more later
                 ready = "live".equals(page) && !state.startsWith("loading");
@@ -308,6 +336,11 @@ public final class TikTokBridge {
     }
 
     public List<Room> search(String q, int from, int n, long waitMs) {
+        enter();
+        try { return searchInner(q, from, n, waitMs); } finally { leave(); }
+    }
+
+    private List<Room> searchInner(String q, int from, int n, long waitMs) {
         touch();
         boolean fresh;
         synchronized (lock) {
@@ -315,11 +348,11 @@ public final class TikTokBridge {
             fresh = from == 0 || !q.equals(query) || !("search:" + q).equals(page);
             if (fresh) { found.clear(); query = q; }
         }
-        if (fresh) load("search:" + q, "https://www.tiktok.com/search/live?q=" + Net.enc(q));
+        int my = fresh ? loadOwned("search:" + q, "https://www.tiktok.com/search/live?q=" + Net.enc(q)) : jobNow();
         long start = SystemClock.elapsedRealtime(), end = start + waitMs;
         boolean asked = false;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
-            synchronized (lock) { if (found.size() >= from + n) break; }
+            synchronized (lock) { if (job != my || found.size() >= from + n) break; }
             if (!fresh && !asked) { js("window.__tlMore && window.__tlMore()"); asked = true; }
             sleepWait(1000);
             synchronized (lock) { if (found.size() > from && SystemClock.elapsedRealtime() - start > 6000) break; }   // some now beats more later (as feed())
@@ -329,12 +362,18 @@ public final class TikTokBridge {
 
     /** One creator's live, read from their tiktok.com/@name/live page. Null when the page shows none. */
     public Room profile(String user, long waitMs) {
+        enter();
+        try { return profileInner(user, waitMs); } finally { leave(); }
+    }
+
+    private Room profileInner(String user, long waitMs) {
         touch();
         synchronized (lock) { found.clear(); query = ""; }
-        load("user:" + user, "https://www.tiktok.com/@" + Net.enc(user) + "/live");
+        int my = loadOwned("user:" + user, "https://www.tiktok.com/@" + Net.enc(user) + "/live");
         long end = SystemClock.elapsedRealtime() + waitMs;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             synchronized (lock) {
+                if (job != my) return null;                             // another request took the page
                 for (Room r : found.values()) if (r.user.equalsIgnoreCase(user)) return r;
             }
             sleepWait(800);
@@ -397,25 +436,36 @@ public final class TikTokBridge {
      * starts the searches over once all have been done. Returns what it has after about 8 s, or at the deadline.
      */
     public List<Room> topic(String id, List<String> sources, int from, int n, long waitMs) {
+        enter();
+        try { return topicInner(id, sources, from, n, waitMs); } finally { leave(); }
+    }
+
+    private List<Room> topicInner(String id, List<String> sources, int from, int n, long waitMs) {
         touch();
         if (sources.isEmpty()) return new ArrayList<>();
         final String kind = "topic:" + id;
         Pool pool;
         synchronized (lock) {
             pool = pools.get(id);
-            if (pool == null) { pool = new Pool(); pools.put(id, pool); }
+            if (pool == null) {
+                if (pools.size() >= 8) { String eldest = pools.keySet().iterator().next(); pools.remove(eldest); }   // typed topics: keep few
+                pool = new Pool();
+                pools.put(id, pool);
+            }
             if (from == 0) {
                 prune(pool.rooms, SystemClock.elapsedRealtime());
                 if (pool.next >= sources.size()) pool.next = 0;   // all searched: go round again for new lives
-                pool.url = "";                                     // and open a page now, not only when asked
+                if (!kind.equals(page)) pool.url = "";             // open a page now (if this topic's page is still up, go on with it)
             }
         }
+        int my = jobNow();
         long start = SystemClock.elapsedRealtime(), end = start + waitMs;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             long now = SystemClock.elapsedRealtime();
             String open = null;
             boolean askMore = false, done;
             synchronized (lock) {
+                if (job != my) break;                                   // another request took the page
                 int have = pool.rooms.size();
                 if (have >= from + n) break;
                 if (have > from && now - start > 8000) break;          // some now beats more later
@@ -448,12 +498,141 @@ public final class TikTokBridge {
                 }
             }
             if (done) break;                                            // every search done and nothing more to add
-            if (open != null) load(kind, open);
+            if (open != null) my = loadOwned(kind, open);
             else if (askMore) js("window.__tlMore && window.__tlMore()");
             sleepWait(800);
         }
-        synchronized (lock) { return slice(pool.rooms, from, n); }
+        synchronized (lock) {
+            // A first page that found nothing after at least two searches: TikTok's search gives this page nothing
+            // (signed out). Topics use the LIVE feed for a few minutes instead of waiting through the searches again.
+            if (from == 0 && sources.size() >= 3 && pool.rooms.isEmpty() && pool.next >= 2 && !captcha && job == my) {
+                if (searchDeadUntil == 0) Diag.log("TikTok search gave nothing for " + id + ": topics use the LIVE feed for now");
+                searchDeadUntil = SystemClock.elapsedRealtime() + 5 * 60 * 1000L;
+            } else if (!pool.rooms.isEmpty()) searchDeadUntil = 0;
+            return slice(pool.rooms, from, n);
+        }
     }
+
+    /** True for a few minutes after TikTok's search gave nothing: topics are then matched over the LIVE feed. */
+    public boolean searchDead() { return SystemClock.elapsedRealtime() < searchDeadUntil; }
+
+    /**
+     * Lives from the LIVE feed whose title or name says they belong to the topic (whole words), from index
+     * {@code from}. Asks the feed for more (up to {@code waitMs}) when there are too few matches yet.
+     */
+    public List<Room> topicFromFeed(String id, int from, int n, long waitMs) {
+        enter();
+        try {
+            List<Room> m = matchFeed(id);
+            if (m.size() < from + n && waitMs > 0) {
+                feedInner(feedSize(), 40, waitMs, true);
+                m = matchFeed(id);
+            }
+            from = Math.max(0, from);
+            if (from >= m.size()) return new ArrayList<>();
+            return new ArrayList<>(m.subList(from, Math.min(m.size(), from + n)));
+        } finally { leave(); }
+    }
+
+    private List<Room> matchFeed(String id) {
+        List<Room> out = new ArrayList<>();
+        synchronized (lock) {
+            for (Room r : feed.values()) {
+                if (r.isLive() && Topics.matches(id, r.title + " " + r.nick + " " + r.user)) out.add(r);
+            }
+        }
+        return out;
+    }
+
+    /** Why a topic or the feed came back empty, in words for the tablet's screen. */
+    public String whyEmpty(String topicId, int totalSources) {
+        if (captcha) return "TikTok is asking the phone for a check: open TikLive on the phone and pass it.";
+        String st = state;
+        if (st.startsWith("error")) return "The phone's TikTok page failed to load (" + st.substring(5).trim() + ").";
+        if (topicId == null) return "TikTok's LIVE page gave the phone no lives.";
+        synchronized (lock) {
+            Pool p = pools.get(topicId);
+            int done = p == null ? 0 : p.next;
+            return "The phone searched " + done + " of " + totalSources + " TikTok pages and found no lives (search may need a login).";
+        }
+    }
+
+    /** While the helper sleeps: drop lives not seen for 30 minutes from every list (the lists themselves stay). */
+    public void pruneAll() {
+        synchronized (lock) {
+            long now = SystemClock.elapsedRealtime();
+            prune(feed, now);
+            prune(found, now);
+            for (Pool p : pools.values()) prune(p.rooms, now);
+        }
+    }
+
+    // ---------------------------------------------------------------- live chat (read from the creator's live page)
+
+    /** One chat line read from the page. */
+    static final class ChatLine {
+        final int seq; final String nick, text;
+        ChatLine(int seq, String nick, String text) { this.seq = seq; this.nick = nick; this.text = text; }
+    }
+    private static final int CHAT_KEEP = 60;
+    private final ArrayDeque<ChatLine> chatLines = new ArrayDeque<>();
+    private int chatSeq;
+    private String chatUser = "";
+
+    /**
+     * Makes sure the phone's page is on this creator's live page (chat is read from it), then waits up to
+     * {@code waitMs} for lines after {@code since}. Never takes the page from a list request that is running.
+     * Returns the lines and, in {@code out[0]}, the newest number (and {@code out[1]} = 1 when the page is open).
+     */
+    public List<ChatLine> chat(String user, int since, long waitMs, int[] out) {
+        boolean open;
+        synchronized (lock) {
+            lastUse = SystemClock.elapsedRealtime();      // chat polling keeps the page from idling out
+            open = ("user:" + user).equals(page);
+            if (!open && activeLists == 0) {
+                if (!user.equals(chatUser)) { chatLines.clear(); chatUser = user; }
+            } else if (!open) {
+                out[0] = chatSeq; out[1] = 0;
+                return new ArrayList<>();
+            }
+        }
+        if (!open) loadOwned("user:" + user, "https://www.tiktok.com/@" + Net.enc(user) + "/live");
+        long end = SystemClock.elapsedRealtime() + waitMs;
+        synchronized (lock) {
+            while (chatSeq <= since && SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
+                try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+            List<ChatLine> res = new ArrayList<>();
+            for (ChatLine l : chatLines) if (l.seq > since) res.add(l);
+            out[0] = chatSeq; out[1] = ("user:" + user).equals(page) ? 1 : 0;
+            return res;
+        }
+    }
+
+    /** Opens the creator's live page when needed and waits until it has loaded. False when it did not within {@code waitMs}. */
+    public boolean liveReady(String user, long waitMs) {
+        chat(user, Integer.MAX_VALUE - 1, 0, new int[2]);
+        long end = SystemClock.elapsedRealtime() + waitMs;
+        synchronized (lock) {
+            while (SystemClock.elapsedRealtime() < end) {
+                if (("user:" + user).equals(page) && "ready".equals(state)) return true;
+                try { lock.wait(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            return ("user:" + user).equals(page) && !state.startsWith("loading");
+        }
+    }
+
+    /** Types a message into the live page's chat box and sends it (works only when the phone is signed in on its page). */
+    public void sendChat(String text) {
+        js("window.__tlSay && window.__tlSay(" + JSONObject.quote(text) + ")");
+    }
+
+    /** How many lines are held (for /diag). */
+    public String chatText() {
+        synchronized (lock) { return "chat: " + chatLines.size() + " lines for " + chatUser + ", note: " + lastNote; }
+    }
+
+    public String lastNote() { synchronized (lock) { return lastNote; } }
 
     /** How many lives the topic pools hold (for /diag). */
     public String poolsText() {
@@ -461,8 +640,9 @@ public final class TikTokBridge {
             StringBuilder b = new StringBuilder();
             for (java.util.Map.Entry<String, Pool> e : pools.entrySet()) {
                 b.append(e.getKey()).append(": ").append(e.getValue().rooms.size()).append(" lives, next search ")
-                        .append(e.getValue().next).append('\n');
+                        .append(e.getValue().next).append(", page ").append(e.getValue().url).append('\n');
             }
+            b.append("search dead: ").append(searchDead()).append(", state ").append(state).append(", check ").append(captcha).append('\n');
             b.append("feed paging: ").append(feedCursor).append(feedHasMore ? "" : " (no more)");
             return b.toString();
         }
@@ -576,6 +756,23 @@ public final class TikTokBridge {
                 if (state.startsWith("loading")) state = cap ? "check" : "ready";
                 else if (cap) state = "check";
                 else if ("check".equals(state)) state = "ready";
+                lock.notifyAll();
+            }
+        }
+
+        /** One chat line the page shows. Untrusted text: cut short, never used as anything but text. */
+        @JavascriptInterface
+        public void chat(String nick, String text) {
+            if (text == null) return;
+            text = text.trim();
+            if (text.isEmpty()) return;
+            nick = nick == null ? "" : nick.trim();
+            if (nick.length() > 30) nick = nick.substring(0, 30);
+            if (text.length() > 200) text = text.substring(0, 200);
+            synchronized (lock) {
+                for (ChatLine l : chatLines) if (l.nick.equals(nick) && l.text.equals(text)) { if (chatSeq - l.seq < 40) return; }
+                chatLines.addLast(new ChatLine(++chatSeq, nick, text));
+                while (chatLines.size() > CHAT_KEEP) chatLines.removeFirst();
                 lock.notifyAll();
             }
         }

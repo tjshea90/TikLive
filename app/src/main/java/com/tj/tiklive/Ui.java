@@ -26,7 +26,7 @@ final class Ui {
     }
 
     /** A rounded fill that gets lighter while pressed (a plain GradientDrawable shows no tap at all). */
-    private static StateListDrawable shape(int radius, int fill, int pressed) {
+    static StateListDrawable shape(int radius, int fill, int pressed) {
         GradientDrawable n = new GradientDrawable();
         n.setCornerRadius(radius);
         n.setColor(fill);

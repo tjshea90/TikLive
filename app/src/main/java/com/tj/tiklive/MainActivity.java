@@ -29,7 +29,7 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button toggle;
     private FrameLayout pageBox;
-    private Button pageBtn, battBtn;
+    private Button pageBtn, battBtn, lockBtn;
     private TextView helpText;
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -104,6 +104,30 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams ulp = wide();
         ulp.topMargin = Ui.dp(this, 8);
         col.addView(upd, ulp);
+
+        lockBtn = Ui.button(this, "", false);
+        lockBtn.setOnClickListener(v -> toggleLock());
+        LinearLayout.LayoutParams klp = wide();
+        klp.topMargin = Ui.dp(this, 8);
+        col.addView(lockBtn, klp);
+
+        Button login = Ui.button(this, "Sign in to TikTok on this phone (optional)", false);
+        login.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Sign in on the phone")
+                .setMessage("This opens TikTok's sign-in page here. Use email, phone or username (Google sign-in does not work in this page). "
+                        + "Once signed in, chat can be sent from the tablet if you switch that on there. Your account is used by this phone's page only: never sign in on the tablet.")
+                .setPositiveButton("Open sign-in", (d, w) -> {
+                    TikTokBridge br = TikTokBridge.get(this);
+                    br.attachTo(pageBox);
+                    br.openLogin();
+                    pageBox.setVisibility(View.VISIBLE);
+                    helpText.setVisibility(View.GONE);
+                    pageBtn.setText("Hide page");
+                })
+                .setNegativeButton("Cancel", null).show());
+        LinearLayout.LayoutParams llp = wide();
+        llp.topMargin = Ui.dp(this, 8);
+        col.addView(login, llp);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -208,8 +232,23 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Lock the helper to the tablet that talked to it last, or open it to every device again. */
+    private void toggleLock() {
+        if (!prefs.lockedKey().isEmpty()) {
+            prefs.setLockedKey("");
+            Toast.makeText(this, "Unlocked: any device on the network may use the helper.", Toast.LENGTH_LONG).show();
+        } else if (HelperService.lastKey.isEmpty()) {
+            Toast.makeText(this, "Open TikLive on the tablet first, so this phone knows it.", Toast.LENGTH_LONG).show();
+        } else {
+            prefs.setLockedKey(HelperService.lastKey);
+            Toast.makeText(this, "Locked: only the tablet that last used this phone gets answers.", Toast.LENGTH_LONG).show();
+        }
+        refresh();
+    }
+
     private void refresh() {
         if (status == null) return;
+        if (lockBtn != null) lockBtn.setText(prefs.lockedKey().isEmpty() ? "Lock the helper to my tablet (optional)" : "Locked to your tablet: Unlock");
         boolean on = HelperService.isRunning();
         TikTokBridge br = TikTokBridge.get(this);
         String s = on ? "On · " + HelperService.served.get() + " requests from the tablet"

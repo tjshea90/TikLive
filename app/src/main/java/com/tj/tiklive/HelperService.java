@@ -30,6 +30,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -55,6 +56,8 @@ public final class HelperService extends Service {
     private static long shareAt;                       // System.currentTimeMillis() of the last share, 0 when none
     public static final AtomicInteger served = new AtomicInteger();
     public static volatile String lastClient = "";
+    /** The key the tablet that last talked to this helper sent (for "Lock to my tablet"); never logged. */
+    public static volatile String lastKey = "";
     private static volatile boolean portBusy;
 
     private volatile ServerSocket server;
@@ -146,6 +149,7 @@ public final class HelperService extends Service {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             bridge.idleCheck();
+            if (asleep) bridge.pruneAll();            // a sleeping phone gives back lives that have ended
             if (!asleep && SystemClock.elapsedRealtime() - lastTablet > NO_TABLET_MS) {
                 Diag.log("no word from the tablet for 3 minutes");
                 goToSleep();
@@ -204,7 +208,9 @@ public final class HelperService extends Service {
             try {
                 s = server.accept();
                 InetAddress a = s.getInetAddress();
-                if (!(a.isSiteLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress())) { s.close(); continue; }
+                boolean local = a.isSiteLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress();
+                // 100.64/10 (some VPNs and tethering): only once the helper is locked to a tablet's key.
+                if (!local && !(Pairing.isCgnat(a.getAddress()) && !new Prefs(this).lockedKey().isEmpty())) { s.close(); continue; }
                 final Socket accepted = s;
                 pool.execute(() -> handle(accepted));
             } catch (Exception e) {
@@ -223,18 +229,28 @@ public final class HelperService extends Service {
             String line = in.readLine();
             if (line == null) return;
             String h;
-            while ((h = in.readLine()) != null && !h.isEmpty()) { /* headers are not needed */ }
+            String key = "";
+            while ((h = in.readLine()) != null && !h.isEmpty()) {
+                if (h.regionMatches(true, 0, "x-tl-key:", 0, 9)) key = h.substring(9).trim();
+            }
             String[] parts = line.split(" ");
             if (parts.length < 2) return;
             Uri u = Uri.parse("http://x" + parts[1]);
             String path = u.getPath() == null ? "/" : u.getPath();
+            String locked = new Prefs(this).lockedKey();
+            if (!Pairing.allowed(locked, key, path)) {
+                writeJson(sock, err("locked: this phone only answers its own tablet. On the phone press Unlock in TikLive."));
+                return;
+            }
+            if (!key.isEmpty()) lastKey = key;
             tabletSeen(path);
             if (!"/wait".equals(path)) {
                 served.incrementAndGet();
                 lastClient = sock.getInetAddress().getHostAddress();
                 // Only real work keeps the phone awake, and only for as long as such work can take (the tablet gives
                 // up on a request well before 2 minutes). /ping, /diag and unknown paths used to hold it for 10.
-                if (path.equals("/feed") || path.equals("/topic") || path.equals("/search") || path.equals("/room") || path.equals("/update")) wake.acquire(2 * 60 * 1000L);
+                if (path.equals("/feed") || path.equals("/topic") || path.equals("/search") || path.equals("/room") || path.equals("/update")
+                        || path.equals("/chat") || path.equals("/say")) wake.acquire(2 * 60 * 1000L);
             }
             sock.setSoTimeout(0);
             String body;
@@ -242,13 +258,19 @@ public final class HelperService extends Service {
             switch (path) {
                 case "/ping": body = new JSONObject().put("ok", true).put("app", "tiklive")
                         .put("version", BuildConfigVersion.name(this)).put("code", Updater.installedCode(this))
-                        .put("check", bridge.captcha()).put("asleep", asleep).toString(); break;
-                case "/feed":
-                    body = stopped() ? err("the helper is stopping")
-                            : rooms(bridge.feed(from(u), count(u), 20000, "1".equals(u.getQueryParameter("keep"))));
+                        .put("check", bridge.captcha()).put("asleep", asleep)
+                        .put("locked", !locked.isEmpty()).put("you", !locked.isEmpty() && locked.equals(key)).toString(); break;
+                case "/feed": {
+                    if (stopped()) { body = err("the helper is stopping"); break; }
+                    List<Room> fr = bridge.feed(from(u), count(u), 20000, "1".equals(u.getQueryParameter("keep")));
+                    body = rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "");
                     break;
+                }
                 case "/topic": body = stopped() ? err("the helper is stopping") : topic(u); break;
                 case "/search": body = stopped() ? err("the helper is stopping") : search(u); break;
+                case "/chat": body = stopped() ? err("the helper is stopping") : chat(u); break;
+                case "/say": body = stopped() ? err("the helper is stopping") : say(u); break;
+                case "/chatprobe": body = stopped() ? err("the helper is stopping") : chatProbe(u); break;
                 case "/room": body = room(u.getQueryParameter("t")); break;
                 case "/wake":
                     wakeUp(true);
@@ -264,20 +286,26 @@ public final class HelperService extends Service {
                 case "/diag":
                     type = "text/plain";
                     body = "state: " + bridge.state() + "\ncheck: " + bridge.captcha() + "\nfeed: " + bridge.feedSize()
-                            + "\n" + bridge.poolsText()
+                            + "\n" + bridge.poolsText() + "\n" + bridge.chatText()
                             + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog:\n" + Diag.dump();
                     break;
                 default: body = err("unknown " + path);
             }
-            byte[] b = body.getBytes(StandardCharsets.UTF_8);
-            OutputStream out = sock.getOutputStream();
-            out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " + b.length
-                    + "\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-            out.write(b);
-            out.flush();
+            write(sock, type, body);
         } catch (Exception e) {
             Diag.log("request failed: " + e);
         }
+    }
+
+    private static void writeJson(Socket sock, String body) throws IOException { write(sock, "application/json", body); }
+
+    private static void write(Socket sock, String type, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        OutputStream out = sock.getOutputStream();
+        out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " + b.length
+                + "\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        out.write(b);
+        out.flush();
     }
 
     /** Reads at most {@code max} bytes, then looks like the end of the stream (a request line has no business being longer). */
@@ -354,8 +382,63 @@ public final class HelperService extends Service {
     private String topic(Uri u) throws Exception {
         String t = u.getQueryParameter("t");
         if (t == null || !Topics.known(t)) return err("unknown topic");
-        if (Topics.ALL.equals(t)) return rooms(bridge.feed(from(u), count(u), 20000, true));
-        return rooms(bridge.topic(t, Topics.sources(t), from(u), count(u), 30000));
+        if (Topics.ALL.equals(t)) {
+            List<Room> fr = bridge.feed(from(u), count(u), 20000, true);
+            return rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "");
+        }
+        List<String> sources = Topics.sources(t);
+        int from = from(u), n = count(u);
+        long t0 = SystemClock.elapsedRealtime();
+        List<Room> r = new ArrayList<>();
+        boolean viaFeed = false;
+        if (bridge.searchDead()) {
+            viaFeed = true;                        // TikTok's search gave nothing a moment ago: no point walking it again
+        } else {
+            r = bridge.topic(t, sources, from, n, from == 0 ? 24000 : 30000);
+            // Search gave a first page nothing: the LIVE feed lives whose title or name says the topic (labelled for the tablet).
+            if (r.isEmpty() && from == 0 && !stopped()) viaFeed = true;
+        }
+        if (viaFeed && !stopped()) {
+            long left = 40000 - (SystemClock.elapsedRealtime() - t0);
+            r = bridge.topicFromFeed(t, from, n, Math.max(0, Math.min(14000, left)));
+        }
+        if (!r.isEmpty()) return rooms(r, "", viaFeed ? "live" : "");
+        return rooms(r, bridge.whyEmpty(t, sources.size()), "");
+    }
+
+    /** Chat lines of the live this creator is in (the phone reads the creator's live page), after number {@code since}. */
+    private String chat(Uri u) throws Exception {
+        String user = Prefs.cleanUser(u.getQueryParameter("u"));
+        if (user.isEmpty()) return err("no creator named");
+        int[] out = new int[2];
+        List<TikTokBridge.ChatLine> lines = bridge.chat(user, Math.max(0, num(u, "since", 0)), 10000, out);
+        JSONArray a = new JSONArray();
+        for (TikTokBridge.ChatLine l : lines) a.put(new JSONObject().put("s", l.seq).put("n", l.nick).put("t", l.text));
+        return new JSONObject().put("ok", true).put("seq", out[0]).put("open", out[1] == 1).put("lines", a).toString();
+    }
+
+    /** Sends one chat message through the phone's page (only when the owner signed in on the phone). */
+    private String say(Uri u) throws Exception {
+        String user = Prefs.cleanUser(u.getQueryParameter("u"));
+        String text = u.getQueryParameter("text");
+        if (user.isEmpty() || text == null || text.trim().isEmpty()) return err("nothing to send");
+        if (text.length() > 150) text = text.substring(0, 150);
+        if (!bridge.liveReady(user, 9000)) return err("the phone's page is not on this live yet (try again in a moment)");
+        bridge.sendChat(text.trim());
+        Thread.sleep(2500);
+        return new JSONObject().put("ok", true).put("note", bridge.lastNote()).toString();
+    }
+
+    /** For the Settings "Chat test": opens this creator's live page on the phone and says what chat it found. */
+    private String chatProbe(Uri u) throws Exception {
+        String user = Prefs.cleanUser(u.getQueryParameter("u"));
+        if (user.isEmpty()) return err("no creator named");
+        int[] out = new int[2];
+        List<TikTokBridge.ChatLine> lines = bridge.chat(user, 0, 12000, out);
+        String note = bridge.lastNote();
+        String sample = lines.isEmpty() ? "" : " Last line: " + lines.get(lines.size() - 1).nick + ": " + lines.get(lines.size() - 1).text;
+        return new JSONObject().put("ok", true).put("lines", lines.size()).put("page", out[1] == 1)
+                .put("note", (lines.isEmpty() ? (note.isEmpty() ? "no chat lines found yet" : note) : lines.size() + " chat lines read.") + sample).toString();
     }
 
     private String room(String t) throws Exception {
@@ -401,10 +484,16 @@ public final class HelperService extends Service {
         }
     }
 
-    private static String rooms(List<Room> list) throws Exception {
+    private static String rooms(List<Room> list) throws Exception { return rooms(list, "", ""); }
+
+    /** {@code why}: said only when the list is empty; {@code via}: "live" when the lives came from the LIVE feed, not a search. */
+    static String rooms(List<Room> list, String why, String via) throws Exception {
         JSONArray a = new JSONArray();
         for (Room r : list) a.put(r.toJson());
-        return new JSONObject().put("ok", true).put("rooms", a).toString();
+        JSONObject o = new JSONObject().put("ok", true).put("rooms", a);
+        if (list.isEmpty() && why != null && !why.isEmpty()) o.put("why", why);
+        if (via != null && !via.isEmpty()) o.put("via", via);
+        return o.toString();
     }
 
     private static String err(String m) {

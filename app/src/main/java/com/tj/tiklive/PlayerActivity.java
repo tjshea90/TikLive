@@ -103,6 +103,10 @@ public final class PlayerActivity extends Activity {
     // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
     private BrowseView browse;
     private boolean browseOpen, browseLoading;
+    private TextView chatView;                         // the live's chat (read-only column, about 8 lines)
+    private Button chatBtn;                            // "💬": send a chat message (only when switched on in Settings)
+    private final java.util.ArrayDeque<String> chatShown = new java.util.ArrayDeque<>();
+    private volatile int chatGen;                      // bumped to stop the chat reader of the live before
     private boolean browseViaBack;            // the grid was opened by Back from a live picked in it: Back again leaves
     private int browseGen;                    // bumped when the topic changes, so an older answer is dropped
     private int browseFetched;                // rooms the phone has handed out for the grid (More starts here)
@@ -185,6 +189,17 @@ public final class PlayerActivity extends Activity {
         View spacer = new View(this);
         ov.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
 
+        chatView = Ui.text(this, "", 13, Color.WHITE);
+        chatView.setShadowLayer(5, 0, 0, Color.BLACK);
+        chatView.setMaxLines(8);
+        chatView.setEllipsize(TextUtils.TruncateAt.END);
+        chatView.setBackgroundColor(0x44000000);
+        chatView.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+        chatView.setVisibility(View.GONE);
+        LinearLayout.LayoutParams chlp = new LinearLayout.LayoutParams(Ui.dp(this, 300), ViewGroup.LayoutParams.WRAP_CONTENT);
+        chlp.bottomMargin = Ui.dp(this, 8);
+        ov.addView(chatView, chlp);
+
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         Button browseBtn = Ui.pill(this, "Browse");
@@ -195,6 +210,9 @@ public final class PlayerActivity extends Activity {
         muteBtn = Ui.pill(this, "");
         Button next = Ui.pill(this, "▲");
         Button settings = Ui.pill(this, "⚙");
+        chatBtn = Ui.pill(this, "💬");
+        chatBtn.setContentDescription("Send a chat message");
+        chatBtn.setVisibility(prefs.sendChat() ? View.VISIBLE : View.GONE);
         browseBtn.setContentDescription("Browse lives by viewers");
         forYou.setContentDescription("LIVE feed");
         search.setContentDescription("Search");
@@ -202,8 +220,8 @@ public final class PlayerActivity extends Activity {
         muteBtn.setContentDescription("Sound");
         next.setContentDescription("Next live");
         settings.setContentDescription("Settings");
-        for (Button x : new Button[]{browseBtn, forYou, search, favs, favBtn, muteBtn, next, settings}) {
-            x.setPadding(Ui.dp(this, 11), 0, Ui.dp(this, 11), 0);     // eight pills: a little tighter so they fit the 600 px screen
+        for (Button x : new Button[]{browseBtn, forYou, search, favs, favBtn, muteBtn, chatBtn, next, settings}) {
+            x.setPadding(Ui.dp(this, 11), 0, Ui.dp(this, 11), 0);     // nine pills (the bar scrolls): a little tighter so they fit the 600 px screen
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMarginEnd(Ui.dp(this, 6));
             bar.addView(x, lp);
@@ -223,6 +241,7 @@ public final class PlayerActivity extends Activity {
         muteBtn.setOnClickListener(v -> setMuted(!prefs.muted()));
         next.setOnClickListener(v -> userStep(1));
         settings.setOnClickListener(v -> showSettings());
+        chatBtn.setOnClickListener(v -> askChat());
         updateMute();
 
         GestureDetector gd = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
@@ -332,6 +351,7 @@ public final class PlayerActivity extends Activity {
 
     @Override
     protected void onStop() {
+        stopChat();
         tellPhone("/sleep");           // TikLive left the screen: the phone closes its TikTok page and rests
         started = false;
         playGen++;
@@ -463,6 +483,7 @@ public final class PlayerActivity extends Activity {
         int gen = ++playGen;
         showInfo();
         if (browseOpen) return;                              // the grid is open: nothing plays behind it
+        startChat();
         if (player == null && started) makePlayer();         // made when first needed, so opening on Browse costs no decoder
         if (player == null) return;
         player.stop();
@@ -645,6 +666,8 @@ public final class PlayerActivity extends Activity {
         autoSkips = 0;
         room = null;
         playGen++;
+        stopChat();
+        if (k.equals("feed")) { browseGen++; browseLoading = false; browseAt = 0; }   // the phone's list is restarted: the grid must reload, not page into it
         if (player != null) player.stop();
         showInfo();
         if (k.equals("favorites")) {
@@ -760,10 +783,13 @@ public final class PlayerActivity extends Activity {
                 @Override public void onSettings() { showSettings(); }
                 @Override public void onHold(Room r) { markMenu(r); }
                 @Override public void onTopic(String id) { browseTopicChanged(); }
+                @Override public void onAddTopic() { askTopic(); }
+                @Override public void onHoldTopic(String id) { removeTopic(id); }
             });
             root.addView(browse, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         browseOpen = true;
+        stopChat();
         playGen++;                                    // a lookup still on its way must not start a stream behind the grid
         main.removeCallbacks(watchdog);
         bufferingSince = 0;
@@ -803,13 +829,15 @@ public final class PlayerActivity extends Activity {
         final boolean all = Topics.ALL.equals(topic);
         browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
+        final String[] meta = {"", ""};            // the phone's reason for an empty list, and "live" when it used the LIVE feed
         bg.execute(() -> {
+            if (gen != browseGen) return;          // another topic was chosen already: do not spend a worker on this one
             List<Room> got = null;
             String why = "";
             boolean said = false;
             try {
-                got = all ? link.rooms("/feed?from=" + from + "&n=40" + (fresh ? "&keep=1" : ""), 35000)
-                          : link.rooms("/topic?t=" + topic + "&from=" + from + "&n=40", 45000);
+                got = all ? link.rooms("/feed?from=" + from + "&n=40" + (fresh ? "&keep=1" : ""), 35000, meta)
+                          : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40", 45000, meta);
             }
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
@@ -843,10 +871,14 @@ public final class PlayerActivity extends Activity {
                 browseFetched += g.size();
                 browseAt = SystemClock.elapsedRealtime();
                 if (g.isEmpty()) browse.setEnd(true);
+                String reason = meta[0].isEmpty() ? "" : " " + meta[0];
                 String none = all ? "No more lives right now."
                         : "No more lives for " + Topics.label(topic) + " right now.";
-                if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + ": TikTok's search gave no lives (it may be asking for a check: look at the phone). Tap All for every live.";
-                browse.setLoading(false, g.isEmpty() ? (fresh && all ? "No lives right now." : none) : "");
+                if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + "." + reason + " Tap All for every live.";
+                if (fresh && all) none = "No lives right now." + reason;
+                if (fresh || !g.isEmpty()) browse.setNote("live".equals(meta[1]) && !g.isEmpty()
+                        ? "TikTok search found none, so these are lives from the LIVE feed whose title or name says " + Topics.label(topic) + "." : "");
+                browse.setLoading(false, g.isEmpty() ? none : "");
             });
         });
     }
@@ -855,6 +887,39 @@ public final class PlayerActivity extends Activity {
     private static String phoneSays(String why) {
         if (why != null && why.startsWith("unknown")) return "The phone's TikLive is older than this one: press Update in ⚙ (it updates the phone too).";
         return "The phone says: " + why;
+    }
+
+    /** The "＋" chip: type the words of a new topic (kept in the app, at most four). */
+    private void askTopic() {
+        if (prefs.customTopics().size() >= Topics.MAX_CUSTOM) { toast("Four topics of your own are saved: hold one to remove it first."); return; }
+        EditText in = new EditText(this);
+        in.setSingleLine(true);
+        in.setHint("Words, e.g. yoga");
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("New topic")
+                .setView(in)
+                .setPositiveButton("Add", (d, w) -> {
+                    String id = prefs.addCustomTopic(in.getText().toString());
+                    if (id == null) { toast("Use letters or numbers (up to 30)."); return; }
+                    browse.buildChips();
+                    prefs.setBrowseTopic(id);
+                    browse.rebuild();
+                    browseTopicChanged();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void removeTopic(String id) {
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setMessage("Remove the topic “" + Topics.label(id) + "”?")
+                .setPositiveButton("Remove", (d, w) -> {
+                    boolean current = id.equals(prefs.browseTopic());
+                    prefs.removeCustomTopic(id);
+                    browse.buildChips();
+                    browse.rebuild();
+                    if (current) { browse.clear(); browseTopicChanged(); }
+                })
+                .setNegativeButton("Cancel", null).show();
     }
 
     /** Another Browse topic was chosen: forget the load in flight and ask for the new topic's first page. */
@@ -924,6 +989,85 @@ public final class PlayerActivity extends Activity {
         return cb;
     }
 
+    // ---------------------------------------------------------------- chat (read on the phone, shown here)
+
+    /** Stops reading chat and clears the column (a different live, the grid, or the app left the screen). */
+    private void stopChat() {
+        chatGen++;
+        chatShown.clear();
+        if (chatView != null) { chatView.setText(""); chatView.setVisibility(View.GONE); }
+    }
+
+    /**
+     * Reads the chat of the live that plays: the phone opens the creator's live page and sends the lines it shows.
+     * Whether TikTok shows chat to a signed-out page is not known: with no lines the column stays hidden.
+     */
+    private void startChat() {
+        stopChat();
+        if (!prefs.showChat() || room == null || room.user.isEmpty() || browseOpen || !started || destroyed) return;
+        final int gen = chatGen;
+        final String user = room.user;
+        new Thread(() -> {
+            int since = 0;
+            while (gen == chatGen && started && !destroyed) {
+                try {
+                    JSONObject o = link.get("/chat?u=" + Uri.encode(user) + "&since=" + since, 20000);
+                    if (gen != chatGen) return;
+                    if (!o.optBoolean("ok")) { Thread.sleep(8000); continue; }
+                    since = Math.max(since, o.optInt("seq", since));
+                    org.json.JSONArray a = o.optJSONArray("lines");
+                    if (a != null && a.length() > 0) {
+                        final List<String> add = new ArrayList<>();
+                        for (int i = 0; i < a.length(); i++) {
+                            JSONObject l = a.getJSONObject(i);
+                            String n = l.optString("n", ""), t = l.optString("t", "");
+                            add.add(n.isEmpty() ? t : n + ": " + t);
+                        }
+                        main.post(() -> {
+                            if (gen != chatGen) return;
+                            for (String l : add) { chatShown.addLast(l); while (chatShown.size() > 8) chatShown.removeFirst(); }
+                            chatView.setText(TextUtils.join("\n", chatShown));
+                            chatView.setVisibility(View.VISIBLE);
+                        });
+                    }
+                    if (!o.optBoolean("open", true)) Thread.sleep(4000);   // the phone's page is busy with a list: ask again soon
+                } catch (InterruptedException e) {
+                    return;
+                } catch (Exception e) {
+                    try { Thread.sleep(6000); } catch (InterruptedException ie) { return; }
+                }
+            }
+        }, "chat").start();
+    }
+
+    /** The 💬 button: type a message and send it through the phone's page. */
+    private void askChat() {
+        if (room == null || room.user.isEmpty()) { toast("Play a live first."); return; }
+        final String user = room.user;
+        EditText in = new EditText(this);
+        in.setSingleLine(true);
+        in.setHint("Message");
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Chat to @" + user)
+                .setMessage("Sent by the phone's TikTok page, so it works only when you signed in on the phone.")
+                .setView(in)
+                .setPositiveButton("Send", (d, w) -> {
+                    final String text = in.getText().toString().trim();
+                    if (text.isEmpty()) return;
+                    toast("Sending…");
+                    new Thread(() -> {
+                        String r;
+                        try {
+                            JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text), 20000);
+                            r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
+                        } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
+                        final String msg = r;
+                        main.post(() -> toast(msg));
+                    }, "chat-send").start();
+                })
+                .setNegativeButton("Cancel", null).show();
+    }
+
     // ---------------------------------------------------------------- shares from the phone
 
     private void startShareWatch() {
@@ -933,6 +1077,7 @@ public final class PlayerActivity extends Activity {
                 try {
                     JSONObject o = link.get("/wait?since=" + Math.max(0, shareSeq), 30000);
                     if (g != shareGen) return;
+                    if (!o.optBoolean("ok", true)) { Thread.sleep(5000); continue; }     // for example a locked phone: no spinning
                     int seq = o.optInt("seq", 0);
                     int pv = o.optInt("pv", 0);              // the phone's version number
                     if (pv > myCode && pv > prefs.updatePrompted()) main.post(() -> offerUpdate(pv));
@@ -1089,7 +1234,8 @@ public final class PlayerActivity extends Activity {
         int p = Ui.dp(this, 20);
         col.setPadding(p, p / 2, p, 0);
 
-        col.addView(Ui.text(this, "Picture quality (lower is smoother)", 15, Color.WHITE));
+        col.addView(heading("PICTURE", false));
+        col.addView(Ui.text(this, "Quality (lower is smoother)", 15, Color.WHITE));
         int[] qs = {360, 480, 540, 720, 1080, 0};
         String[] names = {"360p", "480p", "540p", "720p", "1080p", "Best"};
         LinearLayout qcol = new LinearLayout(this);       // two rows of three, so "Best" is never cut off
@@ -1119,7 +1265,8 @@ public final class PlayerActivity extends Activity {
         }
         col.addView(qcol);
 
-        TextView addrLabel = Ui.text(this, "\nPhone address (leave empty to find it by itself). Now: " + link.host(), 15, Color.WHITE);
+        col.addView(heading("PHONE LINK", true));
+        TextView addrLabel = Ui.text(this, "Phone address (leave empty to find it by itself). Now: " + link.host(), 15, Color.WHITE);
         col.addView(addrLabel);
         EditText addr = new EditText(this);
         addr.setSingleLine(true);
@@ -1127,32 +1274,47 @@ public final class PlayerActivity extends Activity {
         addr.setText(prefs.phoneAddress());
         col.addView(addr);
 
-        col.addView(check("\nOpen on Browse (instead of playing a random live)", prefs.openOnBrowse(), prefs::setOpenOnBrowse));
-        col.addView(check("Show creators I marked ♂ in the LIVE feed and search", prefs.showMarkedMale(), prefs::setShowMarkedMale));
-
         TextView testText = Ui.text(this, "", 13, 0xFFBBBBBB);
         Button test = Ui.button(this, "Test the phone", false);
         test.setOnClickListener(v -> { prefs.setPhoneAddress(addr.getText().toString()); testPhone(testText); });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.topMargin = Ui.dp(this, 8);
+        col.addView(test, tlp);
+        col.addView(testText);
+
+        col.addView(heading("BROWSE AND CHAT", true));
+        col.addView(check("Open on Browse (instead of playing a random live)", prefs.openOnBrowse(), prefs::setOpenOnBrowse));
+        col.addView(check("Show creators I marked ♂ in the LIVE feed and search", prefs.showMarkedMale(), prefs::setShowMarkedMale));
+        col.addView(check("Show the live's chat (the phone reads it)", prefs.showChat(), on -> {
+            prefs.setShowChat(on);
+            if (on) startChat(); else stopChat();
+        }));
+        col.addView(check("Let me send chat (only works if you signed in to TikTok on the phone)", prefs.sendChat(), on -> {
+            prefs.setSendChat(on);
+            chatBtn.setVisibility(on ? View.VISIBLE : View.GONE);
+        }));
+        TextView chatText = Ui.text(this, "", 13, 0xFFBBBBBB);
+        Button chatTest = Ui.button(this, "Chat test (phone)", false);
+        chatTest.setOnClickListener(v -> testChat(chatText));
+        LinearLayout.LayoutParams ctlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ctlp.topMargin = Ui.dp(this, 8);
+        col.addView(chatTest, ctlp);
+        col.addView(chatText);
+
+        col.addView(heading("UPDATE AND LOG", true));
         TextView updText = Ui.text(this, "", 13, 0xFFBBBBBB);
         Button upd = Ui.button(this, "Update TikLive (tablet and phone)", false);
         upd.setOnClickListener(v -> updateNow(updText, upd));
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = Ui.dp(this, 12);
-        col.addView(test, tlp);
-        col.addView(testText);
-        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ulp.topMargin = Ui.dp(this, 8);
-        col.addView(upd, ulp);
+        col.addView(upd);
         col.addView(updText);
-
         Button diag = Ui.button(this, "Show log (tablet and phone)", false);
-        Button mode = Ui.button(this, "Use this device as the phone helper", false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = Ui.dp(this, 12);
+        lp.topMargin = Ui.dp(this, 8);
         col.addView(diag, lp);
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp2.topMargin = Ui.dp(this, 8);
-        col.addView(mode, lp2);
+
+        col.addView(heading("ADVANCED", true));
+        Button mode = Ui.button(this, "Use this device as the phone helper", false);
+        col.addView(mode);
         col.addView(Ui.text(this, "\nTikLive " + BuildConfigVersion.name(this), 12, 0xFF999999));
 
         ScrollView sv = new ScrollView(this);
@@ -1188,6 +1350,30 @@ public final class PlayerActivity extends Activity {
         d.show();
     }
 
+    /** A small cyan heading in Settings. */
+    private TextView heading(String text, boolean gap) {
+        TextView t = Ui.text(this, text, 12, 0xFF25F4EE);
+        t.setPadding(0, gap ? Ui.dp(this, 18) : 0, 0, Ui.dp(this, 4));
+        return t;
+    }
+
+    /** Settings "Chat test": the phone opens the playing creator's live page and says what chat it could read. */
+    private void testChat(TextView out) {
+        if (room == null || room.user.isEmpty()) { out.setText("Play a live first, then press this."); return; }
+        final String user = room.user;
+        out.setText("The phone is opening @" + user + "'s live page… (about 15 seconds)");
+        new Thread(() -> {
+            String r;
+            try {
+                JSONObject o = link.get("/chatprobe?u=" + Uri.encode(user), 40000);
+                r = o.optBoolean("ok") ? o.optString("note") : "The phone says: " + o.optString("error");
+            } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
+            final String text = r;
+            Diag.log("chat test: " + text);
+            main.post(() -> out.setText(text));
+        }, "chat-test").start();
+    }
+
     /** Settings: is the phone there, which version, how fast. */
     private void testPhone(TextView out) {
         out.setText("Asking the phone…");
@@ -1198,7 +1384,10 @@ public final class PlayerActivity extends Activity {
                 JSONObject o = link.get("/ping", 5000);
                 long ms = SystemClock.elapsedRealtime() - t0;
                 r = "Phone found at " + link.host() + ": TikLive " + o.optString("version", "?") + ", answered in " + ms + " ms."
-                        + (o.optBoolean("check") ? "\nTikTok wants a check: open TikLive on the phone." : "");
+                        + (o.optBoolean("check") ? "\nTikTok wants a check: open TikLive on the phone." : "")
+                        + (!o.optBoolean("locked") ? "\nThe phone is not locked: any device on the network can use it."
+                                : o.optBoolean("you") ? "\nThe phone is locked to this tablet."
+                                : "\nThe phone is locked to another tablet: on the phone press Unlock.");
             } catch (Exception e) {
                 r = "Can't reach the phone at " + link.host() + " (" + e.getMessage() + ").";
             }

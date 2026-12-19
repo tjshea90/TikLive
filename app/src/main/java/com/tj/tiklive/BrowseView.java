@@ -39,6 +39,10 @@ final class BrowseView extends LinearLayout {
         void onHold(Room r);
         /** Another topic was chosen (already saved in Prefs): load its first page. */
         default void onTopic(String id) { }
+        /** The "＋" chip: ask for the words of a new topic. */
+        default void onAddTopic() { }
+        /** A typed topic's chip was held: offer to remove it. */
+        default void onHoldTopic(String id) { }
     }
 
     private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first"};
@@ -50,13 +54,16 @@ final class BrowseView extends LinearLayout {
     private int hidden;                                   // live rooms the filter hides (set by rebuild)
     private final TextView info;
     private final Button filterBtn, refreshBtn, moreBtn, sortBtn;
-    private final Button[] topicBtns = new Button[Topics.IDS.length];
+    private final List<Button> topicBtns = new ArrayList<>();
+    private final List<String> topicIds = new ArrayList<>();
+    private LinearLayout chips;
     private boolean end;                          // the phone had nothing more: no automatic asking until a reload
     private final BaseAdapter adapter;
     private final GridView grid;
     private CoverLoader covers;
     private boolean loading;
     private String message = "";
+    private String note = "";
 
     BrowseView(Context c, Prefs prefs, Listener listener) {
         super(c);
@@ -90,23 +97,11 @@ final class BrowseView extends LinearLayout {
         addView(bar);
 
         // Second row: the topics, then the order. Scrolls sideways if the tablet is too narrow for all of it.
-        LinearLayout chips = new LinearLayout(c);
+        chips = new LinearLayout(c);
         chips.setGravity(Gravity.CENTER_VERTICAL);
-        for (int i = 0; i < Topics.IDS.length; i++) {
-            final String id = Topics.IDS[i];
-            Button b = Ui.pill(c, Topics.label(id), true);
-            b.setContentDescription("Topic: " + Topics.label(id));
-            b.setOnClickListener(v -> chooseTopic(id));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) lp.setMarginStart(Ui.dp(c, 6));
-            chips.addView(b, lp);
-            topicBtns[i] = b;
-        }
         sortBtn = Ui.pill(c, "", true);
         sortBtn.setContentDescription("Order of the lives");
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.setMarginStart(Ui.dp(c, 14));
-        chips.addView(sortBtn, slp);
+        buildChips();
         HorizontalScrollView chipScroll = new HorizontalScrollView(c);
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipScroll.addView(chips);
@@ -162,6 +157,36 @@ final class BrowseView extends LinearLayout {
         rebuild();
     }
 
+    /** The topic chips (built-in, then typed ones), a "＋" to type a new one, then the order button. */
+    void buildChips() {
+        Context c = getContext();
+        chips.removeAllViews();
+        topicBtns.clear();
+        topicIds.clear();
+        topicIds.addAll(java.util.Arrays.asList(Topics.IDS));
+        topicIds.addAll(prefs.customTopics());
+        for (int i = 0; i < topicIds.size(); i++) {
+            final String id = topicIds.get(i);
+            Button b = Ui.pill(c, Topics.label(id), true);
+            b.setContentDescription("Topic: " + Topics.label(id));
+            b.setOnClickListener(v -> chooseTopic(id));
+            if (Topics.isCustom(id)) b.setOnLongClickListener(v -> { listener.onHoldTopic(id); return true; });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.setMarginStart(Ui.dp(c, 6));
+            chips.addView(b, lp);
+            topicBtns.add(b);
+        }
+        Button plus = Ui.pill(c, "＋", true);
+        plus.setContentDescription("Add a topic");
+        plus.setOnClickListener(v -> listener.onAddTopic());
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        plp.setMarginStart(Ui.dp(c, 6));
+        chips.addView(plus, plp);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.setMarginStart(Ui.dp(c, 14));
+        chips.addView(sortBtn, slp);
+    }
+
     // ---------------------------------------------------------------- what the activity tells it
 
     /** Shown again: pictures may load (the covers kept while a live played are still there). */
@@ -189,6 +214,7 @@ final class BrowseView extends LinearLayout {
     private void chooseTopic(String id) {
         if (id.equals(prefs.browseTopic())) return;
         prefs.setBrowseTopic(id);
+        note = "";
         all.clear();
         end = false;
         rebuild();
@@ -254,10 +280,13 @@ final class BrowseView extends LinearLayout {
         filterBtn.setText(FILTERS[f]);
         sortBtn.setText(fewest ? "▲ Fewest viewers" : "▼ Most viewers");
         String topic = prefs.browseTopic();
-        for (int i = 0; i < topicBtns.length; i++) Ui.select(topicBtns[i], Topics.IDS[i].equals(topic), true);
+        for (int i = 0; i < topicBtns.size(); i++) Ui.select(topicBtns.get(i), topicIds.get(i).equals(topic), true);
         adapter.notifyDataSetChanged();
         updateInfo();
     }
+
+    /** A line under the count: for example that the lives came from the LIVE feed. Cleared by the next topic. */
+    void setNote(String n) { note = n == null ? "" : n; updateInfo(); }
 
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
@@ -265,6 +294,7 @@ final class BrowseView extends LinearLayout {
                 : shown.size() + " lives · " + Topics.label(prefs.browseTopic()) + " · "
                 + (prefs.browseFewest() ? "fewest viewers first" : "most viewers first");
         if (hidden > 0) t += " (" + hidden + " hidden by the filter)";
+        if (!note.isEmpty() && !shown.isEmpty()) t += "\n" + note;
         info.setText(t);
     }
 
@@ -273,7 +303,8 @@ final class BrowseView extends LinearLayout {
     private final class Cell extends LinearLayout {
         private final FrameLayout art;
         private final ImageView img;
-        private final TextView letter, name, sub;
+        private final TextView letter, name, sub, badge;
+        private Room current;
 
         Cell(Context c) {
             super(c);
@@ -285,6 +316,19 @@ final class BrowseView extends LinearLayout {
             img = new ImageView(c);
             img.setScaleType(ImageView.ScaleType.CENTER_CROP);
             art.addView(img, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // A quick ♀ mark: tap to mark or clear (the long-press menu still has the rest).
+            badge = Ui.text(c, "♀", 18, Color.WHITE);
+            badge.setGravity(Gravity.CENTER);
+            badge.setFocusable(false);
+            badge.setContentDescription("Mark as female");
+            badge.setOnClickListener(v -> {
+                if (current == null || current.user.isEmpty()) return;
+                prefs.mark(current.user, prefs.markOf(current.user) == Prefs.FEMALE ? Prefs.NONE : Prefs.FEMALE);
+                rebuild();
+            });
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(Ui.dp(c, 36), Ui.dp(c, 36), Gravity.TOP | Gravity.END);
+            blp.setMargins(0, Ui.dp(c, 4), Ui.dp(c, 4), 0);
+            art.addView(badge, blp);
             addView(art, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(c, 150)));
             name = Ui.text(c, "", 13, Color.WHITE);
             name.setSingleLine(true);
@@ -303,6 +347,10 @@ final class BrowseView extends LinearLayout {
             letter.setText(who.isEmpty() ? "?" : who.substring(0, 1).toUpperCase(Locale.ROOT));
             name.setText(r.nick.isEmpty() ? "@" + r.user : r.nick);
             int mark = prefs.markOf(r.user);
+            current = r;
+            badge.setVisibility(r.user.isEmpty() ? View.GONE : View.VISIBLE);
+            badge.setBackground(Ui.shape(Ui.dp(getContext(), 18), mark == Prefs.FEMALE ? 0xFFFF5FA2 : 0x66000000, mark == Prefs.FEMALE ? 0xFFFFFFFF : 0x44FFFFFF));
+            badge.setAlpha(mark == Prefs.FEMALE ? 1f : 0.7f);
             sub.setText((r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
                     + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : ""));
             if (covers != null) covers.load(r.cover, img, Ui.dp(getContext(), 130));
