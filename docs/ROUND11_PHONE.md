@@ -17,8 +17,12 @@ Line numbers under **Evidence** are the code as it was at `b5b7e17`.
 ## Status
 
 - [x] Read everything on the phone side; findings below (each checked in the code).
-- [ ] Fixes built, tests added, strict check green, pushed.
-- [ ] Independent review pass on the changes.
+- [x] Fixes built, tests added, strict check green, pushed (commits 75ec8ce, b3551fc on `claude/tiklive-r11-phone`, by the tj Gmail
+      account's worker; that session stopped there).
+- [x] Independent review pass on the changes (2026-12-19, tj outlook account's session, on the merged branch
+      `claude/tiklive-round11`): 2 Medium, 8 Low, no High. Fixed: F1-F5, F7-F10. Left: F6 (below). See "Review fixes".
+- Checks after the review fixes: `/home/claude/tlcheck/check.sh` (javac of main + tests against Android 15 android-all and the
+  real media3 1.5.1 built from source) exit 0; `runtests.sh` (plain JUnit) OK; `node --check bridge.js` OK. CI builds the branch.
 
 ## Findings
 
@@ -182,3 +186,36 @@ Severity is about battery or speed on the phone, not about crashes (none found).
 - A Browse request the tablet cancelled keeps working on the phone until it ends (≤ 26-40 s, bounded by the minute's grace).
 - `/videos` after the page idled out loads the LIVE page to make its request; the profile page would be lighter, but its own
   posts answer would move the kept cursor (needs care).
+
+
+## Review fixes (independent review, 2026-12-19)
+
+| Id | Sev | Finding | Change |
+|---|---|---|---|
+| F1 | Medium | P5 side effect: a request that started while another's hold had 15-45 s left took no hold of its own, so a long request (`/say` up to 56 s, `/topic` ~40 s) could lose the CPU partway | `HOLD_MS` 70 s, `HOLD_RENEW_MS` 60 s: every request has at least 60 s from its own start (> `SAY_TABLET_MS`), back-to-back requests still take the lock at most once in 10 s, a lost release ends within 70 s. Tests: `aRequestStartingAnyTimeDuringAHoldIsCoveredToItsLongestEnd`, `theHoldIsBoundedAndLingersBriefly`. |
+| F2 | Medium | P6 side effect: rows the page list added while the socket talked were never marked seen; after 20 s of socket quiet they all went out again as new chat | bridge.js keeps the newest 300 texts the socket gave (`wsSaid`); a page row with such a text is marked seen and not sent. Rows the socket never gave still go out, so nothing new is lost. |
+| F3 | Low | The 3-minute fallback meeting sign-in mode, then a `/wake`, left an awake helper with no tick (never rests without a later /sleep) | `wakeUpLocked` always re-posts the tick when none is waiting. |
+| F4 | Low | `goToSleep` closed the page, trimmed the lists and let the wake lock go after releasing `stateLock`, without looking at running requests | Done under `stateLock`; the page and lists only when no request works; the wake lock through `releaseIfIdle` (never under a working request). |
+| F5 | Low | P15 not done for `/wait` | `/wait` sends the cached `versionCode`. |
+| F6 | Low | P13 saves little: the first `/ping` reads the sign-in cookie, which loads the WebView engine anyway | Left: harmless; caching `signedIn` would change what /ping reports right after a sign-in. |
+| F7 | Low | P7 partly fixed: while a feed replay waited for TikTok's answer, the 2-s "more" still moved the hidden LIVE page | `more()` notes when the replay was sent; for 6 s (`REPLAY_IN_FLIGHT_MS`) the page is only scrolled. Test: `theLivePageDoesNotMoveWhileAReplayIsOnItsWay`. |
+| F8 | Low | A brief wake that met sign-in mode left `sleepNow` pending; a later full wake did not cancel it. (Also: the brief rest comes 30 s after the stray request STARTED, up to ~60 s when something still runs; the text above says "after it ends".) | `wakeUpLocked` removes `sleepNow` when it ends a brief wake. The timing is as described here. |
+| F9 | Low | A plain `/sleep` (tablet only left the screen) stopped the harvest at once; on a quick return Browse "All" stopped growing | Only `/sleep?now=1` (✕) stops it at once; a plain /sleep keeps it through the minute's grace (goToSleep stops it after). |
+| F10 | Low | The Status block above said the fixes were not built | Updated. |
+
+## Battery estimate (phone)
+
+**An estimate from reading the code, not a measurement: nothing here was run on the phone or against TikTok.**
+
+| Situation | Before round 11 | After | Rough effect on the phone |
+|---|---|---|---|
+| TikLive closed, phone helper on, hotspot on (Tj's choice) | A `/ping` from anything on the hotspot (the tablet's address probe, Settings) woke the helper for 3-4 min with its minute tick; after a boot, update or LinkMeter restart it started awake for 3-4 min; the closing tablet's last `/chat` could reopen a TikTok live page right after ✕ | Starts asleep; only `/wake`, work requests and the share watch wake it; stray requests after ✕ get "busy" without a page and the helper rests 30 s later | From "a WebView page and CPU every few minutes" to nothing of TikLive's own: the hotspot itself is then the cost (tens of mA, Tj's choice, untouched). |
+| Watching a live with a busy chat | One `/chat` answer per line burst (several a second), a wake-lock acquire + release per request, the page's chat list scanned every 1.5 s while the socket already gave every line | At most one answer a second, one wake-lock call per 10 s at most, the page list resting while the socket talks | Chat-related CPU on the phone perhaps 3-10× less; a few percent of the phone's draw while watching (the WebView page and the hotspot radio dominate). |
+| Browsing "All" | Every later page waited for 40 more lives from the page (6-26 s); ▼/▲ reloaded the LIVE page and its warm-up (20-26 s); every "more" moved the hidden page to the next live (a whole room loaded) | Lives already found come first; a re-sort uses what is kept; the page moves only when a replay cannot help | Faster pages (seconds instead of up to 26 s) and fewer rooms loaded on the hidden page: perhaps 20-40 % less WebView work while browsing. |
+| An idle TikTok page while TikLive is open | Stayed 5 min after its last use | 2 min | Small. |
+
+## What Tj should check on the phone
+1. Close TikLive with ✕ on the tablet: the phone's notification says asleep within a few seconds (`helper asleep until the tablet opens TikLive`). The hotspot stays on.
+2. Leave it for 10 minutes with the tablet on the hotspot: the phone log shows no `helper woken by the tablet` until TikLive is opened again.
+3. Open TikLive: Browse fills, a live plays, chat shows; no chat line appears twice after a quiet spell.
+4. Phone Settings > Battery > TikLive after an evening of use, compared with before (the honest test of these estimates).

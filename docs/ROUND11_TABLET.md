@@ -33,7 +33,7 @@ both with android-all at runtime and against a CI-like android jar where every A
   `ExoPlayer.addAnalyticsListener` and `analytics/AnalyticsListener` (`EventTime`, `onVideoDecoderInitialized` with 4
   arguments, `onDroppedVideoFrames`), each checked against the media3 1.5.1 sources (Player.java:2460,
   ExoPlayer.java:1449, AnalyticsListener.java:453/1192/1231). Additive only; recompiled into `out` with atomic moves.
-- [ ] Self-review pass, final report.
+- [x] Self-review pass (section "Self-review"); final report in HANDOFF.md "ROUND 11".
 
 ## How the tablet side sleeps (checked one by one)
 When TikLive leaves the screen (Home, another app, screen off, ✕, Back out), `onStop` runs before the window goes
