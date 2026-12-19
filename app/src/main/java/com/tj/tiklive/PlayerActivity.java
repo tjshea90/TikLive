@@ -194,8 +194,14 @@ public final class PlayerActivity extends Activity {
         if (prefs.openOnBrowse()) openBrowse(); else loadList("feed", "");
     }
 
+    /** The QR sign-in code is on the screen and must stay visible to be scanned (round 11). Main thread. */
+    private boolean qrKeepsScreen;
+
     /** The screen stays on while a live plays; on an error or empty screen it may sleep after a minute. */
-    private final Runnable letSleep = () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    private final Runnable letSleep = () -> {
+        // Round 11 review: not while the sign-in code shows (a live stopping behind the dialog used to clear the flag).
+        if (!qrKeepsScreen) getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    };
 
     private void keepAwake(boolean playing) {
         main.removeCallbacks(letSleep);
@@ -2427,7 +2433,7 @@ public final class PlayerActivity extends Activity {
                 .setTitle("Sign in with the TikTok app").setView(sv).setPositiveButton("Close", null).create();
         d.setOnDismissListener(di -> {
             open[0] = false;
-            if (qrDialog == d) qrDialog = null;
+            if (qrDialog == d) { qrDialog = null; qrKeepsScreen = false; }
             keepAwake(player != null && player.isPlaying());     // the usual screen rule again
             // Sign-in mode ends on the phone either way, so the tablet's lists are served again.
             new Thread(() -> { try { link.get("/loginqr?done=1", 8000); } catch (Exception ignored) { } }, "qr-done").start();
@@ -2436,6 +2442,7 @@ public final class PlayerActivity extends Activity {
         // go dark after the tablet's timeout, and the loop below then went on in the background). If TikLive leaves the
         // screen anyway, onStop closes this dialog, which ends sign-in mode on the phone and the loop.
         qrDialog = d;
+        qrKeepsScreen = true;
         main.removeCallbacks(letSleep);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         d.show();
@@ -2447,6 +2454,13 @@ public final class PlayerActivity extends Activity {
                     if (SystemClock.elapsedRealtime() >= nextCode) {
                         JSONObject o = link.get("/loginqr" + (first ? "" : "?fresh=1"), 30000);
                         first = false;
+                        if (!open[0]) {
+                            // Round 11 review: closed (or TikLive left the screen) while the phone was making this code.
+                            // The dialog's own "done" may have reached the phone before this ask ended, which would leave
+                            // sign-in mode on there (holding its rest off): end it once more, after this ask.
+                            try { link.get("/loginqr?done=1", 8000); } catch (Exception ignored) { }
+                            return;
+                        }
                         nextCode = SystemClock.elapsedRealtime() + 90_000;
                         if (!o.optBoolean("ok")) {
                             final String e = o.optString("error", "the phone said no");
@@ -2497,6 +2511,7 @@ public final class PlayerActivity extends Activity {
                     if (!open[0]) return;
                     img.setVisibility(View.GONE);
                     text.setText("This code has run out. Close this and press the button again for a new one.");
+                    if (qrDialog == d) qrKeepsScreen = false;
                     keepAwake(player != null && player.isPlaying());
                 });
             }

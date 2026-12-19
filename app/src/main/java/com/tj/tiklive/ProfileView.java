@@ -78,6 +78,14 @@ final class ProfileView extends FrameLayout {
     private final LinearLayout profilePane, header;
     private final GridView grid;
     private CoverLoader covers;
+    /**
+     * The size avatars are decoded for (round 11 review): the header's 72 dp, also in the accounts list (48 dp). Both use
+     * the same picture address and the loader keeps one picture per address, so a list-sized avatar was shown blurred,
+     * scaled up, in the header of the profile opened from that list.
+     */
+    private final int avatarPx;
+    /** The header's avatar while a profile shows (its picture is asked again when TikLive comes back). */
+    private ImageView headerAv;
 
     // Accounts page.
     private final List<TikTokWeb.User> users = new ArrayList<>();
@@ -114,6 +122,7 @@ final class ProfileView extends FrameLayout {
         this.prefs = prefs;
         this.link = link;
         this.listener = listener;
+        avatarPx = Ui.dp(c, 72);
         setBackgroundColor(Color.BLACK);
         setClickable(true);                                // the video gestures under it stay quiet
 
@@ -303,6 +312,7 @@ final class ProfileView extends FrameLayout {
         postsLoading = false;           // a more-posts answer still on its way belongs to the last profile (review M6)
         postsAdapter.notifyDataSetChanged();
         header.removeAllViews();
+        headerAv = null;
         accountsList.setVisibility(GONE);
         profilePane.setVisibility(VISIBLE);
         back.setVisibility(fromAccounts ? VISIBLE : GONE);
@@ -344,8 +354,16 @@ final class ProfileView extends FrameLayout {
         // The app left the screen: the video stops (and its phone download with it), pictures stop loading.
         if (visibility != VISIBLE) {
             if (player != null) { stopVideo(); vInfo.setText(postText() + "\n(Stopped. Tap Next post or ✕.)"); }
-            if (covers != null) covers.pause();
-        } else if (covers != null) covers.resume();
+            // Round 11 (T16): the picture loader goes, as Browse's does: no 4 MB of covers kept in the background. Before,
+            // it was only paused, and nothing asked again when TikLive came back, so a cover whose cell was drawn
+            // meanwhile, or whose download was waiting, stayed an empty box until it was scrolled away and back.
+            if (covers != null) { covers.shutdown(); covers = null; }
+        } else if (getVisibility() == VISIBLE) {
+            // Back on the screen: the cells shown ask for their pictures again (from the disk cache, no phone needed).
+            usersAdapter.notifyDataSetChanged();
+            postsAdapter.notifyDataSetChanged();
+            if (headerAv != null && user != null) covers().load(user.avatar, headerAv, avatarPx, avatarPx);
+        }
     }
 
     @Override
@@ -525,6 +543,7 @@ final class ProfileView extends FrameLayout {
     private void drawHeader() {
         Context c = getContext();
         header.removeAllViews();
+        headerAv = null;
         if (user == null) return;
         title.setText(user.nick.isEmpty() ? "@" + user.user : user.nick);
         LinearLayout top = new LinearLayout(c);
@@ -532,8 +551,9 @@ final class ProfileView extends FrameLayout {
         ImageView av = new ImageView(c);
         av.setScaleType(ImageView.ScaleType.CENTER_CROP);
         av.setBackgroundColor(0xFF333333);
-        int s = Ui.dp(c, 72);
+        int s = avatarPx;
         top.addView(av, new LinearLayout.LayoutParams(s, s));
+        headerAv = av;
         covers().load(user.avatar, av, s, s);
         LinearLayout names = new LinearLayout(c);
         names.setOrientation(LinearLayout.VERTICAL);
@@ -816,7 +836,6 @@ final class ProfileView extends FrameLayout {
     private final class Row extends LinearLayout {
         private final ImageView av;
         private final TextView name, sub;
-        private final int avSize;
 
         Row(Context c) {
             super(c);
@@ -827,7 +846,6 @@ final class ProfileView extends FrameLayout {
             av.setScaleType(ImageView.ScaleType.CENTER_CROP);
             av.setBackgroundColor(0xFF333333);
             int s = Ui.dp(c, 48);
-            avSize = s;
             addView(av, new LayoutParams(s, s));
             LinearLayout col = new LinearLayout(c);
             col.setOrientation(VERTICAL);
@@ -847,7 +865,7 @@ final class ProfileView extends FrameLayout {
             name.setText((u.nick.isEmpty() ? "@" + u.user : u.nick) + (u.verified ? " ✓" : ""));
             sub.setText(accountLine(u));
             sub.setTextColor(u.live() ? 0xFFFF4D6D : 0xFFAAAAAA);
-            covers().load(u.avatar, av, avSize, avSize);
+            covers().load(u.avatar, av, avatarPx, avatarPx);     // the header's size (round 11 review): one picture for both
         }
     }
 

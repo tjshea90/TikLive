@@ -294,10 +294,17 @@ final class BrowseView extends LinearLayout {
 
     boolean isEmpty() { return all.isEmpty(); }
 
-    /** The width covers are decoded for: the column's, at least 130 dp (no allocation: read on every bind). */
+    /**
+     * The width covers are decoded for: the column's, at least 130 dp (no allocation: read on every bind). Before the
+     * grid's first layout its width is 0 (GridView binds the first card while measuring): the screen's width stands in,
+     * as on the profile screen. Round 11 review: covers are now decoded no bigger than the cell, so a card bound then
+     * would have kept a 130 dp picture in a ~188 px column (scaled up, blurred). A guard: the grid is normally laid out
+     * empty before its first list comes.
+     */
     private int coverWidth() {
         int cols = Math.max(1, grid.getNumColumns());
-        return Math.max(Ui.dp(getContext(), 130), grid.getWidth() / cols);
+        int gw = grid.getWidth() > 0 ? grid.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        return Math.max(Ui.dp(getContext(), 130), gw / cols);
     }
 
     /** The rooms in the order the grid shows them. */
