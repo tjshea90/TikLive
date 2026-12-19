@@ -430,8 +430,10 @@ public final class HelperService extends Service {
                 case "/sleep":
                     // Round 11: for the next STRAY_MS a request may be one the closing tablet had already sent (wakeFor).
                     lastSleepAsk = SystemClock.elapsedRealtime();
-                    // Nobody looks at Browse now: the phone stops looking for more lives at once (not after the grace).
-                    stopHarvest();
+                    // ✕ (now=1): nobody looks at Browse now, so the phone stops looking for more lives at once. A plain
+                    // /sleep (the tablet only left the screen) keeps it through the minute's grace, so a quick look
+                    // elsewhere does not leave Browse "All" stuck (review F9); goToSleep stops it when the grace ends.
+                    if ("1".equals(u.getQueryParameter("now"))) stopHarvest();
                     main.removeCallbacks(sleepNow);
                     // now=1 (round 10): the owner closed TikLive with ✕ on the tablet's home screen: rest at once. Without
                     // it (the tablet only left the screen) the minute's grace stays, so a quick look elsewhere costs nothing.
@@ -573,9 +575,13 @@ public final class HelperService extends Service {
     // ---------------------------------------------------------------- the CPU while the phone works
 
     /** The wake lock's own timeout: a release that never comes still ends it (each work request renews it). */
-    static final long HOLD_MS = 45_000;
-    /** A request renews the hold only when less than this is left of it (each acquire is a call into Android's power service). */
-    static final long HOLD_RENEW_MS = 15_000;
+    static final long HOLD_MS = 70_000;
+    /**
+     * A request renews the hold only when less than this is left of it (each acquire is a call into Android's power service).
+     * Round 11 review (F1): it is longer than the longest request (/say up to 56 s, /topic about 40 s), so every request has
+     * at least this much of the hold from its own start; back-to-back requests still take the lock at most once in 10 s.
+     */
+    static final long HOLD_RENEW_MS = 60_000;
     /** The hold goes this long after the last request ends, so requests that follow each other (chat polls) share one. */
     static final long LINGER_MS = 1_500;
 
@@ -588,11 +594,11 @@ public final class HelperService extends Service {
         return !held || heldUntil - now < HOLD_RENEW_MS;
     }
 
-    /** The CPU stays awake while at least one request works (45 s at most each, so a lost release cannot drain the battery). */
+    /** The CPU stays awake while at least one request works (70 s at most past the last start, so a lost release cannot drain the battery). */
     private synchronized void busyStart() {
         active.incrementAndGet();
         main.removeCallbacks(letGo);
-        // An update's 2-minute hold is never shortened to 45 s by a request that starts meanwhile.
+        // An update's 2-minute hold is never shortened to 70 s by a request that starts meanwhile.
         long now = SystemClock.elapsedRealtime();
         if (now < updateHoldUntil) return;
         try {
@@ -718,9 +724,16 @@ public final class HelperService extends Service {
     private void wakeUpLocked() {
         boolean was = asleep || briefWake;
         asleep = false;
-        if (briefWake) { briefWake = false; main.removeCallbacks(briefSleep); }
-        if (was) {
-            Diag.log("helper woken by the tablet");
+        if (briefWake) {
+            briefWake = false;
+            main.removeCallbacks(briefSleep);
+            // Review F8: a brief wake that met sign-in mode left a sleep waiting; the tablet is open now, so it goes.
+            main.removeCallbacks(sleepNow);
+        }
+        if (was) Diag.log("helper woken by the tablet");
+        // Review F3: an awake helper always has its tick (the 3-minute fallback lives there). The tick could be missing
+        // after the fallback met sign-in mode and a /wake then came, which left the phone awake for good.
+        if (was || !main.hasCallbacks(tick)) {
             main.removeCallbacks(tick);
             main.postDelayed(tick, 60_000);
         }
@@ -766,14 +779,18 @@ public final class HelperService extends Service {
             main.removeCallbacks(briefSleep);
             asleepAt = SystemClock.elapsedRealtime();
             main.removeCallbacks(tick);             // nothing to check while asleep
+            // Review F4: the rest is done while still holding the state lock, so a request that wakes the helper cannot
+            // land in the middle of it (and lose its page, its lists or its CPU hold). Each step is cheap (destroy only posts).
+            stopHarvest();                          // round 11: at once, not at its next ask
+            // The page stays while someone looks at it on the phone, or while a request still uses it (that request closes
+            // it when it ends, see handle()).
+            if (!bridge.shown() && active.get() == 0) bridge.destroy();
+            TikTokBridge.saveCookies();             // round 10: a sleeping phone may be ended by Android: the sign-in is on disk
+            if (active.get() == 0) bridge.sleepTrim();
         }
-        stopHarvest();                              // round 11: at once, not at its next ask
-        if (!bridge.shown()) bridge.destroy();     // the page stays only while someone looks at it on the phone
-        TikTokBridge.saveCookies();                 // round 10: a sleeping phone may be ended by Android: the sign-in is on disk
-        bridge.sleepTrim();
         synchronized (this) {
             main.removeCallbacks(letGo);
-            if (wake != null && wake.isHeld() && SystemClock.elapsedRealtime() >= updateHoldUntil) { wake.release(); heldUntil = 0; }
+            releaseIfIdle();                        // never under a request that still works (review F4)
         }
         Diag.log("helper asleep until the tablet opens TikLive");
         update();
@@ -1056,7 +1073,7 @@ public final class HelperService extends Service {
                 SHARE_LOCK.wait(Math.max(1, end - System.currentTimeMillis()));
             }
             // "pv": this phone's version number, so a tablet that is older can offer to update itself.
-            JSONObject o = new JSONObject().put("ok", true).put("seq", shareSeq).put("pv", Updater.installedCode(this));
+            JSONObject o = new JSONObject().put("ok", true).put("seq", shareSeq).put("pv", versionCode);
             if (shareSeq > since) {
                 o.put("target", shareTarget);
                 if (shareRoom != null) o.put("room", shareRoom.toJson());
@@ -1352,7 +1369,7 @@ public final class HelperService extends Service {
                         moved.set(now);
                         sent += n;
                         if (sent > 400L * 1024 * 1024) break;                 // no post is this big
-                        if (now - lastHold > 20_000) { lastHold = now; busyStart(); busyEnd(); }   // the 45 s wake lock again
+                        if (now - lastHold > 20_000) { lastHold = now; busyStart(); busyEnd(); }   // the wake lock again when it runs low
                     }
                     out.flush();
                 } catch (IOException gone) {

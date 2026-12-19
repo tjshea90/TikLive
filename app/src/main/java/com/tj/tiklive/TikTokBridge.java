@@ -974,21 +974,32 @@ public final class TikTokBridge {
      */
     static boolean moreSwitches(boolean replay, boolean grew) { return !replay || !grew; }
 
+    /** Review F7: a replay sent this recently whose answer (with the next cursor) has not come back is still on its way. */
+    static final long REPLAY_IN_FLIGHT_MS = 6000;
+    private long lastReplayAt;       // when lastReplay was sent (elapsedRealtime). Hold lock.
+
+    /** Whether the "more" ask moves the LIVE page: never while a replay is still on its way (review F7). Pure, unit-tested. */
+    static boolean moreSwitches(boolean replay, boolean grew, boolean replayInFlight) {
+        return !replayInFlight && moreSwitches(replay, grew);
+    }
+
     private void more() {
         String next = null;
-        boolean grew;
+        boolean grew, inFlight = false;
         synchronized (lock) {
+            long now = SystemClock.elapsedRealtime();
             int size = feed.size();
             grew = size > feedAtLastMore;
             feedAtLastMore = size;
             // TikTok said no a moment ago: no replay (the page may still scroll).
-            if (!backoff.active(SystemClock.elapsedRealtime()) && !lastFeedUrl.isEmpty() && feedHasMore) {
+            if (!backoff.active(now) && !lastFeedUrl.isEmpty() && feedHasMore) {
                 String nx = nextFeedUrl(lastFeedUrl, feedCursor);
                 // The same address again would only bring the same lives back: wait for a new cursor from TikTok.
-                if (!nx.equals(lastReplay)) { next = nx; lastReplay = nx; }
+                if (!nx.equals(lastReplay)) { next = nx; lastReplay = nx; lastReplayAt = now; }
+                else inFlight = now - lastReplayAt < REPLAY_IN_FLIGHT_MS;
             }
         }
-        js("window.__tlMore && window.__tlMore(" + (moreSwitches(next != null, grew) ? "1" : "0") + ")");
+        js("window.__tlMore && window.__tlMore(" + (moreSwitches(next != null, grew, inFlight) ? "1" : "0") + ")");
         if (next == null) return;
         String id = Integer.toString(ids.incrementAndGet());
         js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(next) + ")");

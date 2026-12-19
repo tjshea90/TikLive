@@ -99,16 +99,37 @@ public class Round11PhoneTest {
     }
 
     @Test public void theHoldIsBoundedAndLingersBriefly() {
-        assertEquals(45_000, HelperService.HOLD_MS);              // a release that never comes still ends it (as before)
+        assertEquals(70_000, HelperService.HOLD_MS);              // a release that never comes still ends it within 70 s
         assertTrue(HelperService.HOLD_RENEW_MS < HelperService.HOLD_MS);
+        // Review F1: every request has at least HOLD_RENEW_MS of the hold from its own start, more than the longest one.
+        assertTrue(HelperService.HOLD_RENEW_MS > HelperService.SAY_TABLET_MS);
+        assertTrue(HelperService.HOLD_MS - HelperService.HOLD_RENEW_MS >= 10_000);   // back-to-back: one acquire per 10 s at most
         assertTrue(HelperService.LINGER_MS > 0 && HelperService.LINGER_MS <= 3_000);
-        // A request that renews every 20 s (the media relay) never lets the 45 s run out: 25 s are left at its first renewal.
+        // A request that renews every 20 s (the media relay) never lets the hold run out.
         long t = 0, until = HelperService.HOLD_MS;
         for (int i = 1; i <= 10; i++) {
             t += 20_000;
             assertTrue(until > t);
             if (HelperService.needsAcquire(true, until, t)) until = t + HelperService.HOLD_MS;
         }
+    }
+
+    @Test public void aRequestStartingAnyTimeDuringAHoldIsCoveredToItsLongestEnd() {
+        // Review F1: request A takes the lock at 0; request B starts at any later moment and must stay covered for 56 s.
+        for (long b = 0; b <= HelperService.HOLD_MS; b += 1_000) {
+            long until = HelperService.HOLD_MS;
+            if (HelperService.needsAcquire(true, until, b)) until = b + HelperService.HOLD_MS;
+            assertTrue("start " + b, until - b >= HelperService.SAY_TABLET_MS);
+        }
+    }
+
+    @Test public void theLivePageDoesNotMoveWhileAReplayIsOnItsWay() {
+        // Review F7: an answer slower than the 2-s "more" pace no longer moves the hidden LIVE page.
+        assertFalse(TikTokBridge.moreSwitches(false, false, true));
+        assertFalse(TikTokBridge.moreSwitches(true, false, true));
+        assertTrue(TikTokBridge.moreSwitches(false, false, false));    // no replay possible: the page moves (as before)
+        assertFalse(TikTokBridge.moreSwitches(true, true, false));
+        assertTrue(TikTokBridge.REPLAY_IN_FLIGHT_MS >= 2_000 && TikTokBridge.REPLAY_IN_FLIGHT_MS <= 10_000);
     }
 
     // ---------------------------------------------------------------- P4: the chat poll's pace

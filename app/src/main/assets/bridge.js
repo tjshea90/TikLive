@@ -242,6 +242,7 @@
     if (!text) return;
     ws.chat++;
     ws.last = Date.now();
+    wsSaid(text);
     domRest();                             // the socket gives the chat: the page's own list is not read meanwhile (round 11)
     try { B.chat(nick || uid, text); } catch (e) {}
   }
@@ -324,6 +325,17 @@
   // lines read again from a page that changes all the time (viewer counts, gifts) only cost the phone CPU (Java drops the
   // copies anyway). The list is read again by itself once the socket has said nothing for 20 s (the 5-s look below).
   function socketChatting() { return ws.last > 0 && Date.now() - ws.last < 20000; }
+  // Round 11 review (F2): the texts the socket already gave (the newest 300). The page's list is not marked as seen while the
+  // socket talks, so when the list is read again after a quiet spell its rows from that time would all go out a second time
+  // (Java drops a repeat only among the last 10 lines). A row whose text the socket gave is marked seen and not sent; a row
+  // the socket never gave (it fell silent or never had it) still goes out, so nothing new is lost.
+  var wsTexts = Object.create(null), wsOrder = [];
+  function wsSaid(text) {
+    var t = String(text).replace(/\s+/g, ' ').trim();
+    if (!t || wsTexts[t]) return;
+    wsTexts[t] = 1; wsOrder.push(t);
+    if (wsOrder.length > 300) delete wsTexts[wsOrder.shift()];
+  }
   function domRest() {
     if (chatObs) { chatObs.disconnect(); chatObs = null; }
     if (chatTimer) { clearTimeout(chatTimer); chatTimer = 0; }
@@ -354,6 +366,7 @@
       var key = nick + '\u0001' + body;
       if (chatSeen.get(el) === key) continue;
       chatSeen.set(el, key);
+      if (wsTexts[body.replace(/\s+/g, ' ').trim()]) continue;     // the socket gave this line already (review F2)
       found++;
       ws.dom++;
       try { B.chat(nick, body); } catch (e) {}
