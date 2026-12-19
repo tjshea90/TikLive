@@ -29,8 +29,11 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button toggle;
     private FrameLayout pageBox;
-    private Button pageBtn, battBtn, lockBtn;
+    private Button pageBtn, battBtn, lockBtn, loginBtn;
     private TextView helpText;
+    private ScrollView controls;              // the buttons scroll; the TikTok page, when shown, takes the rest
+    private boolean signedIn;                 // read when the screen opens and after sign-in / sign-out (a cookie read)
+    private String shownStatus = "";
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override
@@ -75,7 +78,9 @@ public final class MainActivity extends Activity {
         if (prefs.helperOn() && !HelperService.isRunning()) HelperService.start(this);
         askBatteryOnce();
 
-        LinearLayout col = column();
+        LinearLayout outer = column();
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
         col.addView(Ui.text(this, "TikLive helper", 26, Color.WHITE));
         status = Ui.text(this, "", 15, 0xFFBBBBBB);
         status.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 12));
@@ -90,6 +95,7 @@ public final class MainActivity extends Activity {
             main.postDelayed(this::refresh, 400);
         });
         col.addView(toggle, wide());
+        col.addView(heading("TABLET LINK"));
 
         // Shown only while Android may still stop the helper in the background (the one-time prompt may have been dismissed).
         battBtn = Ui.button(this, "Allow background · Android may stop the helper when the phone sleeps", false);
@@ -99,6 +105,7 @@ public final class MainActivity extends Activity {
         blp.topMargin = Ui.dp(this, 8);
         col.addView(battBtn, blp);
 
+        col.addView(heading("TIKTOK"));
         Button upd = Ui.button(this, "Update TikLive (now " + BuildConfigVersion.name(this) + ")", false);
         upd.setOnClickListener(v -> updateNow(upd));
         LinearLayout.LayoutParams ulp = wide();
@@ -111,20 +118,38 @@ public final class MainActivity extends Activity {
         klp.topMargin = Ui.dp(this, 8);
         col.addView(lockBtn, klp);
 
-        Button login = Ui.button(this, "Sign in to TikTok on this phone (optional)", false);
-        login.setOnClickListener(v -> new AlertDialog.Builder(this)
-                .setTitle("Sign in on the phone")
-                .setMessage("This opens TikTok's sign-in page here. Use email, phone or username (Google sign-in does not work in this page). "
-                        + "Once signed in, chat can be sent from the tablet if you switch that on there. Your account is used by this phone's page only: never sign in on the tablet.")
-                .setPositiveButton("Open sign-in", (d, w) -> {
-                    TikTokBridge br = TikTokBridge.get(this);
-                    br.attachTo(pageBox);
-                    br.openLogin();
-                    pageBox.setVisibility(View.VISIBLE);
-                    helpText.setVisibility(View.GONE);
-                    pageBtn.setText("Hide page");
-                })
-                .setNegativeButton("Cancel", null).show());
+        Button login = Ui.button(this, "", false);
+        loginBtn = login;
+        signedIn = TikTokBridge.signedIn();
+        login.setOnClickListener(v -> {
+            TikTokBridge br = TikTokBridge.get(this);
+            if (br.manualBusy()) { hidePage(); return; }          // "Done signing in"
+            if (signedIn) {
+                new AlertDialog.Builder(this)
+                        .setMessage("Sign out of TikTok on this phone? Sending chat from the tablet stops working until you sign in again.")
+                        .setPositiveButton("Sign out", (d, w) -> {
+                            br.signOut();
+                            signedIn = false;
+                            Toast.makeText(this, "Signed out.", Toast.LENGTH_SHORT).show();
+                            refresh();
+                        })
+                        .setNegativeButton("Cancel", null).show();
+                return;
+            }
+            new AlertDialog.Builder(this)
+                    .setTitle("Sign in on the phone")
+                    .setMessage("This opens TikTok's email / username sign-in page here. Google, Apple and Facebook buttons don't work in this "
+                            + "page (Google refuses it as \"not secure\"), so use your email or username and password, or the phone-number code.\n\n"
+                            + "Press Done signing in when finished. While the page is open for you, the tablet waits (up to 10 minutes).\n\n"
+                            + "Your account is used by this phone's page only: never sign in on the tablet.")
+                    .setPositiveButton("Open sign-in", (d, w) -> {
+                        br.attachTo(pageBox);
+                        br.openLogin();
+                        showPage(true);
+                        refresh();
+                    })
+                    .setNegativeButton("Cancel", null).show();
+        });
         LinearLayout.LayoutParams llp = wide();
         llp.topMargin = Ui.dp(this, 8);
         col.addView(login, llp);
@@ -148,11 +173,6 @@ public final class MainActivity extends Activity {
         rp.topMargin = Ui.dp(this, 10);
         col.addView(row, rp);
 
-        pageBox = new FrameLayout(this);
-        pageBox.setVisibility(View.GONE);
-        LinearLayout.LayoutParams pb = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        pb.topMargin = Ui.dp(this, 10);
-        col.addView(pageBox, pb);
 
         TextView help = Ui.text(this,
                 "Leave this on. It rests by itself when TikLive closes on the tablet and wakes when it opens. The tablet joins the phone's hotspot and finds the phone by itself.\n\n"
@@ -163,6 +183,15 @@ public final class MainActivity extends Activity {
         col.addView(help);
         helpText = help;
 
+        controls = new ScrollView(this);
+        controls.addView(col);
+        outer.addView(controls, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        pageBox = new FrameLayout(this);
+        pageBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams pb = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 2f);
+        pb.topMargin = Ui.dp(this, 10);
+        outer.addView(pageBox, pb);
+
         page.setOnClickListener(v -> {
             if (pageBox.getVisibility() == View.VISIBLE) {
                 hidePage();
@@ -170,9 +199,7 @@ public final class MainActivity extends Activity {
                 TikTokBridge br = TikTokBridge.get(this);
                 br.attachTo(pageBox);
                 br.showLive(false);
-                pageBox.setVisibility(View.VISIBLE);
-                help.setVisibility(View.GONE);
-                page.setText("Hide page");
+                showPage(true);
             }
         });
         log.setOnClickListener(v -> showLog());
@@ -185,8 +212,22 @@ public final class MainActivity extends Activity {
                     openPlayer();
                 })
                 .setNegativeButton("Cancel", null).show());
-        setContentView(col);
+        setContentView(outer);
         refresh();
+    }
+
+    /** A small cyan heading between groups of buttons. */
+    private TextView heading(String text) {
+        TextView t = Ui.text(this, text, 12, 0xFF25F4EE);
+        t.setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 4));
+        return t;
+    }
+
+    /** The TikTok page on screen (below the buttons, which keep a scrolling strip) or off it. */
+    private void showPage(boolean on) {
+        pageBox.setVisibility(on ? View.VISIBLE : View.GONE);
+        helpText.setVisibility(on ? View.GONE : View.VISIBLE);
+        pageBtn.setText(on ? "Hide page" : "Show TikTok page");
     }
 
     private void showLog() {
@@ -208,7 +249,7 @@ public final class MainActivity extends Activity {
     }
 
     private final Runnable tick = new Runnable() {
-        @Override public void run() { refresh(); main.postDelayed(this, 2000); }
+        @Override public void run() { refresh(); main.postDelayed(this, 5000); }
     };
 
     /**
@@ -246,19 +287,40 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
+    /** Every 5 s while the screen shows: texts are set only when they changed (no relayout otherwise). */
     private void refresh() {
         if (status == null) return;
-        if (lockBtn != null) lockBtn.setText(prefs.lockedKey().isEmpty() ? "Lock the helper to my tablet (optional)" : "Locked to your tablet: Unlock");
+        setIfChanged(lockBtn, prefs.lockedKey().isEmpty() ? "Lock the helper to my tablet (optional)" : "Locked to your tablet: Unlock");
         boolean on = HelperService.isRunning();
         TikTokBridge br = TikTokBridge.get(this);
+        boolean signing = br.manualBusy();
         String s = on ? "On · " + HelperService.served.get() + " requests from the tablet"
                 + (HelperService.lastClient.isEmpty() ? "" : " (" + HelperService.lastClient + ")")
                 : "Off. The tablet can't find lives while this is off.";
         if (on && HelperService.isAsleep()) s += "\nAsleep: it wakes by itself when you open TikLive on the tablet.";
         if (on && HelperService.portBusy()) s += "\nPort " + HelperService.PORT + " is busy, so the tablet can't connect. Restart the phone.";
         if (on && br.captcha()) s += "\nTikTok wants a check: tap Show TikTok page.";
-        status.setText(s);
-        toggle.setText(on ? "Turn helper off (the tablet can't wake it then)" : "Turn helper on");
+        if (signing) s += "\nSign-in mode: the tablet waits until you press Done signing in.";
+        s += signedIn ? "\nSigned in to TikTok on this phone." : "\nNot signed in to TikTok (only needed to send chat).";
+        if (!s.equals(shownStatus)) { shownStatus = s; status.setText(s); }
+        setIfChanged(toggle, on ? "Turn helper off (the tablet can't wake it until you turn it on here)" : "Turn helper on");
+        setIfChanged(loginBtn, signing ? "Done signing in" : signedIn ? "Signed in to TikTok · Sign out" : "Sign in to TikTok on this phone (optional)");
+        offerLockOnce();
+    }
+
+    private static void setIfChanged(TextView v, String text) {
+        if (v != null && !text.contentEquals(v.getText())) v.setText(text);
+    }
+
+    /** The first time a tablet has talked to this phone, offer the lock once (it stays optional). */
+    private void offerLockOnce() {
+        if (prefs.lockOffered() || HelperService.lastKey.isEmpty() || !prefs.lockedKey().isEmpty()) return;
+        prefs.setLockOffered();
+        new AlertDialog.Builder(this)
+                .setTitle("Lock to your tablet?")
+                .setMessage("A tablet just used this phone. Lock the helper so only that tablet gets answers? (You can change this any time.)")
+                .setPositiveButton("Lock", (d, w) -> toggleLock())
+                .setNegativeButton("Not now", null).show();
     }
 
     /** Checks GitHub for a newer TikLive and installs it (silently on a recent Android, else after one tap). */
@@ -281,16 +343,35 @@ public final class MainActivity extends Activity {
         }, "update").start();
     }
 
-    /** Takes the TikTok page off the screen (it stays loaded for the helper, or is closed when the helper is off). */
-    private void hidePage() {
-        TikTokBridge.get(this).detach();
-        if (!HelperService.isRunning()) TikTokBridge.get(this).destroy();   // helper off: nothing else closes it
-        pageBox.setVisibility(View.GONE);
-        helpText.setVisibility(View.VISIBLE);
-        pageBtn.setText("Show TikTok page");
+    /**
+     * Takes the TikTok page off the screen (it stays loaded for the helper, or is closed when the helper is off). In
+     * sign-in mode this is "Done": the page goes back to the helper and says whether the sign-in worked.
+     */
+    private void hidePage() { hidePage(true); }
+
+    /** {@code finish}: false when only leaving the screen (to fetch an email code, say): sign-in mode stays on. */
+    private void hidePage(boolean finish) {
+        TikTokBridge br = TikTokBridge.get(this);
+        if (finish && br.manualBusy()) {
+            signedIn = br.finishLogin();
+            Toast.makeText(this, signedIn ? "Signed in. Chat can be sent from the tablet (switch it on there)."
+                    : "Not signed in. The tablet still works without it.", Toast.LENGTH_LONG).show();
+        }
+        br.detach();
+        if (!HelperService.isRunning()) br.destroy();   // helper off: nothing else closes it
+        showPage(false);
+        refresh();
     }
 
-    @Override protected void onStart() { super.onStart(); Updater.activityStarted(); }
+    @Override protected void onStart() {
+        super.onStart();
+        Updater.activityStarted();
+        // Back from another app in the middle of signing in (an email code): the sign-in page comes back.
+        if (pageBox != null && pageBox.getVisibility() != View.VISIBLE && HelperService.isRunning() && TikTokBridge.get(this).manualBusy()) {
+            TikTokBridge.get(this).attachTo(pageBox);
+            showPage(true);
+        }
+    }
 
     @Override protected void onResume() {
         super.onResume();
@@ -304,13 +385,14 @@ public final class MainActivity extends Activity {
 
     /** Leaving the screen with the page still attached would keep it running (and loading pictures) for good. */
     @Override protected void onStop() {
-        if (pageBox != null && pageBox.getVisibility() == View.VISIBLE) hidePage();
+        if (pageBox != null && pageBox.getVisibility() == View.VISIBLE) hidePage(false);
         Updater.activityStopped();
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
         if (pageBox != null && pageBox.getVisibility() == View.VISIBLE) {
             TikTokBridge.get(this).detach();
             if (!HelperService.isRunning()) TikTokBridge.get(this).destroy();

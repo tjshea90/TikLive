@@ -294,7 +294,7 @@ public final class HelperService extends Service {
                 case "/feed": {
                     if (stopped()) { body = err("the helper is stopping"); break; }
                     if (busyPage) { body = err(busyText); break; }
-                    int q = num(u, "q", -1);
+                    int q = num(u, "quality", -1);
                     List<Room> fr;
                     if ("1".equals(u.getQueryParameter("keep"))) fr = bridge.browseAll(from(u), count(u), 26000, num(u, "sort", TikTokBridge.SORT_NONE));
                     else fr = bridge.feed(from(u), count(u), 20000);
@@ -447,7 +447,7 @@ public final class HelperService extends Service {
                 if (one.isLive()) r.add(one);
             } catch (Exception ignored) { }
         }
-        return rooms(r, "", "", num(u, "q", -1));
+        return rooms(r, "", "", num(u, "quality", -1));
     }
 
     /**
@@ -459,7 +459,7 @@ public final class HelperService extends Service {
     private String topic(Uri u) throws Exception {
         String t = u.getQueryParameter("t");
         if (t == null || !Topics.known(t)) return err("unknown topic");
-        int q = num(u, "q", -1);
+        int q = num(u, "quality", -1);
         if (Topics.ALL.equals(t)) {
             List<Room> fr = bridge.browseAll(from(u), count(u), 26000, num(u, "sort", TikTokBridge.SORT_NONE));
             return rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q);

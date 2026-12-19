@@ -40,6 +40,7 @@ final class Updater {
 
     private static final AtomicBoolean busy = new AtomicBoolean();
     private static volatile long lastHelperAsk;
+    private static volatile long lastCommitAt;     // an install handed to Android: its screen may still be waiting
     private static int visibleActivities;
 
     private Updater() {}
@@ -103,6 +104,8 @@ final class Updater {
             catch (Exception e) { return "Can't reach the update server (" + e.getMessage() + ")."; }
             if (latest < 0) return "Couldn't read the newest version from GitHub.";
             if (latest <= have) return "Already up to date (version " + have + ").";
+            // A second press right after the first must not throw away the install screen that is waiting.
+            if (System.currentTimeMillis() - lastCommitAt < 120_000) return "An install is already waiting: finish it on the screen (or in the notification).";
             if (!mayInstall(c)) return NEEDS_ALLOW;
             download(f);
             PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
@@ -174,6 +177,7 @@ final class Updater {
             Intent result = new Intent(c, UpdateReceiver.class).setAction(UpdateReceiver.ACTION);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             session.commit(PendingIntent.getBroadcast(c, id, result, flags).getIntentSender());
+            lastCommitAt = System.currentTimeMillis();
         }
     }
 

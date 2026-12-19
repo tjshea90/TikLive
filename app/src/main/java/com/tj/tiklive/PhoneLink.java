@@ -163,6 +163,7 @@ public final class PhoneLink {
 
     /** Ends a request held in {@code handle} now (from any thread; the network close runs on its own short thread). */
     public static void cancel(AtomicReference<HttpURLConnection> handle) {
+        if (handle == null) return;                 // nothing was asked yet
         final HttpURLConnection c = handle.getAndSet(null);
         if (c != null) new Thread(c::disconnect, "cancel").start();
     }

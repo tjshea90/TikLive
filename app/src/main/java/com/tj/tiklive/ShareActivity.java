@@ -21,21 +21,28 @@ public final class ShareActivity extends Activity {
         String text = i == null ? null : i.getStringExtra(Intent.EXTRA_TEXT);
         if (text == null && i != null && i.getData() != null) text = i.getData().toString();
         final String shared = text == null ? "" : text;
-        if (!HelperService.isRunning()) {
-            new Prefs(this).setHelperOn(true);
-            HelperService.start(this);
+        // The owner turned the helper off: it stays off (it is the only way to keep the phone fully at rest).
+        if (!new Prefs(this).helperOn()) {
+            Toast.makeText(this, "The TikLive helper is off. Open TikLive on this phone and turn it on to send lives.", Toast.LENGTH_LONG).show();
+            finish();
+            return;
         }
         Toast.makeText(this, "Sending to the tablet…", Toast.LENGTH_SHORT).show();
+        final android.content.Context app = getApplicationContext();
         Handler main = new Handler(Looper.getMainLooper());
         Thread t = new Thread(() -> {
             String msg;
             try {
+                // Checked first (a short link is followed, so off the main thread): a share with no live in it
+                // starts nothing.
                 String target = TikTokApi.targetFromText(shared);
                 if (target == null || target.isEmpty()) {
                     msg = "That share has no TikTok live in it.";
                 } else {
+                    if (!HelperService.isRunning()) HelperService.start(app);
                     Room r = null;
-                    try { r = TikTokApi.resolve(target); } catch (Exception ignored) { }
+                    // At most 15 s: a slow lookup must not keep the share waiting; the tablet looks it up again anyway.
+                    try { r = TikTokApi.resolve(target, android.os.SystemClock.elapsedRealtime() + 15000); } catch (Exception ignored) { }
                     if (r != null && r.status == 4) {
                         msg = target + " isn't live right now.";      // confirmed ended: do not interrupt the tablet
                     } else {

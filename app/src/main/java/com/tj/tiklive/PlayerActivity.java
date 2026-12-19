@@ -103,11 +103,17 @@ public final class PlayerActivity extends Activity {
     // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
     private BrowseView browse;
     private boolean browseOpen, browseLoading;
-    private TextView chatView;                         // the live's chat (read-only column, about 8 lines)
+    private TextView chatView;                         // the live's chat (read-only column, 8 or 15 lines)
+    private TextView chatState;                        // one grey line: what the phone is doing with the chat
+    private LinearLayout chatBox;
+    private boolean chatBig;
+    private String chatUser = "";                      // whose chat is being read (so a re-resolve doesn't restart it)
+    static final int CHAT_LINES = 8, CHAT_LINES_BIG = 15;
     private Button chatBtn;                            // "💬": send a chat message (only when switched on in Settings)
-    private final java.util.ArrayDeque<String> chatShown = new java.util.ArrayDeque<>();
+    private final java.util.ArrayDeque<CharSequence> chatShown = new java.util.ArrayDeque<>();
     private volatile int chatGen;                      // bumped to stop the chat reader of the live before
     private boolean browseViaBack;            // the grid was opened by Back from a live picked in it: Back again leaves
+    private volatile java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> browseCall;   // the Browse request in flight (cancelled when the topic changes)
     private int browseGen;                    // bumped when the topic changes, so an older answer is dropped
     private int browseFetched;                // rooms the phone has handed out for the grid (More starts here)
     private long browseAt;
@@ -189,17 +195,6 @@ public final class PlayerActivity extends Activity {
         View spacer = new View(this);
         ov.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
 
-        chatView = Ui.text(this, "", 13, Color.WHITE);
-        chatView.setShadowLayer(5, 0, 0, Color.BLACK);
-        chatView.setMaxLines(8);
-        chatView.setEllipsize(TextUtils.TruncateAt.END);
-        chatView.setBackgroundColor(0x44000000);
-        chatView.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
-        chatView.setVisibility(View.GONE);
-        LinearLayout.LayoutParams chlp = new LinearLayout.LayoutParams(Ui.dp(this, 300), ViewGroup.LayoutParams.WRAP_CONTENT);
-        chlp.bottomMargin = Ui.dp(this, 8);
-        ov.addView(chatView, chlp);
-
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         Button browseBtn = Ui.pill(this, "Browse");
@@ -232,6 +227,35 @@ public final class PlayerActivity extends Activity {
         ov.addView(hs);
         overlay = ov;
         root.addView(ov, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // The live's chat, as TikTok shows it: bottom-left over the video, above the buttons. A sibling of the controls,
+        // so hiding them (tap the video) leaves the chat. A line on top says what the phone is doing with the chat, so
+        // an empty chat is never just invisible. Tap the chat for more lines (8 or 15).
+        chatBox = new LinearLayout(this);
+        chatBox.setOrientation(LinearLayout.VERTICAL);
+        chatBox.setBackgroundColor(0x40000000);
+        chatBox.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+        chatState = Ui.text(this, "", 11, 0xFFBBBBBB);
+        chatState.setShadowLayer(4, 0, 0, Color.BLACK);
+        chatState.setMaxLines(1);
+        chatState.setEllipsize(TextUtils.TruncateAt.END);
+        chatView = Ui.text(this, "", 13, Color.WHITE);
+        chatView.setShadowLayer(5, 0, 0, Color.BLACK);
+        chatView.setMaxLines(CHAT_LINES);
+        chatView.setEllipsize(TextUtils.TruncateAt.START);       // the newest lines stay in view
+        chatBox.addView(chatState);
+        chatBox.addView(chatView);
+        chatBox.setVisibility(View.GONE);
+        chatBox.setContentDescription("Live chat. Tap for more lines.");
+        chatBox.setOnClickListener(v -> {
+            chatBig = !chatBig;
+            chatView.setMaxLines(chatBig ? CHAT_LINES_BIG : CHAT_LINES);
+            showChatLines();
+        });
+        FrameLayout.LayoutParams cblp = new FrameLayout.LayoutParams(Ui.dp(this, 230), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+        cblp.leftMargin = Ui.dp(this, 16);
+        cblp.bottomMargin = Ui.dp(this, 76);       // above the pill bar (16 dp padding + a 48 dp pill + a gap)
+        root.addView(chatBox, cblp);
 
         browseBtn.setOnClickListener(v -> openBrowse());
         forYou.setOnClickListener(v -> loadList("feed", ""));
@@ -355,6 +379,13 @@ public final class PlayerActivity extends Activity {
         tellPhone("/sleep");           // TikLive left the screen: the phone closes its TikTok page and rests
         started = false;
         playGen++;
+        // Answers still on their way are dropped (the phone goes to sleep); onStart asks again where needed.
+        listGen++;
+        browseGen++;
+        PhoneLink.cancel(browseCall);
+        loadingMore = false;
+        browseLoading = false;
+        pendingStep = false;
         if (player != null) { player.release(); player = null; }
         main.removeCallbacks(watchdog);
         shareGen++;
@@ -483,7 +514,7 @@ public final class PlayerActivity extends Activity {
         int gen = ++playGen;
         showInfo();
         if (browseOpen) return;                              // the grid is open: nothing plays behind it
-        startChat();
+        if (!r.user.equalsIgnoreCase(chatUser)) stopChat();  // the last live's chat goes at once; this one's starts once known
         if (player == null && started) makePlayer();         // made when first needed, so opening on Browse costs no decoder
         if (player == null) return;
         player.stop();
@@ -546,6 +577,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void startSources(int gen) {
+        startChat();                                        // the creator is known now (a lookup by room id gives the name)
         sources = room.sources(prefs.quality());
         sourceIdx = 0;
         if (sources.isEmpty()) { skip("No stream this tablet can play for " + who(room) + "."); return; }
@@ -662,6 +694,7 @@ public final class PlayerActivity extends Activity {
         loadingMore = false;
         pendingStep = false;
         fetched = 0;
+        filteredRuns = 0;
         fromShare = false;
         autoSkips = 0;
         room = null;
@@ -687,8 +720,8 @@ public final class PlayerActivity extends Activity {
         lastAskAt = SystemClock.elapsedRealtime();
         int n = fetched == 0 ? 3 : 8;      // a small first page, so the first live starts sooner
         String path = kind.equals("search")
-                ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n
-                : "/feed?from=" + fetched + "&n=" + n;
+                ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n + "&quality=" + prefs.quality()
+                : "/feed?from=" + fetched + "&n=" + n + "&quality=" + prefs.quality();
         final int timeout = kind.equals("search") ? 40000 : 35000;     // the phone's search may use up to 32 s
         bg.execute(() -> {
             if (gen != listGen) return;
@@ -714,6 +747,15 @@ public final class PlayerActivity extends Activity {
                 for (Room r : g) if (showMale || prefs.markOf(r.user) != Prefs.MALE) addRoom(r);
                 fetched += g.size();
                 if (g.isEmpty()) endOfList = true;
+                // Pages where every live was hidden (marked ♂, ended or already in the list): ask again, but at most
+                // five times in a row, so a list of only hidden lives can't keep the phone busy for ever.
+                filteredRuns = list.size() == before && !g.isEmpty() ? filteredRuns + 1 : 0;
+                if (filteredRuns >= MAX_FILTERED_RUNS) {
+                    filteredRuns = 0;
+                    pendingStep = false;
+                    if (list.isEmpty() || pos >= list.size() - 1) say("Every live the phone found here is hidden or already shown.\nSwipe up to ask again.");
+                    return;
+                }
                 // The user left the app while this was loading: keep the rooms, but start nothing (no playing, no
                 // further request to the phone). onStart picks up from here.
                 if (!started) { pendingStep = false; return; }
@@ -745,14 +787,18 @@ public final class PlayerActivity extends Activity {
             n += d;
             if (n < 0) { toast("This is the first one."); return; }
             if (n >= list.size()) {
-                if (endOfList) { n = 0; if (list.size() == 1) break; }
+                if (endOfList) n = 0;
                 else { say("Finding more lives…"); fetchMore(listGen, false); pendingStep = true; return; }
             }
             Long dead = deadUntil.get(list.get(n).key());
             if (dead == null || dead < SystemClock.elapsedRealtime()) { found = true; break; }
         }
-        if (!found && autoSkips > 0) {
+        if (!found) {
+            // Every live here failed a moment ago: stop instead of going round again. The next swipe retries them
+            // (their "dead" marks are dropped), so a link that came back works at once.
             autoSkips = 0;
+            for (Room r : list) deadUntil.remove(r.key());
+            if (player != null) player.stop();
             say("None of these are live right now.\nSwipe up to try again.");
             return;
         }
@@ -762,6 +808,8 @@ public final class PlayerActivity extends Activity {
     }
 
     private boolean pendingStep;
+    private int filteredRuns;                   // pages in a row where every live was filtered out
+    static final int MAX_FILTERED_RUNS = 5;
 
     private String phoneProblem(String why) {
         return "Can't reach the phone at " + link.host() + ".\nIs the TikLive helper on, and is this tablet on the phone's hotspot?"
@@ -829,15 +877,21 @@ public final class PlayerActivity extends Activity {
         final boolean all = Topics.ALL.equals(topic);
         browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
-        final String[] meta = {"", ""};            // the phone's reason for an empty list, and "live" when it used the LIVE feed
+        final String[] meta = {"", ""};            // the phone's reason for an empty list, and where a topic's lives came from
+        final int sort = prefs.browseFewest() ? 2 : 1;
+        final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> handle = new java.util.concurrent.atomic.AtomicReference<>();
+        browseCall = handle;
         bg.execute(() -> {
             if (gen != browseGen) return;          // another topic was chosen already: do not spend a worker on this one
             List<Room> got = null;
             String why = "";
             boolean said = false;
             try {
-                got = all ? link.rooms("/feed?from=" + from + "&n=40" + (fresh ? "&keep=1" : ""), 35000, meta)
-                          : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40", 45000, meta);
+                // All: the phone sorts its whole kept list by viewers (not only this page), and each live carries just
+                // the two streams this tablet would try first.
+                String qs = "&quality=" + prefs.quality();
+                got = all ? link.rooms("/feed?from=" + from + "&n=40&keep=1&sort=" + sort + qs, 35000, meta, handle)
+                          : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40" + qs, 45000, meta, handle);
             }
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
@@ -876,11 +930,19 @@ public final class PlayerActivity extends Activity {
                         : "No more lives for " + Topics.label(topic) + " right now.";
                 if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + "." + reason + " Tap All for every live.";
                 if (fresh && all) none = "No lives right now." + reason;
-                if (fresh || !g.isEmpty()) browse.setNote("live".equals(meta[1]) && !g.isEmpty()
-                        ? "TikTok search found none, so these are lives from the LIVE feed whose title or name says " + Topics.label(topic) + "." : "");
+                if (fresh || !g.isEmpty()) browse.setNote(g.isEmpty() ? "" : viaNote(meta[1], Topics.label(topic)));
                 browse.setLoading(false, g.isEmpty() ? none : "");
             });
         });
+    }
+
+    /** Where a topic's lives came from, said plainly (the phone sends "search", "live" or "live-nomatch"). */
+    static String viaNote(String via, String label) {
+        switch (via == null ? "" : via) {
+            case "live": return "TikTok search found none, so these are lives from the LIVE feed whose title, name or tags match " + label + ".";
+            case "live-nomatch": return "No live matched " + label + " right now, so these are the newest lives from the LIVE feed.";
+            default: return "";
+        }
     }
 
     /** The phone's own words, or what to do when the phone's TikLive is older than the tablet's. */
@@ -903,6 +965,7 @@ public final class PlayerActivity extends Activity {
                     if (id == null) { toast("Use letters or numbers (up to 30)."); return; }
                     browse.buildChips();
                     prefs.setBrowseTopic(id);
+                    browse.clear();                    // the last topic's covers must not stay under the new name
                     browse.rebuild();
                     browseTopicChanged();
                 })
@@ -925,6 +988,7 @@ public final class PlayerActivity extends Activity {
     /** Another Browse topic was chosen: forget the load in flight and ask for the new topic's first page. */
     private void browseTopicChanged() {
         browseGen++;
+        PhoneLink.cancel(browseCall);          // the old topic's request stops at once instead of holding a worker
         browseLoading = false;
         browseFetched = 0;
         loadBrowse(true);
@@ -994,48 +1058,114 @@ public final class PlayerActivity extends Activity {
     /** Stops reading chat and clears the column (a different live, the grid, or the app left the screen). */
     private void stopChat() {
         chatGen++;
+        chatUser = "";
         chatShown.clear();
-        if (chatView != null) { chatView.setText(""); chatView.setVisibility(View.GONE); }
+        if (chatView != null) { chatView.setText(""); chatState.setText(""); chatBox.setVisibility(View.GONE); }
+    }
+
+    private static final int[] NICK_COLORS = {0xFFFFD54F, 0xFF80DEEA, 0xFFF48FB1, 0xFFA5D6A7, 0xFFCE93D8, 0xFFFFAB91};
+    static final int CHAT_MAX_CHARS = 70;      // about two lines of the 230 dp column: one long message can't fill it
+
+    /** One chat line: the name in its own colour (the same name keeps its colour), then the text, cut to about 2 lines. */
+    static CharSequence chatLine(String nick, String text) {
+        String t = text.length() > CHAT_MAX_CHARS ? text.substring(0, CHAT_MAX_CHARS - 1) + "…" : text;
+        if (nick.isEmpty()) return t;
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder();
+        b.append(nick);
+        b.setSpan(new android.text.style.ForegroundColorSpan(NICK_COLORS[(nick.hashCode() & 0x7fffffff) % NICK_COLORS.length]),
+                0, nick.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, nick.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.append("  ").append(t);
+        return b;
+    }
+
+    /** What the grey line says for the phone's chat state. */
+    static String chatStateText(String state, int lines) {
+        switch (state) {
+            case "loading": return "Chat: the phone is opening the live…";
+            case "waiting": return lines > 0 ? "Chat" : "Chat: waiting for messages…";
+            case "none": return "Chat: TikTok shows no chat on this live to the phone";
+            case "busy": return "Chat: the phone's page is busy finding lives";
+            case "signin": return "Chat: paused while you sign in on the phone";
+            case "check": return "Chat: TikTok wants a check on the phone";
+            case "link": return "Chat: can't reach the phone";
+            default: return lines > 0 ? "Chat" : "Chat: waiting…";
+        }
+    }
+
+    private void showChatLines() {
+        android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder();
+        int keep = chatBig ? CHAT_LINES_BIG : CHAT_LINES;
+        int skip = Math.max(0, chatShown.size() - keep);
+        for (CharSequence l : chatShown) {
+            if (skip-- > 0) continue;
+            if (b.length() > 0) b.append('\n');
+            b.append(l);
+        }
+        chatView.setText(b);
+        chatView.setVisibility(b.length() == 0 ? View.GONE : View.VISIBLE);
     }
 
     /**
      * Reads the chat of the live that plays: the phone opens the creator's live page and sends the lines it shows.
-     * Whether TikTok shows chat to a signed-out page is not known: with no lines the column stays hidden.
+     * Started once the creator is known (after a lookup), and only after 2.5 s on the live, so a quick swipe past a
+     * live costs the phone no page load. The phone waits up to 10 s for new lines; when the chat is missing or the
+     * phone is busy the tablet asks less often. A new epoch from the phone (its page reloaded) restarts the count.
      */
     private void startChat() {
+        if (!prefs.showChat() || room == null || room.user.isEmpty() || browseOpen || !started || destroyed) { stopChat(); return; }
+        if (room.user.equalsIgnoreCase(chatUser)) return;     // already reading this creator (a reconnect of the stream)
         stopChat();
-        if (!prefs.showChat() || room == null || room.user.isEmpty() || browseOpen || !started || destroyed) return;
         final int gen = chatGen;
         final String user = room.user;
+        chatUser = user;
+        prefs.setLastCreator(user);
+        chatBox.setVisibility(View.VISIBLE);
+        chatState.setText(chatStateText("loading", 0));
         new Thread(() -> {
+            try { Thread.sleep(2500); } catch (InterruptedException e) { return; }
             int since = 0;
+            String epoch = "";
+            int quiet = 0;
             while (gen == chatGen && started && !destroyed) {
+                long wait = 0;
                 try {
                     JSONObject o = link.get("/chat?u=" + Uri.encode(user) + "&since=" + since, 20000);
                     if (gen != chatGen) return;
-                    if (!o.optBoolean("ok")) { Thread.sleep(8000); continue; }
+                    String state = o.optString("state", "");
+                    if (!o.optBoolean("ok")) { state = "check"; wait = 8000; }
+                    String ep = o.optString("epoch", "");
+                    final boolean reset = !ep.equals(epoch);
+                    if (reset) { epoch = ep; since = 0; }
                     since = Math.max(since, o.optInt("seq", since));
+                    final List<CharSequence> add = new ArrayList<>();
                     org.json.JSONArray a = o.optJSONArray("lines");
-                    if (a != null && a.length() > 0) {
-                        final List<String> add = new ArrayList<>();
-                        for (int i = 0; i < a.length(); i++) {
-                            JSONObject l = a.getJSONObject(i);
-                            String n = l.optString("n", ""), t = l.optString("t", "");
-                            add.add(n.isEmpty() ? t : n + ": " + t);
-                        }
-                        main.post(() -> {
-                            if (gen != chatGen) return;
-                            for (String l : add) { chatShown.addLast(l); while (chatShown.size() > 8) chatShown.removeFirst(); }
-                            chatView.setText(TextUtils.join("\n", chatShown));
-                            chatView.setVisibility(View.VISIBLE);
-                        });
+                    if (a != null) for (int i = 0; i < a.length(); i++) {
+                        JSONObject l = a.getJSONObject(i);
+                        String t = l.optString("t", "").trim();
+                        if (!t.isEmpty()) add.add(chatLine(l.optString("n", "").trim(), t));
                     }
-                    if (!o.optBoolean("open", true)) Thread.sleep(4000);   // the phone's page is busy with a list: ask again soon
+                    final String st = state;
+                    main.post(() -> {
+                        if (gen != chatGen) return;
+                        if (reset && !add.isEmpty()) chatShown.clear();
+                        for (CharSequence l : add) { chatShown.addLast(l); while (chatShown.size() > CHAT_LINES_BIG) chatShown.removeFirst(); }
+                        if (!add.isEmpty()) showChatLines();
+                        chatState.setText(chatStateText(st, chatShown.size()));
+                    });
+                    if (add.isEmpty()) quiet++; else quiet = 0;
+                    if ("none".equals(state)) wait = 15000;                          // no chat box on this page: rarely ask again
+                    else if ("busy".equals(state) || "signin".equals(state)) wait = 10000;
+                    else if (!o.optBoolean("open", true)) wait = 4000;               // the phone's page is busy with a list
+                    else if (quiet >= 3) wait = Math.min(8000, 1000L * quiet);       // a quiet chat: the phone already waited 10 s
                 } catch (InterruptedException e) {
                     return;
                 } catch (Exception e) {
-                    try { Thread.sleep(6000); } catch (InterruptedException ie) { return; }
+                    if (gen != chatGen) return;
+                    main.post(() -> { if (gen == chatGen) chatState.setText(chatStateText("link", chatShown.size())); });
+                    wait = 6000;
                 }
+                if (wait > 0) try { Thread.sleep(wait); } catch (InterruptedException ie) { return; }
             }
         }, "chat").start();
     }
@@ -1073,9 +1203,10 @@ public final class PlayerActivity extends Activity {
     private void startShareWatch() {
         final int g = ++shareGen;       // an older watcher still waiting on the phone sees this change and stops
         new Thread(() -> {
+            int since = Math.max(0, shareSeq);       // this watcher's place; the saved one moves only once a share played
             while (started && g == shareGen) {
                 try {
-                    JSONObject o = link.get("/wait?since=" + Math.max(0, shareSeq), 30000);
+                    JSONObject o = link.get("/wait?since=" + since, 30000);
                     if (g != shareGen) return;
                     if (!o.optBoolean("ok", true)) { Thread.sleep(5000); continue; }     // for example a locked phone: no spinning
                     int seq = o.optInt("seq", 0);
@@ -1083,20 +1214,32 @@ public final class PlayerActivity extends Activity {
                     if (pv > myCode && pv > prefs.updatePrompted()) main.post(() -> offerUpdate(pv));
                     boolean first = shareFirst;
                     shareFirst = false;
-                    if (shareSeq < 0) { shareSeq = seq; prefs.setShareSeq(seq); continue; }   // never seen one: only learn where we are
-                    if (seq > shareSeq) {
-                        shareSeq = seq;
-                        prefs.setShareSeq(seq);
+                    if (shareSeq < 0) { shareSeq = since = seq; prefs.setShareSeq(seq); continue; }   // never seen one: only learn where we are
+                    if (seq < since) { shareSeq = since = seq; prefs.setShareSeq(seq); continue; }   // the phone restarted its count
+                    if (seq > since) {
+                        since = seq;
                         JSONObject ro = o.optJSONObject("room");
                         String target = o.optString("target", "");
-                        if (ro == null && target.isEmpty()) continue;    // nothing to play (the phone restarted)
-                        // After the app was closed, only a share from the last 10 minutes is still wanted.
                         int age = o.optInt("age", -1);
-                        if (first && (age < 0 || age > 600)) continue;
+                        // Nothing to play (the phone restarted), or after the app was closed a share older than 10
+                        // minutes: only remember that it was seen.
+                        if ((ro == null && target.isEmpty()) || (first && (age < 0 || age > 600))) {
+                            shareSeq = seq;
+                            prefs.setShareSeq(seq);
+                            continue;
+                        }
                         Room r = ro != null ? Room.fromJson(ro) : new Room();
                         if (r.user.isEmpty() && target.startsWith("@")) r.user = target.substring(1);
                         if (r.roomId.isEmpty() && target.startsWith("#")) r.roomId = target.substring(1);
-                        main.post(() -> playShared(r));
+                        final int played = seq;
+                        main.post(() -> {
+                            // Saved only once it really plays: a share that arrives as the app leaves the screen is
+                            // asked for again (and played, if still under 10 minutes old) when it comes back.
+                            if (g != shareGen || !started || destroyed) return;
+                            playShared(r);
+                            shareSeq = Math.max(shareSeq, played);
+                            prefs.setShareSeq(shareSeq);
+                        });
                     }
                 } catch (Exception e) {
                     if (g != shareGen) return;
@@ -1359,8 +1502,8 @@ public final class PlayerActivity extends Activity {
 
     /** Settings "Chat test": the phone opens the playing creator's live page and says what chat it could read. */
     private void testChat(TextView out) {
-        if (room == null || room.user.isEmpty()) { out.setText("Play a live first, then press this."); return; }
-        final String user = room.user;
+        final String user = room != null && !room.user.isEmpty() ? room.user : prefs.lastCreator();
+        if (user.isEmpty()) { out.setText("Play a live first, then press this."); return; }
         out.setText("The phone is opening @" + user + "'s live page… (about 15 seconds)");
         new Thread(() -> {
             String r;
