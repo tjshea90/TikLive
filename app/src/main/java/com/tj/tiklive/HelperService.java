@@ -97,13 +97,18 @@ public final class HelperService extends Service {
      * long after the last such request ends.
      */
     static final long STRAY_MS = 10_000, BRIEF_MS = 30_000;
-    private final Runnable sleepNow = this::goToSleep;
+    /**
+     * Round 11: the resting state (asleep, briefWake, the tick, the pending sleeps) changes only while holding this. Requests
+     * wake the helper on worker threads while it goes to sleep on the main thread; without it a wake could land between
+     * "asleep" and "no tick" and leave an awake helper with no tick, which then never rests (nor closes its page).
+     */
+    private final Object stateLock = new Object();
+    private final Runnable sleepNow = () -> goToSleep(false);
     private final Runnable briefSleep = new Runnable() {
         @Override public void run() {
             if (!briefWake || running != HelperService.this) return;
             if (active.get() > 0) { main.postDelayed(this, BRIEF_MS); return; }    // never in the middle of an answer
-            Diag.log("nothing more came after TikLive closed on the tablet: the helper rests again");
-            goToSleep();
+            goToSleep(true);
         }
     };
 
@@ -193,7 +198,7 @@ public final class HelperService extends Service {
             bridge.idleCheck();
             if (SystemClock.elapsedRealtime() - lastTablet > NO_TABLET_MS) {
                 Diag.log("no word from the tablet for 3 minutes");
-                goToSleep();
+                goToSleep(false);
                 return;
             }
             update();
@@ -688,21 +693,29 @@ public final class HelperService extends Service {
     private void tabletSeen(String path) {
         long now = SystemClock.elapsedRealtime();
         if (fromTabletInUse(path)) lastTablet = now;
-        if ("/wake".equals(path)) {                     // the case below wakes it (with or without the LIVE page)
-            main.removeCallbacks(sleepNow);
-            lastSleepAsk = -1;
-            return;
-        }
-        long ask = lastSleepAsk;
-        switch (wakeFor(path, asleep, briefWake, ask < 0 ? Long.MAX_VALUE : now - ask)) {
-            case WAKE_FULL: wakeUp(false); break;
-            case WAKE_BRIEF: wakeBriefly(path); break;
-            default:
+        synchronized (stateLock) {
+            if ("/wake".equals(path)) {                 // the case below wakes it (with or without the LIVE page)
+                main.removeCallbacks(sleepNow);
+                lastSleepAsk = -1;
+                return;
+            }
+            long ask = lastSleepAsk;
+            switch (wakeFor(path, asleep, briefWake, ask < 0 ? Long.MAX_VALUE : now - ask)) {
+                case WAKE_FULL: wakeUpLocked(); break;
+                case WAKE_BRIEF: wakeBrieflyLocked(path); break;
+                default:
+            }
         }
     }
 
     /** TikLive opened on the tablet: back to work, and open the LIVE page early so the first lives come quickly. */
     private void wakeUp(boolean preload) {
+        synchronized (stateLock) { wakeUpLocked(); }
+        if (preload && !stopped()) bridge.showLive(false);
+    }
+
+    /** Hold stateLock. */
+    private void wakeUpLocked() {
         boolean was = asleep || briefWake;
         asleep = false;
         if (briefWake) { briefWake = false; main.removeCallbacks(briefSleep); }
@@ -711,15 +724,15 @@ public final class HelperService extends Service {
             main.removeCallbacks(tick);
             main.postDelayed(tick, 60_000);
         }
-        if (preload && !stopped()) bridge.showLive(false);
         main.post(this::update);
     }
 
     /**
      * Round 11: a list or lookup came just after TikLive closed on the tablet (wakeFor): it is answered, and the helper rests
      * again {@link #BRIEF_MS} after the last such request (briefSleep), unless /wake comes. No tick, no notification change.
+     * Hold stateLock.
      */
-    private void wakeBriefly(String path) {
+    private void wakeBrieflyLocked(String path) {
         if (asleep) Diag.log(path + " came just after TikLive closed on the tablet: answered, then the helper rests again");
         asleep = false;
         briefWake = true;
@@ -734,19 +747,26 @@ public final class HelperService extends Service {
                 .put("state", "busy").put("lines", new JSONArray()).toString();
     }
 
-    /** TikLive closed on the tablet: close the TikTok page and let the phone sleep. The listener stays. */
-    private void goToSleep() {
-        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(this::goToSleep); return; }
-        if (asleep || running != this) return;
-        if (bridge.manualBusy()) {                  // the owner is signing in on the phone: not now
-            main.postDelayed(sleepNow, SLEEP_GRACE_MS);
-            return;
+    /**
+     * TikLive closed on the tablet: close the TikTok page and let the phone sleep. The listener stays.
+     * {@code onlyIfBrief} (round 11, briefSleep): only while the helper is still awake just for a request that came after
+     * TikLive closed; a /wake that came meanwhile wins.
+     */
+    private void goToSleep(boolean onlyIfBrief) {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post(() -> goToSleep(onlyIfBrief)); return; }
+        synchronized (stateLock) {
+            if (asleep || running != this || (onlyIfBrief && !briefWake)) return;
+            if (bridge.manualBusy()) {              // the owner is signing in on the phone: not now
+                main.postDelayed(sleepNow, SLEEP_GRACE_MS);
+                return;
+            }
+            if (briefWake) Diag.log("nothing more came after TikLive closed on the tablet: the helper rests again");
+            asleep = true;
+            briefWake = false;
+            main.removeCallbacks(briefSleep);
+            asleepAt = SystemClock.elapsedRealtime();
+            main.removeCallbacks(tick);             // nothing to check while asleep
         }
-        asleep = true;
-        briefWake = false;
-        main.removeCallbacks(briefSleep);
-        asleepAt = SystemClock.elapsedRealtime();
-        main.removeCallbacks(tick);                 // nothing to check while asleep
         stopHarvest();                              // round 11: at once, not at its next ask
         if (!bridge.shown()) bridge.destroy();     // the page stays only while someone looks at it on the phone
         TikTokBridge.saveCookies();                 // round 10: a sleeping phone may be ended by Android: the sign-in is on disk
