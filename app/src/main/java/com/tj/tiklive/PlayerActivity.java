@@ -449,9 +449,15 @@ public final class PlayerActivity extends Activity {
         Updater.activityStarted();
         keepAwake(false);
         if (browseOpen) {
-            browse.onShow();           // the player is made only when something plays (see playRoom)
-            // Back after a while: the grid shows lives that have ended by now, so ask again (as openBrowse does).
-            if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+            if (profileOpen()) {
+                // Round 11 (T19): a profile is over the grid. The grid waits until it closes: no covers loading behind
+                // it, and no list asked of the phone, whose one page the profile uses (and /wake below said p=0).
+                gridWaits = true;
+            } else {
+                browse.onShow();           // the player is made only when something plays (see playRoom)
+                // Back after a while: the grid shows lives that have ended by now, so ask again (as openBrowse does).
+                if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+            }
         } else if (room != null) {
             playRoom(room);
         } else if (!list.isEmpty() && pos < 0) {
@@ -1407,10 +1413,13 @@ public final class PlayerActivity extends Activity {
         playGen++;                                    // a lookup still on its way must not start a stream behind the grid
         main.removeCallbacks(watchdog);
         bufferingSince = 0;
-        dropPlayer(true);                             // frees the decoder while browsing, once the grid is drawn (S1)
         keepAwake(false);                             // the screen may sleep again after a minute
         say("");
         browse.setVisibility(View.VISIBLE);
+        // Frees the decoder while browsing, once the grid is drawn (S1). After setVisibility, which has asked for that
+        // drawing: a message posted before it would run before the drawing, and the grid would wait for the release.
+        dropPlayer(true);
+        gridWaits = false;
         // The busiest topics move to the front (not under a finger). A grid made just now did this already (round 11:
         // the cold start built every chip twice).
         if (!viaBack && !made) { browse.buildChips(); browse.rebuild(); }
@@ -2662,6 +2671,8 @@ public final class PlayerActivity extends Activity {
     // ---------------------------------------------------------------- round 10: profiles, accounts, follow on favorite
 
     private ProfileView profile;
+    /** TikLive came back with a profile over the grid: the grid's reload waits for the profile to close (T19). */
+    private boolean gridWaits;
 
     private boolean profileOpen() { return profile != null && profile.getVisibility() == View.VISIBLE; }
 
@@ -2687,8 +2698,8 @@ public final class PlayerActivity extends Activity {
         if (profile == null) {
             profile = new ProfileView(this, prefs, link, new ProfileView.Listener() {
                 @Override public void onWatchLive(String user) {
+                    if (browseOpen) closeBrowse(false);       // first, so closing the profile does not wake the grid
                     closeProfile(false);
-                    if (browseOpen) closeBrowse(false);
                     doSearch("@" + user);
                 }
                 @Override public void onClose() { closeProfile(true); }
@@ -2718,7 +2729,15 @@ public final class PlayerActivity extends Activity {
         if (profile == null || profile.getVisibility() != View.VISIBLE) return;
         profile.release();
         profile.setVisibility(View.GONE);
-        if (browseOpen && browse != null) { browse.onShow(); return; }    // Browse under it shows again
+        if (browseOpen && browse != null) {                              // Browse under it shows again
+            browse.onShow();
+            // What onStart left for the grid while this profile covered it (T19): the reload of a stale list.
+            if (gridWaits) {
+                gridWaits = false;
+                if (started && (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000)) loadBrowse(true);
+            }
+            return;
+        }
         if (!resume) return;
         if (room != null && started) playRoom(room);
         else say("Tap Browse to pick a live, or LIVE for the feed.");
