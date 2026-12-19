@@ -98,6 +98,20 @@ public final class PlayerActivity extends Activity {
     private boolean reResolved;
     private volatile int playGen;
     private long bufferingSince;
+    private long sourceAt;                  // when the current source started (for the first-frame time in the log)
+    private int rebuffers;                  // stalls after the first frame on this live (logged when it changes)
+
+    /** Buffer sizes (min, max, to start, to restart) for the stream mode: smooth, normal, low delay. */
+    static int[] bufferFor(int mode) {
+        switch (mode) {
+            case 0: return new int[]{2500, 15000, 1000, 2000};
+            case 2: return new int[]{1000, 5000, 500, 800};
+            default: return new int[]{1500, 8000, 700, 1200};
+        }
+    }
+
+    /** How far behind live an HLS stream aims to play, for the stream mode. */
+    private int liveTarget() { int m = prefs.streamMode(); return m == 0 ? 5000 : m == 2 ? 2000 : 3000; }
     private final Map<String, Long> deadUntil = new HashMap<>();
 
     // The Browse grid (most viewers first, with covers). While it is open nothing plays and there is no player.
@@ -430,6 +444,7 @@ public final class PlayerActivity extends Activity {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (!browseOpen && browse != null && level >= TRIM_MEMORY_RUNNING_CRITICAL) browse.release();
+        else if (browse != null && level >= TRIM_MEMORY_RUNNING_LOW) browse.trimCovers();
     }
 
     @Override
@@ -443,8 +458,9 @@ public final class PlayerActivity extends Activity {
 
     private void makePlayer() {
         if (player != null) return;
+        int[] b = bufferFor(prefs.streamMode());
         DefaultLoadControl lc = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(1500, 8000, 700, 1200)
+                .setBufferDurationsMs(b[0], b[1], b[2], b[3])
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
         DefaultRenderersFactory rf = new DefaultRenderersFactory(this).setEnableDecoderFallback(true);
@@ -452,6 +468,7 @@ public final class PlayerActivity extends Activity {
         player.setVideoSurfaceView(surface);
         player.setVolume(prefs.muted() ? 0f : 1f);
         player.setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT);
+        player.setHandleAudioBecomingNoisy(true);           // headphones pulled out: pause instead of blasting the speaker
         player.addListener(new Player.Listener() {
             @Override public void onVideoSizeChanged(VideoSize s) {
                 if (s.width > 0 && s.height > 0) {
@@ -463,19 +480,31 @@ public final class PlayerActivity extends Activity {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
                     if (bufferingSince == 0) bufferingSince = SystemClock.elapsedRealtime();
+                    if (sourceAt == 0) rebuffers++;
                 } else {
                     bufferingSince = 0;
                 }
                 if (state == Player.STATE_READY) say("");
-                if (state == Player.STATE_ENDED) {
+                if (state == Player.STATE_ENDED && room != null) {
+                    // The creator ended the live (other qualities end too): say so, then move on after 3 s.
                     Diag.log("stream ended: " + label());
-                    // Other qualities of an ended live are ended too: go straight to the fresh lookup.
-                    if (!sources.isEmpty()) sourceIdx = sources.size() - 1;
-                    failSource("the stream ended");
+                    main.removeCallbacks(watchdog);
+                    bufferingSince = 0;
+                    final int g = playGen;
+                    final String w = who(room) + " ended the live.";
+                    say(w);
+                    main.postDelayed(() -> { if (g == playGen && started && !browseOpen) skip(w); }, 3000);
                 }
             }
             @Override public void onIsPlayingChanged(boolean p) { keepAwake(p); }
-            @Override public void onRenderedFirstFrame() { autoSkips = 0; say(""); }
+            @Override public void onRenderedFirstFrame() {
+                autoSkips = 0;
+                say("");
+                if (sourceAt > 0) {           // playback stats for tuning the stream modes: how long until the picture came
+                    Diag.log("first frame " + (SystemClock.elapsedRealtime() - sourceAt) + " ms: " + label() + " mode " + prefs.streamMode());
+                    sourceAt = 0;
+                }
+            }
             @Override public void onPlayerError(PlaybackException e) {
                 Diag.log("play error on " + label() + ": " + e.getErrorCodeName() + " " + e.getMessage());
                 failSource(e.getErrorCodeName());
@@ -501,7 +530,7 @@ public final class PlayerActivity extends Activity {
                 .setReadTimeoutMs(10000);
         if (s.hls) {
             MediaItem item = new MediaItem.Builder().setUri(Uri.parse(s.url))
-                    .setLiveConfiguration(new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(3000).build()).build();
+                    .setLiveConfiguration(new MediaItem.LiveConfiguration.Builder().setTargetOffsetMs(liveTarget()).build()).build();
             return new HlsMediaSource.Factory(ds).createMediaSource(item);
         }
         return new ProgressiveMediaSource.Factory(ds).createMediaSource(MediaItem.fromUri(Uri.parse(s.url)));
@@ -546,9 +575,10 @@ public final class PlayerActivity extends Activity {
             main.post(() -> {
                 if (gen != playGen || !started) return;
                 if (f == null) {
-                    if (!phoneSaid && kind.equals("favorites")) {   // the link is down; that says nothing about this creator
+                    if (!phoneSaid) {     // the link is down: that says nothing about this creator (not marked dead)
                         autoSkips = 0;
-                        say(phoneProblem(w) + "\n\nSwipe up to try the next favorite.");
+                        stopChat();
+                        say(phoneProblem(w) + "\n\nSwipe to try again.");
                         return;
                     }
                     skip(phoneSaid ? "The phone says: " + w : phoneProblem(w));
@@ -593,7 +623,8 @@ public final class PlayerActivity extends Activity {
         player.setMediaSource(mediaFor(s));
         player.prepare();
         player.setPlayWhenReady(true);
-        bufferingSince = SystemClock.elapsedRealtime();
+        bufferingSince = sourceAt = SystemClock.elapsedRealtime();
+        if (rebuffers > 0) { Diag.log("stalls on the last source: " + rebuffers); rebuffers = 0; }
         main.removeCallbacks(watchdog);
         main.postDelayed(watchdog, 1000);
     }
@@ -607,6 +638,8 @@ public final class PlayerActivity extends Activity {
             playSource(gen);
         } else if (!reResolved) {
             reResolved = true;
+            main.removeCallbacks(watchdog);
+            bufferingSince = 0;
             player.stop();
             say("Reconnecting " + who(room) + "…");
             room.streams.clear();
@@ -620,12 +653,18 @@ public final class PlayerActivity extends Activity {
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
             if (player == null || room == null) return;
-            long ahead = player.getTotalBufferedDuration();
+            // How far behind live: HLS knows its live offset (minus the offset it aims for); FLV only its buffer.
+            long off = player.isCurrentMediaItemLive() ? player.getCurrentLiveOffset() : C.TIME_UNSET;
+            long ahead = off != C.TIME_UNSET ? off - liveTarget() : player.getTotalBufferedDuration();
             float speed = player.getPlaybackParameters().speed;
             if (player.getPlaybackState() == Player.STATE_READY) {
                 if (ahead > 5000 && speed == 1f) player.setPlaybackParameters(new PlaybackParameters(1.08f));
                 else if (ahead < 2000 && speed != 1f) player.setPlaybackParameters(PlaybackParameters.DEFAULT);
-                if (ahead > 15000) player.seekTo(player.getBufferedPosition() - 2000);
+                // Far behind: jump, but only where the stream can seek (a jump in FLV restarts the download).
+                if (player.isCurrentMediaItemSeekable()) {
+                    if (off != C.TIME_UNSET && ahead > 6000) player.seekToDefaultPosition();
+                    else if (off == C.TIME_UNSET && ahead > 15000) player.seekTo(player.getBufferedPosition() - 2000);
+                }
             }
             if (bufferingSince > 0 && SystemClock.elapsedRealtime() - bufferingSince > STALL_MS) {
                 bufferingSince = 0;
@@ -646,6 +685,9 @@ public final class PlayerActivity extends Activity {
 
     private void skip(String why) {
         Diag.log("skip: " + why);
+        main.removeCallbacks(watchdog);
+        bufferingSince = 0;
+        stopChat();
         if (room != null) markDead(room.key(), 120_000);
         toast(why);
         autoSkips++;
@@ -735,7 +777,7 @@ public final class PlayerActivity extends Activity {
             final String w = why;
             final String problem = said ? "The phone says: " + why : phoneProblem(why);
             main.post(() -> {
-                if (gen != listGen) return;
+                if (gen != listGen || destroyed) return;
                 loadingMore = false;
                 if (g == null) {
                     if (pendingStep) { pendingStep = false; say(problem); }
@@ -1204,6 +1246,7 @@ public final class PlayerActivity extends Activity {
         final int g = ++shareGen;       // an older watcher still waiting on the phone sees this change and stops
         new Thread(() -> {
             int since = Math.max(0, shareSeq);       // this watcher's place; the saved one moves only once a share played
+            int fails = 0;
             while (started && g == shareGen) {
                 try {
                     JSONObject o = link.get("/wait?since=" + since, 30000);
@@ -1241,9 +1284,12 @@ public final class PlayerActivity extends Activity {
                             prefs.setShareSeq(shareSeq);
                         });
                     }
+                    fails = 0;
                 } catch (Exception e) {
                     if (g != shareGen) return;
-                    try { Thread.sleep(5000); } catch (InterruptedException ie) { return; }
+                    // The phone is away (or asleep with its link down): ask less and less often, up to every 30 s.
+                    fails++;
+                    try { Thread.sleep(Math.min(30_000L, 5000L << Math.min(fails - 1, 3))); } catch (InterruptedException ie) { return; }
                 }
             }
         }, "share-watch").start();
@@ -1475,6 +1521,10 @@ public final class PlayerActivity extends Activity {
                 prefs.setShareSeq(-1);
                 shareFirst = true;
                 startShareWatch();
+                PhoneLink.cancel(browseCall);
+                browseGen++;                   // answers from the old address are dropped
+                browseLoading = false;
+                if (list.isEmpty()) { listGen++; loadingMore = false; }
                 if (browseOpen) loadBrowse(true);
                 else if (list.isEmpty()) loadList("feed", "");
             }

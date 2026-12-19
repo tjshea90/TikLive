@@ -26,7 +26,28 @@ final class CoverLoader {
     private static final int MAX_BYTES = 300 * 1024;   // a bigger picture is skipped (the grid shows a coloured box)
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ThreadPoolExecutor worker = new ThreadPoolExecutor(3, 3, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    static final int QUEUE_CAP = 48, SET_CAP = 300;
+    // At most 48 waiting: a fast scroll drops the oldest asks (cells long gone off screen), not the newest.
+    private final ThreadPoolExecutor worker = new ThreadPoolExecutor(3, 3, 10, TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>(QUEUE_CAP), (r, ex) -> {
+                if (ex.isShutdown()) return;
+                Runnable old = ex.getQueue().poll();
+                if (old instanceof Job) forget(((Job) old).url);
+                ex.execute(r);
+            });
+
+    private void forget(String url) { synchronized (failed) { inFlight.remove(url); waiting.remove(url); } }
+
+    /** A queued download, so a dropped one can be forgotten (and asked again when its cell shows). */
+    private static final class Job implements Runnable {
+        final String url;
+        final Runnable body;
+        Job(String url, Runnable body) { this.url = url; this.body = body; }
+        @Override public void run() { body.run(); }
+    }
+    // Addresses being fetched or waiting: a cell bound twice (a rebuild) does not download the same picture twice.
+    private final Set<String> inFlight = new HashSet<>();
+    private final java.util.Map<String, java.lang.ref.WeakReference<ImageView>> waiting = new java.util.HashMap<>();
     // Addresses that will never give a picture (too big, refused, not an image): not asked again on every bind.
     private final Set<String> failed = new HashSet<>();
     // Addresses that failed in a way that may pass (a 5xx, a timeout): given up on after three tries, so a flaky CDN is not asked at every bind.
@@ -51,36 +72,72 @@ final class CoverLoader {
         if (hit != null) { iv.setImageBitmap(hit); return; }
         iv.setImageDrawable(null);                      // the coloured box and letter behind it show meanwhile
         if (url.isEmpty() || closed || paused || !(url.startsWith("https://") || url.startsWith("http://"))) return;
-        synchronized (failed) { if (failed.contains(url)) return; }
+        synchronized (failed) {
+            if (failed.contains(url)) return;
+            if (!inFlight.add(url)) {
+                // Already on its way: when it lands, it is shown in whichever view asks for it now.
+                waiting.put(url, new java.lang.ref.WeakReference<>(iv));
+                return;
+            }
+            if (inFlight.size() > SET_CAP) inFlight.clear();
+        }
         try {
-            worker.execute(() -> {
-                // The cell may have been re-used for another room while this waited in the queue: skip the download.
-                if (closed || paused || !url.equals(iv.getTag())) return;
-                Bitmap b = fetch(url, widthPx);
-                if (b == null || closed) return;
-                cache.put(url, b);
-                main.post(() -> { if (!closed && url.equals(iv.getTag())) iv.setImageBitmap(b); });
-            });
-        } catch (RuntimeException ignored) { /* shut down meanwhile */ }
+            worker.execute(new Job(url, () -> {
+                try {
+                    // The cell may have been re-used for another room while this waited in the queue: skip the download.
+                    if (closed || paused || (!url.equals(iv.getTag()) && !isWaited(url))) return;
+                    Bitmap b = fetch(url, widthPx);
+                    if (b == null || closed) return;
+                    cache.put(url, b);
+                    java.lang.ref.WeakReference<ImageView> w;
+                    synchronized (failed) { w = waiting.remove(url); }
+                    final ImageView other = w == null ? null : w.get();
+                    main.post(() -> {
+                        if (closed) return;
+                        if (url.equals(iv.getTag())) iv.setImageBitmap(b);
+                        if (other != null && other != iv && url.equals(other.getTag())) other.setImageBitmap(b);
+                    });
+                } finally {
+                    synchronized (failed) { inFlight.remove(url); waiting.remove(url); }
+                }
+            }));
+        } catch (RuntimeException e) { synchronized (failed) { inFlight.remove(url); } /* shut down meanwhile */ }
     }
+
+    private boolean isWaited(String url) {
+        synchronized (failed) {
+            java.lang.ref.WeakReference<ImageView> w = waiting.get(url);
+            ImageView v = w == null ? null : w.get();
+            return v != null && url.equals(v.getTag());
+        }
+    }
+
+    /** Memory runs low: half the kept covers go (the ones on screen stay drawn; scrolled-away ones load again). */
+    void trim() { cache.trimToSize(cache.maxSize() / 2); }
 
     void shutdown() {
         closed = true;
         worker.shutdownNow();
         cache.evictAll();
-        synchronized (failed) { failed.clear(); misses.clear(); }
+        synchronized (failed) { failed.clear(); misses.clear(); inFlight.clear(); waiting.clear(); }
     }
 
     private void miss(String url) {
         synchronized (failed) {
             Integer n = misses.get(url);
             int k = n == null ? 1 : n + 1;
+            if (misses.size() >= SET_CAP) misses.clear();      // a long session must not grow these for ever
             misses.put(url, k);
-            if (k >= 3) failed.add(url);
+            if (k >= 3) giveUpLocked(url);
         }
     }
 
-    private void giveUp(String url) { synchronized (failed) { failed.add(url); } }
+    private void giveUp(String url) { synchronized (failed) { giveUpLocked(url); } }
+
+    private void giveUpLocked(String url) {
+        if (failed.size() >= SET_CAP) failed.clear();
+        failed.add(url);
+    }
 
     private Bitmap fetch(String url, int widthPx) {
         HttpURLConnection c = null;
@@ -102,7 +159,8 @@ final class CoverLoader {
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
             if (o.outWidth <= 0 || o.outHeight <= 0) { giveUp(url); return null; }
-            o.inSampleSize = sampleSize(o.outWidth, widthPx);
+            // Covers are about 3:4 (taller than wide): sampled so both sides stay at least the cell's size.
+            o.inSampleSize = sampleSize(o.outWidth, o.outHeight, widthPx, widthPx * 4 / 3);
             o.inJustDecodeBounds = false;
             o.inPreferredConfig = Bitmap.Config.RGB_565;
             Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
@@ -114,6 +172,13 @@ final class CoverLoader {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /** The largest power of two that leaves the picture at least {@code wantW} wide and {@code wantH} high. */
+    static int sampleSize(int width, int height, int wantW, int wantH) {
+        int s = 1;
+        while (wantW > 0 && width / (s * 2) >= wantW && (wantH <= 0 || height / (s * 2) >= wantH)) s *= 2;
+        return s;
     }
 
     /** The largest power of two that still leaves the picture at least {@code want} pixels wide. */

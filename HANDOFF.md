@@ -7,7 +7,7 @@ Release: merge work branch into claude/aihub-access-check-hf4t22, then fast-forw
 Build locally works here: /opt/android-sdk exists; run the Maven relay first (~/.aihub/maven/mvnproxy.py ensure), then
 `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
 Progress (tick as committed): see git log "Round 8 group X" commits.
-- [x] A  - [ ] B  - [ ] C  - [ ] D  - [ ] E  - [ ] tests green  - [ ] released
+- [x] A  - [x] B  - [ ] C  - [ ] D  - [ ] E  - [ ] tests green  - [ ] released
 
 ## State (2026-12-19)
 - Seventh round (see below) is the newest; then the sixth audit.

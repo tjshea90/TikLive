@@ -201,6 +201,9 @@ final class BrowseView extends LinearLayout {
     /** The app left the screen or memory is short: stop the picture work and give back its memory. */
     void release() { if (covers != null) { covers.shutdown(); covers = null; } }
 
+    /** Memory runs low while the grid shows: drop half the kept covers. */
+    void trimCovers() { if (covers != null) covers.trim(); }
+
     boolean isEmpty() { return all.isEmpty(); }
 
     /** The rooms in the order the grid shows them. */
