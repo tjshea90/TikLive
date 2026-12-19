@@ -229,6 +229,34 @@ public class Round10ReviewTest {
         assertTrue(HelperService.MEDIA_STALL_MS >= 15_000 && HelperService.MEDIA_STALL_MS <= 60_000);
     }
 
+    // ---------------------------------------------------------------- M7, L9: the tablet's post viewer
+
+    @Test public void aShortPostIsKeptWholeSoPlayingItAgainFetchesNothing() {
+        assertEquals(17_000, ProfileView.backBufferMs(15));
+        assertEquals(62_000, ProfileView.backBufferMs(60));
+        assertEquals(0, ProfileView.backBufferMs(61));        // longer: not kept (memory), replays are capped instead
+        assertEquals(0, ProfileView.backBufferMs(0));         // TikTok did not say
+        assertEquals(0, ProfileView.backBufferMs(-5));
+        assertTrue(ProfileView.POST_PLAYS >= 1 && ProfileView.POST_PLAYS <= 5);
+    }
+
+    @Test public void aPictureIsReadIntoOneBufferOfItsOwnSize() throws Exception {
+        byte[] src = new byte[100_000];
+        for (int i = 0; i < src.length; i++) src[i] = (byte) i;
+        byte[] got = ProfileView.readCapped(new java.io.ByteArrayInputStream(src), src.length, 1 << 20);
+        assertEquals(src.length, got.length);
+        assertEquals(src[99_999], got[99_999]);
+        got = ProfileView.readCapped(new java.io.ByteArrayInputStream(src), -1, 1 << 20);     // length not said
+        assertEquals(src.length, got.length);
+        got = ProfileView.readCapped(new java.io.ByteArrayInputStream(src), 200_000, 1 << 20);  // the answer ended early
+        assertEquals(src.length, got.length);
+        try { ProfileView.readCapped(new java.io.ByteArrayInputStream(src), 2_000_000, 1 << 20); throw new AssertionError("said too big"); }
+        catch (IllegalStateException expected) { }
+        try { ProfileView.readCapped(new java.io.ByteArrayInputStream(src), -1, 50_000); throw new AssertionError("was too big"); }
+        catch (IllegalStateException expected) { }
+        assertEquals(0, ProfileView.readCapped(new java.io.ByteArrayInputStream(new byte[0]), 0, 10).length);
+    }
+
     @Test public void theHarvestHoldsTheCpuOnlyAroundEachAsk() {
         assertTrue(HelperService.HARVEST_HOLD_MS > 0);
         assertTrue(HelperService.HARVEST_HOLD_MS <= HelperService.HARVEST_STEP_MS);

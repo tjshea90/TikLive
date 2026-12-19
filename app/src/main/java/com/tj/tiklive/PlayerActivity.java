@@ -1745,10 +1745,13 @@ public final class PlayerActivity extends Activity {
     }
 
     private String chatDraft = "";             // a message that did not go out is kept for the next try
+    /** A message is on its way (the phone may take up to a minute): 💬 waits for its answer (review M2). Main thread. */
+    private boolean chatSending;
 
     /** The 💬 button: type a message and send it through the phone's page. */
     private void askChat() {
         if (room == null || room.user.isEmpty()) { toast("Play a live first."); return; }
+        if (chatSending) { toast("Still sending your last message (the phone waits up to a minute for TikTok)…"); return; }
         final String user = room.user;
         final String roomId = room.roomId;
         EditText in = new EditText(this);
@@ -1763,7 +1766,11 @@ public final class PlayerActivity extends Activity {
                 .setPositiveButton("Send", (d, w) -> {
                     final String text = in.getText().toString().trim();
                     if (text.isEmpty()) { chatDraft = ""; return; }
+                    if (chatSending) { toast("Still sending your last message…"); return; }     // a second dialog
+                    chatSending = true;
                     chatDraft = text;                  // kept until the phone says it was sent
+                    // This press's own id: the phone acts on it once, even if the request reaches it twice.
+                    final String press = java.util.UUID.randomUUID().toString();
                     toast("Sending…");
                     new Thread(() -> {
                         String r;
@@ -1771,13 +1778,13 @@ public final class PlayerActivity extends Activity {
                         try {
                             // The room id lets the phone use TikTok's own chat request (round 10); one send per press.
                             JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text)
-                                    + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)), 60000);
+                                    + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)) + "&n=" + press, 60000);
                             sent = o.optBoolean("ok") && "sent".equals(o.optString("result"));
                             r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
                         } catch (Exception e) { r = "Can't reach the phone (" + e.getMessage() + ")."; }
                         final String msg = r + (sent ? "" : " (Your message is kept: tap 💬 to try again.)");
                         final boolean ok = sent;
-                        main.post(() -> { if (ok && text.equals(chatDraft)) chatDraft = ""; toast(msg); });
+                        main.post(() -> { chatSending = false; if (ok && text.equals(chatDraft)) chatDraft = ""; toast(msg); });
                     }, "chat-send").start();
                 })
                 .setNegativeButton("Cancel", null).show();
@@ -2453,16 +2460,19 @@ public final class PlayerActivity extends Activity {
         if (u.isEmpty() || !prefs.followOnFavorite()) return;
         if (!added && !prefs.followedByApp(u)) return;      // followed by hand (or never): left as it is
         toast(added ? "Following @" + u + " on TikTok…" : "Unfollowing @" + u + " on TikTok…");
+        final String press = java.util.UUID.randomUUID().toString();     // the phone acts on this press once
         new Thread(() -> { synchronized (FOLLOW_TURN) {        // two quick presses go one after the other, in order
             String msg;
             try {
-                JSONObject o = link.get("/follow?u=" + Uri.encode(u) + "&on=" + (added ? 1 : 0), 45000);
+                JSONObject o = link.get("/follow?u=" + Uri.encode(u) + "&on=" + (added ? 1 : 0) + "&n=" + press, 45000);
                 if (!o.optBoolean("ok")) msg = phoneSays(o.optString("error"));
                 else {
                     String r = o.optString("result");
                     msg = o.optString("note", r);
-                    if (added && ("following".equals(r) || "requested".equals(r))) prefs.setFollowedByApp(u, true);
-                    if (!added && "not-following".equals(r)) prefs.setFollowedByApp(u, false);
+                    // Only a follow TikLive made of an account positively not followed before is ever undone later
+                    // (review M4): never one the owner may have made by hand, nor one an older phone reports.
+                    if (added && TikTokWeb.followMadeByApp(r)) prefs.setFollowedByApp(u, true);
+                    if (!added && ("not-following".equals(r) || "already".equals(r))) prefs.setFollowedByApp(u, false);
                 }
             } catch (Exception e) { msg = "Can't reach the phone to follow on TikTok (" + e.getMessage() + ")."; }
             Diag.log("follow on favorite @" + u + ": " + msg);

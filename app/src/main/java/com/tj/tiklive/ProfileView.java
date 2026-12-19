@@ -26,6 +26,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 
@@ -103,7 +104,10 @@ final class ProfileView extends FrameLayout {
     private ExoPlayer player;
     private int postIdx = -1, imgIdx;
     private Bitmap shownBitmap;
-    private int viewGen;
+    /** Bumped by every new post or picture; volatile: a queued picture fetch reads it before it starts. */
+    private volatile int viewGen;
+    /** How many times the open post video has played in a row (it waits for a tap after {@link #POST_PLAYS}). */
+    private int plays;
 
     ProfileView(Context c, Prefs prefs, PhoneLink link, Listener listener) {
         super(c);
@@ -256,7 +260,11 @@ final class ProfileView extends FrameLayout {
             if (postIdx + 1 < posts.size()) openPost(postIdx + 1);
             else if (postsMore) { loadMorePosts(); vInfo.setText("Asking the phone for more posts…"); }
         });
-        surface.setOnClickListener(v -> { if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady()); });
+        surface.setOnClickListener(v -> {
+            if (player == null) return;
+            if (player.getPlaybackState() == Player.STATE_ENDED) { plays = 1; player.seekTo(0); player.setPlayWhenReady(true); }
+            else player.setPlayWhenReady(!player.getPlayWhenReady());
+        });
         photo.setOnClickListener(v -> {});        // taps on the picture itself do nothing (the buttons move)
         addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitVideo());
         accountsList.setVisibility(GONE);
@@ -289,6 +297,7 @@ final class ProfileView extends FrameLayout {
         posts.clear();
         cursor = "0";
         postsMore = false;
+        postsLoading = false;           // a more-posts answer still on its way belongs to the last profile (review M6)
         postsAdapter.notifyDataSetChanged();
         header.removeAllViews();
         accountsList.setVisibility(GONE);
@@ -303,6 +312,7 @@ final class ProfileView extends FrameLayout {
         if (viewer.getVisibility() == VISIBLE) { closeViewer(); return; }
         if (profilePane.getVisibility() == VISIBLE && fromAccounts) {
             profileGen++;
+            postsLoading = false;       // its answer is dropped now, so nothing would ever clear it (M6)
             profilePane.setVisibility(GONE);
             accountsList.setVisibility(VISIBLE);
             back.setVisibility(GONE);
@@ -318,6 +328,8 @@ final class ProfileView extends FrameLayout {
         closeViewer();
         usersGen++;
         profileGen++;
+        usersLoading = false;           // answers still on their way are dropped (M6)
+        postsLoading = false;
         if (covers != null) { covers.shutdown(); covers = null; }
         bg.shutdownNow();
         bg = worker();
@@ -328,7 +340,7 @@ final class ProfileView extends FrameLayout {
         super.onWindowVisibilityChanged(visibility);
         // The app left the screen: the video stops (and its phone download with it), pictures stop loading.
         if (visibility != VISIBLE) {
-            if (player != null) { player.release(); player = null; vInfo.setText(postText() + "\n(Stopped. Tap Next post or ✕.)"); }
+            if (player != null) { stopVideo(); vInfo.setText(postText() + "\n(Stopped. Tap Next post or ✕.)"); }
             if (covers != null) covers.pause();
         } else if (covers != null) covers.resume();
     }
@@ -612,17 +624,40 @@ final class ProfileView extends FrameLayout {
         return (p.desc.isEmpty() ? "" : p.desc + "\n") + stats;
     }
 
+    /** A post video plays this many times in a row, then waits for a tap (review M7: no endless downloads or screen). */
+    static final int POST_PLAYS = 3;
+
+    /**
+     * How much of a post video the player keeps behind where it plays: the whole post when it is a minute or shorter
+     * (so playing it again reads nothing more through the phone), none for longer ones (memory: the tablet has 128 MB).
+     * Pure, unit-tested.
+     */
+    static int backBufferMs(int durationSec) {
+        return durationSec > 0 && durationSec <= 60 ? durationSec * 1000 + 2000 : 0;
+    }
+
     private void playVideo(TikTokWeb.Post p) {
         vCount.setText("Loading the video through the phone…");
+        plays = 1;
         if (player == null) {
-            player = new ExoPlayer.Builder(getContext()).build();
+            // Plays once, then again from what it holds (POST_PLAYS times), never a looping re-download through the
+            // phone (ExoPlayer's repeat mode reads the file again on every loop).
+            int back = backBufferMs(p.duration);
+            ExoPlayer.Builder b = new ExoPlayer.Builder(getContext());
+            if (back > 0) b.setLoadControl(new DefaultLoadControl.Builder().setBackBuffer(back, true).build());
+            player = b.build();
             player.setVideoSurfaceView(surface);
-            player.setRepeatMode(Player.REPEAT_MODE_ONE);
             player.setVolume(prefs.muted() ? 0f : 1f);
             player.addListener(new Player.Listener() {
                 @Override public void onPlaybackStateChanged(int state) {
                     if (state == Player.STATE_READY) vCount.setText((postIdx + 1) + " / " + posts.size() + "   (tap to pause)");
+                    else if (state == Player.STATE_ENDED && player != null) {
+                        if (plays < POST_PLAYS) { plays++; player.seekTo(0); player.setPlayWhenReady(true); }
+                        else vCount.setText((postIdx + 1) + " / " + posts.size() + "   (tap to play it again)");
+                    }
                 }
+                // The tablet's screen stays on while a post video plays, and may sleep again once it stops (L10).
+                @Override public void onIsPlayingChanged(boolean playing) { surface.setKeepScreenOn(playing); }
                 @Override public void onVideoSizeChanged(VideoSize s) {
                     if (s.width > 0 && s.height > 0) { videoW = Math.round(s.width * s.pixelWidthHeightRatio); videoH = s.height; fitVideo(); }
                 }
@@ -667,6 +702,7 @@ final class ProfileView extends FrameLayout {
 
     private void stopVideo() {
         if (player != null) { player.release(); player = null; }
+        surface.setKeepScreenOn(false);
     }
 
     private void closeViewer() {
@@ -697,6 +733,7 @@ final class ProfileView extends FrameLayout {
         final int wantW = Math.max(1, getWidth()), wantH = Math.max(1, getHeight());
         final String key = prefs.tabletKey();
         bg.execute(() -> {
+            if (g != viewGen) return;              // a newer picture was asked for meanwhile: this one is not fetched (L9)
             Bitmap b = null;
             String err = "";
             try { b = fetchBitmap(url, key, wantW, wantH); } catch (Exception e) { err = e.getMessage(); }
@@ -713,6 +750,9 @@ final class ProfileView extends FrameLayout {
         });
     }
 
+    /** The most bytes one picture may have (a TikTok photo is well under 1 MB). */
+    static final int MAX_PICTURE_BYTES = 8 * 1024 * 1024;
+
     /** At most 8 MB read; decoded at most screen-sized and at most a million pixels (RGB_565). */
     private static Bitmap fetchBitmap(String url, String key, int wantW, int wantH) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
@@ -724,16 +764,7 @@ final class ProfileView extends FrameLayout {
             int code = c.getResponseCode();
             if (code != 200 && code != 206) throw new IllegalStateException("answer " + code);
             byte[] data;
-            try (InputStream in = c.getInputStream()) {
-                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(256 * 1024);
-                byte[] buf = new byte[16384];
-                int k;
-                while ((k = in.read(buf)) > 0) {
-                    out.write(buf, 0, k);
-                    if (out.size() > 8 * 1024 * 1024) throw new IllegalStateException("too big");
-                }
-                data = out.toByteArray();
-            }
+            try (InputStream in = c.getInputStream()) { data = readCapped(in, c.getContentLengthLong(), MAX_PICTURE_BYTES); }
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
@@ -747,6 +778,34 @@ final class ProfileView extends FrameLayout {
         } finally {
             c.disconnect();
         }
+    }
+
+    /**
+     * All of {@code in}, at most {@code cap} bytes (more throws "too big"). With the length known ({@code len} >= 0) it
+     * is read into one array of exactly that size (no doubling buffer and copy: review L9, the tablet has 128 MB);
+     * otherwise into a growing buffer, still capped. Pure, unit-tested.
+     */
+    static byte[] readCapped(InputStream in, long len, int cap) throws java.io.IOException {
+        if (len > cap) throw new IllegalStateException("too big");
+        if (len >= 0) {
+            byte[] data = new byte[(int) len];
+            int off = 0;
+            while (off < data.length) {
+                int k = in.read(data, off, data.length - off);
+                if (k < 0) break;
+                off += k;
+            }
+            if (off < data.length) return java.util.Arrays.copyOf(data, off);     // the answer ended early
+            return data;
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(64 * 1024);
+        byte[] buf = new byte[16384];
+        int k;
+        while ((k = in.read(buf)) > 0) {
+            if (out.size() + k > cap) throw new IllegalStateException("too big");
+            out.write(buf, 0, k);
+        }
+        return out.toByteArray();
     }
 
     // ---------------------------------------------------------------- rows and cells
