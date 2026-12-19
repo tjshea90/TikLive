@@ -72,8 +72,8 @@ public final class PlayerActivity extends Activity {
     // both threads for the whole life of the screen, also in the background); a new task starts one again.
     private final ExecutorService bg = workers();
 
-    /** The worker pool: two threads at most, each ending after 30 s without work, an unbounded queue as before. */
-    private static ExecutorService workers() {
+    /** The worker pool: two threads at most, each ending after 30 s without work, an unbounded queue as before (unit-tested). */
+    static ExecutorService workers() {
         java.util.concurrent.ThreadPoolExecutor t = new java.util.concurrent.ThreadPoolExecutor(2, 2, 30, java.util.concurrent.TimeUnit.SECONDS,
                 new java.util.concurrent.LinkedBlockingQueue<>());
         t.allowCoreThreadTimeOut(true);
