@@ -420,9 +420,10 @@ public final class TikTokBridge {
                 if (have >= from + n) break;
                 if (have > from && now - start > 8000) break;          // some now beats more later
                 if (captcha) break;                                     // TikTok wants a check: the phone says so
-                boolean onPage = kind.equals(page) && !pool.url.isEmpty();
+                // The page switches on the main thread a moment after load(): give it 3 s before calling it gone.
+                boolean lost = !kind.equals(page) && now - pool.loadedAt > 3000;
                 boolean loading = state.startsWith("loading");
-                boolean sourceDone = !onPage
+                boolean sourceDone = pool.url.isEmpty() || lost
                         || (!loading && now - pool.loadedAt > 6000 && now - Math.max(pool.lastAdd, pool.lastMore) > 4000 && pool.mores >= 2)
                         || now - pool.loadedAt > 18000;
                 if (sourceDone) {
