@@ -611,6 +611,9 @@ public final class PlayerActivity extends Activity {
         watchNetwork(false);
         main.removeCallbacks(feedInfoPoll);
         stopChat();
+        // Round 11: the QR sign-in dialog goes with the screen. Its loop asked the phone every 3 s (and for a new code every
+        // 90 s) for up to 10 minutes even in the background, which kept the phone awake; closing it ends sign-in mode there.
+        if (qrDialog != null) qrDialog.dismiss();
         // TikLive left the screen: the phone closes its TikTok page and rests (after a minute's grace). ✕ on the home
         // screen has already told it to rest at once.
         if (!closedByX) tellPhone("/sleep");
@@ -2249,9 +2252,17 @@ public final class PlayerActivity extends Activity {
                 .setTitle("Sign in with the TikTok app").setView(sv).setPositiveButton("Close", null).create();
         d.setOnDismissListener(di -> {
             open[0] = false;
+            if (qrDialog == d) qrDialog = null;
+            keepAwake(player != null && player.isPlaying());     // the usual screen rule again
             // Sign-in mode ends on the phone either way, so the tablet's lists are served again.
             new Thread(() -> { try { link.get("/loginqr?done=1", 8000); } catch (Exception ignored) { } }, "qr-done").start();
         });
+        // Round 11: the code has to stay on the screen to be scanned, so the screen stays on while it shows (it used to
+        // go dark after the tablet's timeout, and the loop below then went on in the background). If TikLive leaves the
+        // screen anyway, onStop closes this dialog, which ends sign-in mode on the phone and the loop.
+        qrDialog = d;
+        main.removeCallbacks(letSleep);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         d.show();
         new Thread(() -> {
             long nextCode = 0, deadline = SystemClock.elapsedRealtime() + 10 * 60_000L;
@@ -2303,8 +2314,22 @@ public final class PlayerActivity extends Activity {
                     try { Thread.sleep(5000); } catch (InterruptedException ie) { return; }
                 }
             }
+            // Ten minutes and no sign-in (round 11): the phone's sign-in page closes (it rests again) and the tablet's
+            // screen may sleep; the dialog says how to get a new code.
+            if (open[0] && !destroyed && !done[0]) {
+                try { link.get("/loginqr?done=1", 8000); } catch (Exception ignored) { }
+                main.post(() -> {
+                    if (!open[0]) return;
+                    img.setVisibility(View.GONE);
+                    text.setText("This code has run out. Close this and press the button again for a new one.");
+                    keepAwake(player != null && player.isPlaying());
+                });
+            }
         }, "qr-signin").start();
     }
+
+    /** The QR sign-in dialog while it shows (round 11: closed when TikLive leaves the screen, so nothing polls the phone then). */
+    private AlertDialog qrDialog;
 
     /** Settings "Chat test": the phone opens the playing creator's live page and says what chat it could read. */
     private void testChat(TextView out, boolean video) {
