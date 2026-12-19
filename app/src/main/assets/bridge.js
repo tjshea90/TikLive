@@ -193,14 +193,16 @@
   // TikTok-Live-Connector schema (NOT verified against the real page here): push frame payload_type=7 ("msg") and
   // payload=8 (gzip when it starts 1f 8b); the response's messages=1, each {method=1, payload=2}; a
   // "WebcastChatMessage" has user=2 {nickname=3, unique_id=38} and comment=3. Only counters go to the log.
-  var ws = { opened: 0, frames: 0, chat: 0, dom: 0, gz: 0, said: '', sec: 0, inSec: 0 };
+  // last: Date.now() of the last chat line the socket gave (0: none yet); tick: the counters' timer, made with the first socket.
+  var ws = { opened: 0, frames: 0, chat: 0, dom: 0, gz: 0, said: '', sec: 0, inSec: 0, last: 0, tick: 0 };
   function wsSay(force) {
     var t = 'ws opened ' + ws.opened + ', frames ' + ws.frames + ', chat ' + ws.chat + ', dom ' + ws.dom + (ws.gz ? ', gzip skipped ' + ws.gz : '');
     if (t === ws.said && !force) return;
     ws.said = t;
     try { B.wsStats(t); } catch (e) {}
   }
-  setInterval(function () { if (ws.opened) wsSay(false); }, 10000);
+  // Round 11: the counters' 10-s timer starts with the first chat socket (it used to run on every page the phone opened).
+  function wsTick() { if (!ws.tick) ws.tick = setInterval(function () { wsSay(false); }, 10000); }
 
   function pb(buf) {                       // [field, wire, value] triples; value: a number or a byte view
     var out = [], i = 0, n = buf.length;
@@ -239,6 +241,8 @@
     }
     if (!text) return;
     ws.chat++;
+    ws.last = Date.now();
+    domRest();                             // the socket gives the chat: the page's own list is not read meanwhile (round 11)
     try { B.chat(nick || uid, text); } catch (e) {}
   }
 
@@ -292,6 +296,7 @@
           var host = String(url).replace(/^wss?:\/\//, '').split(/[/?]/)[0];
           try { B.note('ws opened ' + host); } catch (e) {}
           wsSay(true);
+          wsTick();
           sock.addEventListener('message', function (e) { wsMessage(e.data); });
         }
       } catch (e) {}
@@ -315,8 +320,22 @@
     return n ? (n.textContent || '').trim() : '';
   }
 
+  // Round 11: while TikTok's chat socket gives the lines (wsChat), the page's own list is not watched or scanned: the same
+  // lines read again from a page that changes all the time (viewer counts, gifts) only cost the phone CPU (Java drops the
+  // copies anyway). The list is read again by itself once the socket has said nothing for 20 s (the 5-s look below).
+  function socketChatting() { return ws.last > 0 && Date.now() - ws.last < 20000; }
+  function domRest() {
+    if (chatObs) { chatObs.disconnect(); chatObs = null; }
+    if (chatTimer) { clearTimeout(chatTimer); chatTimer = 0; }
+  }
+  function domWatchAgain() {
+    if (chatObs || !document.body) return;
+    watch(chatScope && chatScope !== document.body && document.body.contains(chatScope) ? chatScope : document.body);
+  }
+
   function chatScan() {
     chatTimer = 0;
+    if (socketChatting()) { domRest(); return 0; }
     // The list the lines were in is gone (the page moved on): watch the whole page again until lines show up.
     if (chatScope && chatScope !== document.body && !document.body.contains(chatScope)) watch(document.body);
     var els = (chatScope && chatScope !== document.body ? chatScope : document).querySelectorAll(CHAT_SEL), found = 0;
@@ -354,24 +373,30 @@
     if (chatObs) chatObs.disconnect();
     chatScope = node;
     chatObs = new MutationObserver(function () { if (!chatTimer) chatTimer = setTimeout(chatScan, 1500); });
-    chatObs.observe(node, { childList: true, subtree: true, characterData: true });
+    // Round 11: text changes are watched on the chat list only (a row the page re-uses for a newer message); on the whole
+    // page they fire for every viewer count and timer, and new rows are new elements anyway.
+    chatObs.observe(node, node === document.body ? { childList: true, subtree: true }
+      : { childList: true, subtree: true, characterData: true });
   }
 
   function chatStart() {
     if (!chatSeen) chatSeen = new WeakMap();
-    if (!chatObs && document.body) watch(document.body);
+    if (!socketChatting()) domWatchAgain();
     chatScan();
     // A look every 5 s as well (a list that swaps whole rows can slip past the observer); it ends when the page leaves the live.
+    // While the socket gives the chat it only checks that (round 11), and watches the list again once the socket is quiet.
     if (!chatPoll) chatPoll = setInterval(function () {
       if (!/\/@[^/]+\/live/.test(location.pathname)) { clearInterval(chatPoll); chatPoll = 0; return; }
-      try { chatScan(); } catch (e) {}
+      if (socketChatting()) return;
+      try { domWatchAgain(); chatScan(); } catch (e) {}
     }, 5000);
     // Nothing found: say so (the tablet shows "this live shows no chat"), and once which chat-like names the page
     // uses (names only, never message text), so the selectors above can be fixed from the phone's log.
     if (!chatLoggedZero && !document.querySelector(CHAT_SEL)) {
       chatLoggedZero = true;
       setTimeout(function () {
-        if (document.querySelector(CHAT_SEL)) return;
+        // The socket gives the chat (round 11): the page's list is not needed, so it is neither "no chat" nor a selector to fix.
+        if (ws.chat || document.querySelector(CHAT_SEL)) return;
         try { B.chatState('none'); } catch (e) {}
         var tokens = [], els = document.querySelectorAll('[class*="hat"], [data-e2e*="hat"], [class*="omment"], [data-e2e*="omment"]');
         for (var i = 0; i < els.length && i < 400 && tokens.length < 6; i++) {
@@ -637,11 +662,14 @@
   };
 
   // Ask the page for more: scroll down and press the down arrow (the LIVE page moves to the next live on it).
-  window.__tlMore = function () {
+  // switchLive 0 (round 11, the phone replays TikTok's feed itself and the last ask brought new lives): scrolling only, the
+  // page stays on its live (moving loads a whole room: its data, its chat socket, a player). Search pages call it bare.
+  window.__tlMore = function (switchLive) {
     try {
       window.scrollTo(0, document.body.scrollHeight);
       var els = document.querySelectorAll('[class*="feed"], [class*="Feed"], [data-e2e*="feed"], main');
       for (var i = 0; i < els.length; i++) { try { els[i].scrollTop = els[i].scrollHeight; } catch (e) {} }
+      if (switchLive === 0 || switchLive === false) return;
       var ev = { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40, bubbles: true };
       document.dispatchEvent(new KeyboardEvent('keydown', ev));
       (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', ev));

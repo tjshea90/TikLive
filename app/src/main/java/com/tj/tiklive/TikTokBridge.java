@@ -61,7 +61,12 @@ public final class TikTokBridge {
     static final String QR_URL = "https://www.tiktok.com/login/qrcode";
     /** A phone browser's name for the sign-in page only (TikTok's phone sign-in page is simpler and has the email form). */
     static final String MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-    private static final long IDLE_MS = 5 * 60 * 1000L;
+    /**
+     * A page nobody used for this long is closed (round 11: 2 minutes, was 5). A hidden TikTok page keeps running its own
+     * code, sockets and requests; a Browse "All" first page loads the LIVE page again anyway, so an idle page mostly served
+     * later pages, a chat reopened or a profile's next posts, which now load it again after 2 idle minutes (a few seconds).
+     */
+    static final long IDLE_MS = 2 * 60 * 1000L;
     /** Kept lists (Browse) drop a live the helper has not seen for this long: most of them have ended by then. */
     static final long KEEP_MS = 30 * 60 * 1000L;
     /** No list grows past this many lives (memory on the phone, and the tablet's grid); a full list drops its oldest. */
@@ -167,6 +172,7 @@ public final class TikTokBridge {
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     private void ensureWeb() {
         if (web != null) return;
+        webMade = true;
         web = new WebView(app);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -310,6 +316,7 @@ public final class TikTokBridge {
     @SuppressLint("SetJavaScriptEnabled")
     private boolean openPopup(WebView parentView, Message m) {
         if (!(parentView.getParent() instanceof ViewGroup) || popups.size() >= 3) return false;
+        webMade = true;
         final WebView pop = new WebView(parentView.getContext());
         WebSettings s = pop.getSettings();
         s.setJavaScriptEnabled(true);
@@ -426,7 +433,7 @@ public final class TikTokBridge {
     private void load(String kind, String url) {
         runOnMain(() -> {
             ensureWeb();
-            synchronized (lock) { page = kind; srcLogged.clear(); }
+            synchronized (lock) { page = kind; srcLogged.clear(); feedAtLastMore = -1; }
             mediaBlocked.set(0);
             state = "loading " + kind;
             Diag.log("helper opens " + TikTokBridge.shortUrl(url));
@@ -468,9 +475,9 @@ public final class TikTokBridge {
     }
 
     /**
-     * Called every minute by the helper service: a page left open for 5 minutes is closed to save battery. The
-     * WebView is destroyed, not just blanked, so its renderer process and memory go too; the next request builds
-     * a fresh one (a few seconds).
+     * Called every minute by the helper service: a page nobody used for {@link #IDLE_MS} (2 minutes) is closed to save
+     * battery. The WebView is destroyed, not just blanked, so its renderer process and memory go too; the next request
+     * builds a fresh one (a few seconds).
      */
     public void idleCheck() {
         boolean idle;
@@ -478,7 +485,7 @@ public final class TikTokBridge {
         if (!idle) return;
         runOnMain(() -> {
             if (web == null || web.getParent() != null) return;   // being looked at
-            Diag.log("helper page closed after 5 idle minutes");
+            Diag.log("helper page closed after " + IDLE_MS / 60_000 + " idle minutes");
             destroy();
         });
     }
@@ -662,14 +669,24 @@ public final class TikTokBridge {
     /** True while the page is on the phone's screen (Show TikTok page). */
     public boolean shown() { return web != null && web.getParent() != null; }
 
+    /** Round 11: a page is open (or opening) on the phone, from any thread. */
+    public boolean pageOpen() { synchronized (lock) { return !page.isEmpty(); } }
+
     /**
      * Writes the page's cookies (the TikTok sign-in) to disk now. WebView saves them by itself only every so often, so
      * a process that ends soon after TikTok renewed them (an update, Android ending the helper) could lose the newest
      * ones and come back signed out. Cheap (a small file write); called whenever the page or the process may end.
+     * <p>Round 11: only once a page was made in this process ({@link #webMade}). Cookies change only through a page (and
+     * Sign out, which saves them itself), so a process that never made one has nothing unsaved, and getting the cookie
+     * store would load the whole WebView engine into it for nothing (at the helper's sleep, its stop, before an update).
      */
     public static void saveCookies() {
+        if (!webMade) return;
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
     }
+
+    /** Round 11: a WebView (the helper's page or a sign-in window) was made in this process, so its cookies may have changed. */
+    private static volatile boolean webMade;
 
     public void destroy() {
         saveCookies();                 // round 10: the sign-in survives the page, an update and the process
@@ -704,14 +721,56 @@ public final class TikTokBridge {
      * kept ones), asks it for a few more pages when sorting by viewers (so the top is the top of more lives), then
      * hands out a fixed snapshot page by page; later pages add what the page finds next, sorted among themselves.
      */
-    public List<Room> browseAll(int from, int n, long waitMs, int sort) {
+    public List<Room> browseAll(int from, int n, long waitMs, int sort) { return browseAll(from, n, waitMs, sort, true); }
+
+    /** A first page asked again within this long of a fresh one, with only the order changed, is a re-sort (round 11). */
+    static final long RESORT_MS = 5 * 60_000L;
+    // The last fresh first page of Browse "All" (the LIVE page loaded for it): its order and when (-1: none since the
+    // helper woke). Hold lock.
+    private int firstSort = SORT_NONE;
+    private long firstAt = -1;
+
+    /**
+     * Round 11: whether a Browse "All" first page asked in order {@code sort} only re-orders the last fresh one (asked in
+     * {@code lastSort} at {@code lastAt}, -1 for none): the owner switched ▼ Most / ▲ Fewest within {@link #RESORT_MS}. The
+     * same order again (⟳, coming back to Browse) is not: that reloads. Pure, unit-tested.
+     */
+    static boolean resortOnly(int lastSort, long lastAt, int sort, long now) {
+        return lastAt >= 0 && sort != SORT_NONE && sort != lastSort && now >= lastAt && now - lastAt < RESORT_MS;
+    }
+
+    /**
+     * {@code warm}: false skips the "Top now" warm-up (round 11: the tablet's grid is empty and nothing was kept, so the
+     * first lives go as soon as the page has them; the harvest keeps finding more).
+     */
+    public List<Room> browseAll(int from, int n, long waitMs, int sort, boolean warm) {
         enter();
         try {
             long t0 = SystemClock.elapsedRealtime();
             if (from == 0) {
+                List<Room> resorted = null;
+                synchronized (lock) {
+                    // Round 11: ▼ Most / ▲ Fewest switched a moment after a fresh list: the same lives in the new order at once,
+                    // from what the phone holds (it used to reload the LIVE page and wait 20-26 s only to re-order them).
+                    if (resortOnly(firstSort, firstAt, sort, t0)) {
+                        prune(feed, t0);
+                        List<Room> l = liveOnly(feed.values());
+                        if (l.size() >= n) {
+                            sortRooms(l, sort);
+                            snap = l;
+                            firstSort = sort;               // firstAt stays: switching back and forth never makes it newer
+                            resorted = sub(snap, 0, n);
+                        }
+                    }
+                }
+                if (resorted != null) {
+                    why.set("");
+                    Diag.log("Browse order switched: " + feedSize() + " lives re-ordered, no page load");
+                    return resorted;
+                }
                 feedInner(0, n, Math.min(waitMs, 20000), true, true);
                 // "Top now": a few more pages before ranking, within the time the tablet waits.
-                if (sort != SORT_NONE && !"taken".equals(lastWhy())) {
+                if (warm && sort != SORT_NONE && !"taken".equals(lastWhy())) {
                     for (int round = 0; round < 4; round++) {
                         long left = waitMs - (SystemClock.elapsedRealtime() - t0);
                         if (left < 4000 || Thread.currentThread().isInterrupted()) break;
@@ -723,22 +782,17 @@ public final class TikTokBridge {
                 synchronized (lock) {
                     snap = liveOnly(feed.values());
                     sortRooms(snap, sort);
+                    if (lastWhy().isEmpty() && !snap.isEmpty()) { firstSort = sort; firstAt = t0; }
                 }
             } else {
-                boolean need;
-                synchronized (lock) { need = snap == null || from + n > snap.size(); }
-                if (need) {
-                    feedInner(feedSize(), n, waitMs, true, false);
-                    synchronized (lock) {
-                        if (snap == null) snap = new ArrayList<>();
-                        Set<String> have = new HashSet<>();
-                        for (Room r : snap) have.add(r.key());
-                        List<Room> add = new ArrayList<>();
-                        for (Room r : feed.values()) if (r.isLive() && !have.contains(r.key())) add.add(r);
-                        sortRooms(add, sort);
-                        snap.addAll(add);
-                    }
+                synchronized (lock) {
+                    // Round 11: the lives the phone found meanwhile (the harvest) join the list first, in the same order
+                    // rule; the page is asked for more only when they are not enough (that took 6-26 s every time).
+                    snap = extendSnap(snap, feed.values(), sort);
+                    if (from + n <= snap.size()) return sub(snap, from, n);
                 }
+                feedInner(feedSize(), n, waitMs, true, false);
+                synchronized (lock) { snap = extendSnap(snap, feed.values(), sort); }
             }
             synchronized (lock) { return sub(snap, from, n); }
         } finally { leave(); }
@@ -909,17 +963,33 @@ public final class TikTokBridge {
         return null;
     }
 
+    // The feed's size at the last "more" ask on this page (-1: none yet since the page loaded). Hold lock.
+    private int feedAtLastMore = -1;
+
+    /**
+     * Round 11: whether a "more" ask also moves the LIVE page to its next live (ArrowDown, the next button). That loads a
+     * whole room on the hidden page (its data, its chat socket, a player whose video is blocked), so it is done only when
+     * the feed replay cannot be made ({@code replay} false: no address or cursor yet, TikTok asked to slow down) or the
+     * last ask brought no new lives ({@code grew} false); otherwise the page is only scrolled. Pure, unit-tested.
+     */
+    static boolean moreSwitches(boolean replay, boolean grew) { return !replay || !grew; }
+
     private void more() {
-        js("window.__tlMore && window.__tlMore()");
-        if (backoffActive()) return;                                        // TikTok said no a moment ago: scrolling only
-        String next;
+        String next = null;
+        boolean grew;
         synchronized (lock) {
-            if (lastFeedUrl.isEmpty() || !feedHasMore) return;
-            next = nextFeedUrl(lastFeedUrl, feedCursor);
-            // The same address again would only bring the same lives back: wait for a new cursor from TikTok.
-            if (next.equals(lastReplay)) return;
-            lastReplay = next;
+            int size = feed.size();
+            grew = size > feedAtLastMore;
+            feedAtLastMore = size;
+            // TikTok said no a moment ago: no replay (the page may still scroll).
+            if (!backoff.active(SystemClock.elapsedRealtime()) && !lastFeedUrl.isEmpty() && feedHasMore) {
+                String nx = nextFeedUrl(lastFeedUrl, feedCursor);
+                // The same address again would only bring the same lives back: wait for a new cursor from TikTok.
+                if (!nx.equals(lastReplay)) { next = nx; lastReplay = nx; }
+            }
         }
+        js("window.__tlMore && window.__tlMore(" + (moreSwitches(next != null, grew) ? "1" : "0") + ")");
+        if (next == null) return;
         String id = Integer.toString(ids.incrementAndGet());
         js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(next) + ")");
     }
@@ -1205,6 +1275,7 @@ public final class TikTokBridge {
             usersFound.clear();
             usersQ = "";
             apiReplies.clear();
+            firstAt = -1;               // round 11: a new browsing session starts with a fresh list (no re-sort of old ones)
             int extra = feed.size() - 200;
             if (extra > 0) {
                 List<Room> l = new ArrayList<>(feed.values());
@@ -1251,11 +1322,41 @@ public final class TikTokBridge {
      */
     public List<ChatLine> chat(String user, int since, long waitMs, ChatState out) { return chat(user, since, -1, waitMs, out); }
 
+    public List<ChatLine> chat(String user, int since, int tabletEpoch, long waitMs, ChatState out) {
+        return chat(user, since, tabletEpoch, waitMs, out, 0);
+    }
+
+    /** The tablet's chat poll is answered at most this often (round 11, see {@link #chatHoldMs}). */
+    static final long CHAT_GAP_MS = 1000;
+    // When the last chat poll with lines was answered, and on which numbering (hold lock): the gap counts on one page only.
+    private long chatAnsweredAt = -1;
+    private int chatAnsweredEpoch;
+
+    /**
+     * Round 11: how long a chat answer that has lines waits, so answers to the tablet's poll are at least {@code gapMs}
+     * apart (never past {@code end}); {@code lastAt} -1: none yet. The tablet asks again the moment an answer comes, so in a
+     * busy live every line was a request of its own (several a second: a connection, a worker, a wake-lock call each).
+     * Lines that come meanwhile go in the same answer. Pure, unit-tested.
+     */
+    static long chatHoldMs(long lastAt, long now, long end, long gapMs) {
+        if (lastAt < 0 || gapMs <= 0) return 0;
+        return Math.max(0, Math.min(lastAt + gapMs, end) - now);
+    }
+
+    /** Round 11: the chat numbers now, with no page work (a chat poll that reached a resting helper is told "busy"). */
+    public ChatState chatIdle() {
+        ChatState s = new ChatState();
+        synchronized (lock) { s.seq = chatSeq; s.epoch = chatEpoch; }
+        s.state = "busy";
+        return s;
+    }
+
     /**
      * {@code tabletEpoch}: the numbering {@code since} belongs to (-1: not said, an older tablet). When it is not this
      * page's numbering, {@code since} means nothing here, so the held history is sent from the start.
+     * {@code minGapMs}: the tablet's poll (round 11): answers that have lines are at least this far apart on one page.
      */
-    public List<ChatLine> chat(String user, int since, int tabletEpoch, long waitMs, ChatState out) {
+    public List<ChatLine> chat(String user, int since, int tabletEpoch, long waitMs, ChatState out, long minGapMs) {
         boolean open;
         synchronized (lock) {
             lastUse = SystemClock.elapsedRealtime();      // chat polling keeps the page from idling out
@@ -1280,8 +1381,18 @@ public final class TikTokBridge {
             while (chatSeq == from && ep == chatEpoch && job == my && SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
                 try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
             }
+            // Round 11: lines are here, but the last answer on this page went less than minGapMs ago: the rest of that time
+            // gathers more lines into this answer (a page that changes or a request that takes the page answers at once).
+            if (minGapMs > 0 && chatSeq != from && ep == chatEpoch && chatAnsweredEpoch == ep) {
+                long hold;
+                while ((hold = chatHoldMs(chatAnsweredAt, SystemClock.elapsedRealtime(), end, minGapMs)) > 0
+                        && ep == chatEpoch && job == my && !Thread.currentThread().isInterrupted()) {
+                    try { lock.wait(hold); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                }
+            }
             List<ChatLine> res = new ArrayList<>();
             for (ChatLine l : chatLines) if (l.seq > from) res.add(l);
+            if (minGapMs > 0 && !res.isEmpty()) { chatAnsweredAt = SystemClock.elapsedRealtime(); chatAnsweredEpoch = chatEpoch; }
             out.seq = chatSeq;
             out.epoch = chatEpoch;
             out.open = ("user:" + user).equals(page);
