@@ -12,6 +12,9 @@
     if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
     if (o.stream_url && typeof o.stream_url === 'object') return true;
     if (o.liveRoom && o.user && typeof o.liveRoom === 'object') return true;
+    // A room without stream addresses (some search and live_info shapes): an owner, a room id and a viewer count or
+    // title. The tablet looks its streams up when it plays it.
+    if (o.owner && typeof o.owner === 'object' && (o.id_str || o.id) && (o.user_count !== undefined || typeof o.title === 'string')) return true;
     return false;
   }
 
@@ -19,7 +22,7 @@
     if (o === null || o === undefined || depth > 14 || out.length >= 80) return;
     if (typeof o === 'string') {
       // Search answers carry each room as a JSON string (live_info.raw_data).
-      if (o.length > 200 && o.charAt(0) === '{' && o.indexOf('stream_url') > 0) {
+      if (o.length > 200 && o.charAt(0) === '{' && (o.indexOf('stream_url') > 0 || o.indexOf('"owner"') > 0)) {
         try { walk(JSON.parse(o), depth + 1, out); } catch (e) {}
       }
       return;
@@ -63,7 +66,7 @@
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return;
     var feed = isFeed(src);
-    if (!feed && text.indexOf('stream_url') < 0 && text.indexOf('liveRoom') < 0) return;
+    if (!feed && text.indexOf('stream_url') < 0 && text.indexOf('liveRoom') < 0 && text.indexOf('user_count') < 0) return;
     var j;
     try { j = JSON.parse(text); } catch (e) { return; }
     if (feed) feedPage(j, src);
@@ -108,8 +111,12 @@
 
 
   // ---- live chat, read from the page's own chat list (the page decides what it shows signed out or signed in) ----
-  var CHAT_SEL = '[data-e2e="chat-message"], [data-e2e*="chat-message"], [class*="DivChatMessage"], [class*="ChatMessage"], [class*="chat-message"]';
-  var chatSeen = null, chatTimer = 0, chatObs = null, chatLoggedZero = false;
+  // The selectors are guesses (TikTok's real chat DOM was never seen from here). With none matching, the phone log gets
+  // the chat-like class / data-e2e NAMES on the page (never message text), so they can be pinned next round.
+  var CHAT_SEL = '[data-e2e="chat-message"], [data-e2e*="chat-message"], [data-e2e*="chat-item"], [data-e2e*="comment-item"], '
+    + '[class*="DivChatMessage"], [class*="ChatMessage"], [class*="chat-message"], [class*="ChatItem"], [class*="CommentItem"], '
+    + '[class*="Chat"][class*="Item"]';
+  var chatSeen = null, chatTimer = 0, chatObs = null, chatScope = null, chatLoggedZero = false, chatSaidFound = false;
 
   function chatText(el, q) {
     var n = el.querySelector(q);
@@ -118,37 +125,56 @@
 
   function chatScan() {
     chatTimer = 0;
-    var els = document.querySelectorAll(CHAT_SEL), found = 0;
+    // The list the lines were in is gone (the page moved on): watch the whole page again until lines show up.
+    if (chatScope && chatScope !== document.body && !document.body.contains(chatScope)) watch(document.body);
+    var els = (chatScope && chatScope !== document.body ? chatScope : document).querySelectorAll(CHAT_SEL), found = 0;
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (chatSeen.has(el)) continue;
-      // The same line can match through a parent: take the innermost match only.
+      // The same line can match through a parent: take the innermost match only. Never the box one types in.
       if (el.querySelector(CHAT_SEL)) continue;
-      chatSeen.add(el);
+      if (el.isContentEditable || el.querySelector('[contenteditable="true"], input, textarea')) continue;
       var nick = chatText(el, '[data-e2e*="name"], [data-e2e*="nick"], [class*="Nickname"], [class*="UserName"], [class*="nickname"]');
-      var body = chatText(el, '[data-e2e*="content"], [data-e2e*="comment"], [class*="Content"], [class*="Comment"], [class*="comment"]');
+      var body = chatText(el, '[data-e2e*="content"], [data-e2e*="comment-text"], [class*="Content"], [class*="Comment"], [class*="comment"]');
       var all = (el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!body) body = nick && all.indexOf(nick) === 0 ? all.slice(nick.length).replace(/^[\s:：-]+/, '') : all;
-      if (body) { found++; try { B.chat(nick, body); } catch (e) {} }
+      if (!body) body = nick && all.indexOf(nick) === 0 ? all.slice(nick.length).replace(/^[\s:\uFF1A-]+/, '') : all;
+      // Seen only once it had text: a line whose text fills in a moment later is read then, not lost.
+      if (!body) continue;
+      chatSeen.add(el);
+      found++;
+      try { B.chat(nick, body); } catch (e) {}
+    }
+    if (found && !chatSaidFound) {
+      chatSaidFound = true;
+      try { B.chatState('found'); } catch (e) {}
+      // Watch only the list the lines are in from now on (a whole TikTok page changes all the time).
+      var p = els.length ? els[els.length - 1].parentElement : null;
+      if (p) watch(p);
     }
     return found;
   }
 
+  function watch(node) {
+    if (!node) return;
+    if (chatObs) chatObs.disconnect();
+    chatScope = node;
+    chatObs = new MutationObserver(function () { if (!chatTimer) chatTimer = setTimeout(chatScan, 1500); });
+    chatObs.observe(node, { childList: true, subtree: true });
+  }
+
   function chatStart() {
     if (!chatSeen) chatSeen = new WeakSet();
-    if (!chatObs && document.body) {
-      chatObs = new MutationObserver(function () { if (!chatTimer) chatTimer = setTimeout(chatScan, 700); });
-      chatObs.observe(document.body, { childList: true, subtree: true });
-    }
+    if (!chatObs && document.body) watch(document.body);
     chatScan();
-    // Nothing found: say once which chat-like names the page uses (names only, never message text), so the
-    // selectors above can be fixed from the phone's log.
+    // Nothing found: say so (the tablet shows "this live shows no chat"), and once which chat-like names the page
+    // uses (names only, never message text), so the selectors above can be fixed from the phone's log.
     if (!chatLoggedZero && !document.querySelector(CHAT_SEL)) {
       chatLoggedZero = true;
       setTimeout(function () {
         if (document.querySelector(CHAT_SEL)) return;
-        var tokens = [], els = document.querySelectorAll('[class*="hat"], [data-e2e*="hat"], [class*="omment"]');
-        for (var i = 0; i < els.length && i < 400 && tokens.length < 4; i++) {
+        try { B.chatState('none'); } catch (e) {}
+        var tokens = [], els = document.querySelectorAll('[class*="hat"], [data-e2e*="hat"], [class*="omment"], [data-e2e*="omment"]');
+        for (var i = 0; i < els.length && i < 400 && tokens.length < 6; i++) {
           var e2e = els[i].getAttribute('data-e2e') || '';
           var cn = typeof els[i].className === 'string' ? els[i].className : (els[i].className && els[i].className.baseVal) || '';
           var m = cn.split(/\s+/).filter(function (c) { return /hat|omment/.test(c); }).slice(0, 2).join(' ');
@@ -160,19 +186,28 @@
     }
   }
 
-  // Sends a chat message through the page's own chat box (only works when the phone is signed in on its page).
+  // Sends a chat message through the page's own chat box (only works when the phone is signed in on its page), and
+  // says what happened: sent (the box emptied), typed (typed, but the box did not empty), no-box, not-signed-in.
   window.__tlSay = function (text) {
+    function say(r) { try { B.sayResult(r); } catch (e) {} }
     try {
-      var box = document.querySelector('[data-e2e="comment-input"] [contenteditable], [data-e2e*="chat-input"], [data-e2e*="comment-input"], div[contenteditable="true"], textarea, input[type="text"]');
-      if (!box) { B.note('chat send: no chat box on the page (is the phone signed in?)'); return; }
+      var box = document.querySelector('[data-e2e="comment-input"] [contenteditable], [data-e2e*="chat-input"] [contenteditable], [data-e2e*="chat-input"], [data-e2e*="comment-input"], div[contenteditable="true"], textarea');
+      if (!box) {
+        var login = document.querySelector('[data-e2e="top-login-button"], [data-e2e*="login-button"], a[href*="/login"]');
+        say(login ? 'not-signed-in' : 'no-box');
+        return;
+      }
       box.focus();
       if (box.isContentEditable) { document.execCommand('selectAll', false, null); document.execCommand('insertText', false, text); }
       else { var set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value'); if (set && set.set) set.set.call(box, text); else box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); }
       var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
       box.dispatchEvent(new KeyboardEvent('keydown', ev));
       box.dispatchEvent(new KeyboardEvent('keyup', ev));
-      B.note('chat send: tried');
-    } catch (e) { try { B.note('chat send failed: ' + e); } catch (e2) {} }
+      setTimeout(function () {
+        var left = box.isContentEditable ? (box.textContent || '') : (box.value || '');
+        say(left.trim() === '' ? 'sent' : 'typed');
+      }, 900);
+    } catch (e) { say('failed'); }
   };
 
   // Data baked into the page, and whether TikTok is showing a "verify you are human" check.

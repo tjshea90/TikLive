@@ -30,6 +30,21 @@ public final class Room {
     public final List<Stream> streams = new ArrayList<>();
     /** Phone only: SystemClock.elapsedRealtime() when the helper last saw this room (kept lists drop old ones). */
     public long seenAt;
+    /** What TikTok says of the creator when it says anything: 0 unknown, 1 male, 2 female (only used if the owner asks). */
+    public int gender;
+    private String normCache, rawCache;     // title + names, ready for topic matching (worked out once)
+
+    /** Title and names, normalised for {@link Topics#matchesNorm} (cached). */
+    String normText() {
+        if (normCache == null) normCache = Topics.normText(title + " " + nick + " " + user);
+        return normCache;
+    }
+
+    /** Title and names in lower case (hashtags and emoji are matched in this; cached). */
+    String rawText() {
+        if (rawCache == null) rawCache = (title + " " + nick + " " + user).toLowerCase(java.util.Locale.ROOT);
+        return rawCache;
+    }
 
     public static final class Stream {
         public String quality = "";  // origin, uhd, hd, sd, ld, FULL_HD1, HD1, SD1, SD2, hls
@@ -84,6 +99,17 @@ public final class Room {
      * because the FLV reader plays H.264 only.
      */
     public List<Source> sources(int maxShort) {
+        List<Source> out = new ArrayList<>();
+        for (Stream s : ordered(maxShort)) {
+            String lab = label(s);
+            if (!s.flv.isEmpty() && !s.isHevc()) add(out, new Source(s.flv, false, lab + " FLV"));
+            if (!s.hls.isEmpty()) add(out, new Source(s.hls, true, lab + " HLS"));
+        }
+        return out;
+    }
+
+    /** The video streams in the order {@link #sources} tries them. */
+    List<Stream> ordered(int maxShort) {
         List<Stream> vids = new ArrayList<>();
         for (Stream s : streams) {
             if ("ao".equals(s.quality)) continue;  // audio only
@@ -100,13 +126,7 @@ public final class Room {
                                     : Integer.compare(sa, sb); // too big: smallest first
             return 0;
         });
-        List<Source> out = new ArrayList<>();
-        for (Stream s : vids) {
-            String lab = label(s);
-            if (!s.flv.isEmpty() && !s.isHevc()) add(out, new Source(s.flv, false, lab + " FLV"));
-            if (!s.hls.isEmpty()) add(out, new Source(s.hls, true, lab + " HLS"));
-        }
-        return out;
+        return vids;
     }
 
     private static void add(List<Source> out, Source s) {
@@ -131,6 +151,7 @@ public final class Room {
         if (user != null && live != null) {             // api-live / SIGI_STATE shape
             r.user = str(user, "uniqueId", "unique_id", "display_id");
             r.nick = str(user, "nickname");
+            r.gender = gender(user);
             r.roomId = str(user, "roomId", "room_id");
             r.status = user.optInt("status", live.optInt("status", 0));
             r.title = str(live, "title");
@@ -164,10 +185,18 @@ public final class Room {
         if (owner != null) {
             r.user = str(owner, "display_id", "unique_id", "uniqueId");
             r.nick = str(owner, "nickname");
+            r.gender = gender(owner);
         }
         if (su != null) parseStreamHolder(su, r.streams);
         if (r.status == 4) r.streams.clear();
         return r.roomId.isEmpty() && r.user.isEmpty() ? null : r;
+    }
+
+    /** TikTok's user objects sometimes carry "gender" (1 male, 2 female); anything else is unknown (0). */
+    static int gender(JSONObject u) {
+        if (u == null) return 0;
+        int g = u.optInt("gender", 0);
+        return g == 1 || g == 2 ? g : 0;
     }
 
     static void parseStreamHolder(JSONObject su, List<Stream> out) {
@@ -288,13 +317,26 @@ public final class Room {
 
     // ---------------------------------------------------------------- compact form, phone -> tablet
 
-    public JSONObject toJson() {
+    public JSONObject toJson() { return toJson(-1); }
+
+    /**
+     * {@code forQuality} >= 0: only the two streams the tablet would try first at that quality (0 = best) go along,
+     * which is what a Browse page needs (a grid of 40 lives with every quality's addresses is ~4 KB a live, most of it
+     * never used); the tablet asks the phone again if those two fail. -1: every stream.
+     */
+    public JSONObject toJson(int forQuality) {
         JSONObject o = new JSONObject();
         try {
             o.put("id", roomId).put("user", user).put("nick", nick).put("title", title)
                     .put("viewers", viewers).put("status", status).put("cover", cover);
+            if (gender != 0) o.put("g", gender);
             JSONArray a = new JSONArray();
-            for (Stream s : streams) {
+            List<Stream> send = streams;
+            if (forQuality >= 0 && streams.size() > 2) {
+                List<Stream> ord = ordered(forQuality);
+                send = new ArrayList<>(ord.subList(0, Math.min(2, ord.size())));
+            }
+            for (Stream s : send) {
                 a.put(new JSONObject().put("q", s.quality).put("flv", s.flv).put("hls", s.hls).put("codec", s.codec)
                         .put("w", s.width).put("h", s.height).put("br", s.bitrate));
             }
@@ -312,6 +354,7 @@ public final class Room {
         r.viewers = o.optLong("viewers", -1);
         r.status = o.optInt("status", 0);
         r.cover = o.optString("cover", "");
+        r.gender = o.optInt("g", 0);
         JSONArray a = o.optJSONArray("streams");
         if (a != null) {
             for (int i = 0; i < a.length(); i++) {
@@ -338,8 +381,9 @@ public final class Room {
     }
 
     static String viewersText(long v) {
-        if (v >= 1_000_000) return String.format(java.util.Locale.US, "%.1fM", v / 1e6);
-        if (v >= 10_000) return (v / 1000) + "K";
+        // Rounded, so 9,999 reads "10K" like 10,000 does (it read "10.0K"), and 999,600 reads "1.0M", not "1000K".
+        if (v >= 999_500) return String.format(java.util.Locale.US, "%.1fM", v / 1e6);
+        if (v >= 9_950) return Math.round(v / 1e3) + "K";
         if (v >= 1000) return String.format(java.util.Locale.US, "%.1fK", v / 1e3);
         return Long.toString(v);
     }

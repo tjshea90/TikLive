@@ -648,7 +648,7 @@ public final class PlayerActivity extends Activity {
         if (room == null) { headline.setText(""); title.setText(""); favBtn.setText("☆"); return; }
         headline.setText(room.headline());
         title.setText(room.title);
-        favBtn.setText(prefs.favorites().contains(room.user.toLowerCase(Locale.ROOT)) ? "★" : "☆");
+        favBtn.setText(prefs.isFavorite(room.user.toLowerCase(Locale.ROOT)) ? "★" : "☆");
     }
 
     private void loadList(String k, String q) {
@@ -958,7 +958,7 @@ public final class PlayerActivity extends Activity {
     private void markMenu(Room r) {
         if (r == null || r.user.isEmpty()) return;
         final String u = r.user.toLowerCase(Locale.ROOT);
-        final boolean fav = prefs.favorites().contains(u);
+        final boolean fav = prefs.isFavorite(u);
         String[] items = {"♀  Mark as female", "♂  Mark as male (hide from the feed and search)", "Clear the mark",
                 fav ? "Remove from favorites" : "Save to favorites"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -1188,7 +1188,7 @@ public final class PlayerActivity extends Activity {
     private void toggleFavorite() {
         if (room == null || room.user.isEmpty()) return;
         String u = room.user.toLowerCase(Locale.ROOT);
-        if (prefs.favorites().contains(u)) {
+        if (prefs.isFavorite(u)) {
             prefs.removeFavorite(u);
             toast("Removed @" + room.user + " from favorites");
         } else {

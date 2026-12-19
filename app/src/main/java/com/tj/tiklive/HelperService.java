@@ -32,19 +32,20 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Phone only. A small HTTP server on port 8833 (LinkMeter uses 8765-8767 and FastWifi 8797) that the tablet asks
  * for the LIVE feed, search results and single lives, plus a queue of lives shared from the phone's TikTok app.
- * Only addresses on the local network may use it.
+ * Only addresses on the local network may use it, never a web page (see {@link Pairing#fromWebPage}).
  */
 public final class HelperService extends Service {
     public static final int PORT = 8833;
     private static final String CHANNEL = "helper";
-    private static final int NOTE_ID = 1;
+    private static final int NOTE_ID = 1, NOTE_OPEN = 31;
 
     private static volatile HelperService running;
     private static final Object SHARE_LOCK = new Object();
@@ -62,9 +63,10 @@ public final class HelperService extends Service {
 
     private volatile ServerSocket server;
     private volatile boolean stopping;
-    private ExecutorService pool;
+    private ThreadPoolExecutor pool;
     private Thread acceptor;
     private PowerManager.WakeLock wake;
+    private final AtomicInteger active = new AtomicInteger();   // requests doing real work now (the wake lock follows them)
     private final Handler main = new Handler(Looper.getMainLooper());
     private TikTokBridge bridge;
     private String lastNote = "";
@@ -73,6 +75,7 @@ public final class HelperService extends Service {
     // The tablet wakes the helper when TikLive opens there (/wake, or any request) and puts it to sleep when TikLive
     // closes there (/sleep, after a minute's grace). Three minutes without hearing from the tablet does the same.
     private static volatile boolean asleep;
+    private volatile boolean sleepPending;           // /sleep came: only /wake cancels it (a late request does not)
     private volatile long lastTablet = SystemClock.elapsedRealtime();
     private static final long SLEEP_GRACE_MS = 60_000, NO_TABLET_MS = 3 * 60_000;
     private final Runnable sleepNow = this::goToSleep;
@@ -117,7 +120,10 @@ public final class HelperService extends Service {
         PowerManager pm = getSystemService(PowerManager.class);
         wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TikLive:helper");
         wake.setReferenceCounted(false);
-        pool = Executors.newFixedThreadPool(6);
+        // Six workers for the long polls (/wait 25 s, lists up to 40 s) next to quick ones; idle workers end after 30 s,
+        // so a sleeping helper holds no threads.
+        pool = new ThreadPoolExecutor(6, 6, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        pool.allowCoreThreadTimeOut(true);
         acceptor = new Thread(this::acceptLoop, "helper-accept");
         acceptor.start();
         running = this;
@@ -146,28 +152,33 @@ public final class HelperService extends Service {
     @Override
     public IBinder onBind(Intent intent) { return null; }
 
+    /** Every minute while awake (none while asleep: nothing to check then, and the phone may doze). */
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (asleep) return;
             bridge.idleCheck();
-            if (asleep) bridge.pruneAll();            // a sleeping phone gives back lives that have ended
-            if (!asleep && SystemClock.elapsedRealtime() - lastTablet > NO_TABLET_MS) {
+            if (SystemClock.elapsedRealtime() - lastTablet > NO_TABLET_MS) {
                 Diag.log("no word from the tablet for 3 minutes");
                 goToSleep();
+                return;
             }
             update();
             main.postDelayed(this, 60_000);
         }
     };
 
+    /** The notification says the helper's state; it changes only when the state does (not with every request). */
     private void update() {
         if (running != this) return;
         String text = portBusy
                 ? "Port " + PORT + " is busy. Restart the phone."
                 : asleep
                 ? "Asleep. It wakes when you open TikLive on the tablet."
+                : bridge.manualBusy()
+                ? "Sign-in open on the phone: tap Done when finished."
                 : bridge.captcha()
                 ? "TikTok wants a check. Open TikLive on the phone."
-                : "Ready for the tablet · " + served.get() + " requests · " + bridge.feedSize() + " lives found";
+                : "Awake: serving the tablet.";
         if (text.equals(lastNote)) return;
         lastNote = text;
         getSystemService(NotificationManager.class).notify(NOTE_ID, note(text));
@@ -209,8 +220,8 @@ public final class HelperService extends Service {
                 s = server.accept();
                 InetAddress a = s.getInetAddress();
                 boolean local = a.isSiteLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress();
-                // 100.64/10 (some VPNs and tethering): only once the helper is locked to a tablet's key.
-                if (!local && !(Pairing.isCgnat(a.getAddress()) && !new Prefs(this).lockedKey().isEmpty())) { s.close(); continue; }
+                // 100.64/10 (some VPNs and tethering) is let in; until the helper is locked it may only /ping (see handle).
+                if (!local && !Pairing.isCgnat(a.getAddress())) { s.close(); continue; }
                 final Socket accepted = s;
                 pool.execute(() -> handle(accepted));
             } catch (Exception e) {
@@ -222,61 +233,87 @@ public final class HelperService extends Service {
         }
     }
 
+    /** Paths that make the phone work (a page load or a lookup): they hold the CPU awake while they run, at most 45 s. */
+    static boolean isWork(String path) {
+        switch (path) {
+            case "/feed": case "/topic": case "/search": case "/room": case "/chat": case "/say": case "/chatprobe": return true;
+            default: return false;
+        }
+    }
+
     private void handle(Socket s) {
+        boolean working = false;
         try (Socket sock = s) {
             sock.setSoTimeout(15000);
             BufferedReader in = new BufferedReader(new InputStreamReader(new Capped(sock.getInputStream(), 16 * 1024), StandardCharsets.UTF_8));
             String line = in.readLine();
             if (line == null) return;
             String h;
-            String key = "";
+            String key = "", origin = "", fetchSite = "";
             while ((h = in.readLine()) != null && !h.isEmpty()) {
                 if (h.regionMatches(true, 0, "x-tl-key:", 0, 9)) key = h.substring(9).trim();
+                else if (h.regionMatches(true, 0, "origin:", 0, 7)) origin = h.substring(7).trim();
+                else if (h.regionMatches(true, 0, "sec-fetch-site:", 0, 15)) fetchSite = h.substring(15).trim();
             }
             String[] parts = line.split(" ");
             if (parts.length < 2) return;
             Uri u = Uri.parse("http://x" + parts[1]);
             String path = u.getPath() == null ? "/" : u.getPath();
+            // A web page on some device in the network (a link, a form, a script) never gets an answer: only the app does.
+            if (Pairing.fromWebPage(origin, fetchSite)) { write(sock, 403, "application/json", err("not for web pages")); return; }
+            if (Pairing.needsKey(path) && key.isEmpty()) { write(sock, 401, "application/json", err("this needs the TikLive tablet app")); return; }
             String locked = new Prefs(this).lockedKey();
-            if (!Pairing.allowed(locked, key, path)) {
-                writeJson(sock, err("locked: this phone only answers its own tablet. On the phone press Unlock in TikLive."));
+            boolean cgnat = Pairing.isCgnat(sock.getInetAddress().getAddress());
+            if (!Pairing.allowedFrom(locked, key, path, cgnat)) {
+                writeJson(sock, err(cgnat && locked.isEmpty()
+                        ? "over this network the phone answers only after Lock: on the phone press Lock the helper to my tablet."
+                        : "locked: this phone only answers its own tablet. On the phone press Unlock in TikLive."));
+                if (cgnat && !key.isEmpty() && locked.isEmpty()) lastKey = key;
                 return;
             }
-            if (!key.isEmpty()) lastKey = key;
+            // While locked, only the paired tablet's key is remembered (another device's /ping must not replace it).
+            if (!key.isEmpty() && (locked.isEmpty() || locked.equals(key))) lastKey = key;
             tabletSeen(path);
             if (!"/wait".equals(path)) {
                 served.incrementAndGet();
                 lastClient = sock.getInetAddress().getHostAddress();
-                // Only real work keeps the phone awake, and only for as long as such work can take (the tablet gives
-                // up on a request well before 2 minutes). /ping, /diag and unknown paths used to hold it for 10.
-                if (path.equals("/feed") || path.equals("/topic") || path.equals("/search") || path.equals("/room") || path.equals("/update")
-                        || path.equals("/chat") || path.equals("/say")) wake.acquire(2 * 60 * 1000L);
             }
+            if (isWork(path)) { working = true; busyStart(); }
+            else if ("/update".equals(path)) wake.acquire(2 * 60 * 1000L);    // the download runs on after the answer
             sock.setSoTimeout(0);
             String body;
             String type = "application/json";
+            boolean busyPage = bridge.manualBusy();
+            String busyText = "The phone's TikTok page is open for sign-in. Tap Done on the phone, then try again.";
             switch (path) {
                 case "/ping": body = new JSONObject().put("ok", true).put("app", "tiklive")
                         .put("version", BuildConfigVersion.name(this)).put("code", Updater.installedCode(this))
-                        .put("check", bridge.captcha()).put("asleep", asleep)
+                        .put("check", bridge.captcha()).put("asleep", asleep).put("state", stateWord())
+                        .put("signedIn", TikTokBridge.signedIn()).put("signin", busyPage)
                         .put("locked", !locked.isEmpty()).put("you", !locked.isEmpty() && locked.equals(key)).toString(); break;
                 case "/feed": {
                     if (stopped()) { body = err("the helper is stopping"); break; }
-                    List<Room> fr = bridge.feed(from(u), count(u), 20000, "1".equals(u.getQueryParameter("keep")));
-                    body = rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "");
+                    if (busyPage) { body = err(busyText); break; }
+                    int q = num(u, "q", -1);
+                    List<Room> fr;
+                    if ("1".equals(u.getQueryParameter("keep"))) fr = bridge.browseAll(from(u), count(u), 26000, num(u, "sort", TikTokBridge.SORT_NONE));
+                    else fr = bridge.feed(from(u), count(u), 20000);
+                    body = rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q);
                     break;
                 }
-                case "/topic": body = stopped() ? err("the helper is stopping") : topic(u); break;
-                case "/search": body = stopped() ? err("the helper is stopping") : search(u); break;
+                case "/topic": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : topic(u); break;
+                case "/search": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : search(u); break;
                 case "/chat": body = stopped() ? err("the helper is stopping") : chat(u); break;
-                case "/say": body = stopped() ? err("the helper is stopping") : say(u); break;
-                case "/chatprobe": body = stopped() ? err("the helper is stopping") : chatProbe(u); break;
+                case "/say": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : say(u); break;
+                case "/chatprobe": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : chatProbe(u); break;
+                case "/openapp": body = openInApp(u); break;
                 case "/room": body = room(u.getQueryParameter("t")); break;
                 case "/wake":
                     wakeUp(true);
-                    body = new JSONObject().put("ok", true).toString();
+                    body = new JSONObject().put("ok", true).put("state", stateWord()).toString();
                     break;
                 case "/sleep":
+                    sleepPending = true;
                     main.removeCallbacks(sleepNow);
                     main.postDelayed(sleepNow, SLEEP_GRACE_MS);
                     body = new JSONObject().put("ok", true).toString();
@@ -285,24 +322,47 @@ public final class HelperService extends Service {
                 case "/update": body = new JSONObject().put("ok", true).put("state", Updater.askFromHelper(this)).toString(); break;
                 case "/diag":
                     type = "text/plain";
+                    // The newest 120 log lines only: the tablet shows its own log above, and the whole log is long.
                     body = "state: " + bridge.state() + "\ncheck: " + bridge.captcha() + "\nfeed: " + bridge.feedSize()
+                            + "\nsigned in: " + TikTokBridge.signedIn() + ", asleep: " + asleep
                             + "\n" + bridge.poolsText() + "\n" + bridge.chatText()
-                            + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog:\n" + Diag.dump();
+                            + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog (newest 120 lines):\n" + Diag.tail(120);
                     break;
                 default: body = err("unknown " + path);
             }
-            write(sock, type, body);
+            write(sock, 200, type, body);
         } catch (Exception e) {
             Diag.log("request failed: " + e);
+        } finally {
+            if (working) busyEnd();
         }
     }
 
-    private static void writeJson(Socket sock, String body) throws IOException { write(sock, "application/json", body); }
+    /** off / asleep / signin / check / awake: what the tablet's Settings shows. */
+    private String stateWord() {
+        return asleep ? "asleep" : bridge.manualBusy() ? "signin" : bridge.captcha() ? "check" : "awake";
+    }
 
-    private static void write(Socket sock, String type, String body) throws IOException {
+    /** The CPU stays awake while at least one request works (45 s at most each, so a lost release cannot drain the battery). */
+    private void busyStart() {
+        active.incrementAndGet();
+        try { wake.acquire(45_000L); } catch (Exception ignored) { }
+    }
+
+    private void busyEnd() {
+        if (active.decrementAndGet() <= 0) {
+            active.set(0);
+            try { if (wake.isHeld()) wake.release(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static void writeJson(Socket sock, String body) throws IOException { write(sock, 200, "application/json", body); }
+
+    private static void write(Socket sock, int code, String type, String body) throws IOException {
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
         OutputStream out = sock.getOutputStream();
-        out.write(("HTTP/1.1 200 OK\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " + b.length
+        String status = code == 200 ? "200 OK" : code == 401 ? "401 Unauthorized" : code == 403 ? "403 Forbidden" : code + " Error";
+        out.write(("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " + b.length
                 + "\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         out.write(b);
         out.flush();
@@ -326,20 +386,27 @@ public final class HelperService extends Service {
         }
     }
 
-    /** True once the service is being stopped: no new page loads then (they would build a WebView nothing closes). */
-    /** Every request is the tablet in use: it cancels a pending sleep and wakes a sleeping helper. */
+    /**
+     * Every request is the tablet in use: it wakes a sleeping helper. A pending /sleep is cancelled only by /wake
+     * (TikLive opened again on the tablet): a late request from the tablet's last moments must not keep the phone up.
+     */
     private void tabletSeen(String path) {
         lastTablet = SystemClock.elapsedRealtime();
         if ("/sleep".equals(path)) return;
-        main.removeCallbacks(sleepNow);
-        if (asleep && !"/wake".equals(path)) wakeUp(false);
+        if ("/wake".equals(path)) { sleepPending = false; main.removeCallbacks(sleepNow); return; }
+        if (sleepPending) return;
+        if (asleep) wakeUp(false);
     }
 
     /** TikLive opened on the tablet: back to work, and open the LIVE page early so the first lives come quickly. */
     private void wakeUp(boolean preload) {
         boolean was = asleep;
         asleep = false;
-        if (was) Diag.log("helper woken by the tablet");
+        if (was) {
+            Diag.log("helper woken by the tablet");
+            main.removeCallbacks(tick);
+            main.postDelayed(tick, 60_000);
+        }
         if (preload && !stopped()) bridge.showLive(false);
         main.post(this::update);
     }
@@ -347,9 +414,16 @@ public final class HelperService extends Service {
     /** TikLive closed on the tablet: close the TikTok page and let the phone sleep. The listener stays. */
     private void goToSleep() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post(this::goToSleep); return; }
+        sleepPending = false;
         if (asleep || running != this) return;
+        if (bridge.manualBusy()) {                  // the owner is signing in on the phone: not now
+            main.postDelayed(sleepNow, SLEEP_GRACE_MS);
+            return;
+        }
         asleep = true;
+        main.removeCallbacks(tick);                 // nothing to check while asleep
         if (!bridge.shown()) bridge.destroy();     // the page stays only while someone looks at it on the phone
+        bridge.sleepTrim();
         if (wake != null && wake.isHeld()) wake.release();
         Diag.log("helper asleep until the tablet opens TikLive");
         update();
@@ -364,6 +438,7 @@ public final class HelperService extends Service {
         // The tablet waits 40 s for a search: the page gets 18 s, the @name fallback only what is left of 32 s.
         long deadline = SystemClock.elapsedRealtime() + 32000;
         List<Room> r = bridge.search(q, from(u), count(u), 18000);
+        if (r.isEmpty() && "taken".equals(bridge.lastWhy())) return err("The phone's page was busy with another request: try again.");
         if (r.isEmpty() && from(u) == 0 && !stopped() && deadline - SystemClock.elapsedRealtime() >= 5000) {
             // Search found nothing (or TikTok wants a login for it): try the words as a @name.
             String name = Prefs.cleanUser(q.replace(" ", ""));
@@ -372,85 +447,141 @@ public final class HelperService extends Service {
                 if (one.isLive()) r.add(one);
             } catch (Exception ignored) { }
         }
-        return rooms(r);
+        return rooms(r, "", "", num(u, "q", -1));
     }
 
     /**
-     * A Browse topic: "all" is the LIVE feed (kept list), anything else the topic's merged searches. The tablet waits
-     * 45 s; the phone answers within 30 s with what it has.
+     * A Browse topic: "all" is the LIVE feed (kept list), anything else the topic's merged searches. A topic is never
+     * empty: when its searches find nothing, the LIVE feed's lives whose title says the topic ("live"); when none do,
+     * every LIVE feed live with a banner ("live-nomatch"). Later pages follow where the first page came from. The
+     * tablet waits 45 s; the phone answers within about 40 s with what it has.
      */
     private String topic(Uri u) throws Exception {
         String t = u.getQueryParameter("t");
         if (t == null || !Topics.known(t)) return err("unknown topic");
+        int q = num(u, "q", -1);
         if (Topics.ALL.equals(t)) {
-            List<Room> fr = bridge.feed(from(u), count(u), 20000, true);
-            return rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "");
+            List<Room> fr = bridge.browseAll(from(u), count(u), 26000, num(u, "sort", TikTokBridge.SORT_NONE));
+            return rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q);
         }
         List<String> sources = Topics.sources(t);
         int from = from(u), n = count(u);
         long t0 = SystemClock.elapsedRealtime();
-        List<Room> r = new ArrayList<>();
-        boolean viaFeed = false;
-        if (bridge.searchDead()) {
-            viaFeed = true;                        // TikTok's search gave nothing a moment ago: no point walking it again
+        List<Room> r;
+        String via;
+        if (from == 0) {
+            via = "search";
+            r = new ArrayList<>();
+            if (bridge.searchDead(t)) {
+                via = "live";                          // this topic's search gave nothing a moment ago: no point walking it again
+            } else {
+                r = bridge.topic(t, sources, 0, n, 24000);
+                if (r.isEmpty() && "taken".equals(bridge.lastWhy())) return err("The phone's page was busy with another request: tap ⟳ to ask again.");
+                if (r.isEmpty() && !stopped() && !bridge.captcha()) via = "live";
+            }
+            if ("live".equals(via) && !stopped()) {
+                long left = 40000 - (SystemClock.elapsedRealtime() - t0);
+                r = bridge.topicFromFeed(t, 0, n, Math.max(0, Math.min(14000, left)));
+                if (r.isEmpty() && !stopped()) {
+                    left = 40000 - (SystemClock.elapsedRealtime() - t0);
+                    r = bridge.keptFeed(0, n, Math.max(0, Math.min(8000, left)));
+                    via = "live-nomatch";
+                }
+            }
+            bridge.setTopicVia(t, via);
         } else {
-            r = bridge.topic(t, sources, from, n, from == 0 ? 24000 : 30000);
-            // Search gave a first page nothing: the LIVE feed lives whose title or name says the topic (labelled for the tablet).
-            if (r.isEmpty() && from == 0 && !stopped()) viaFeed = true;
+            via = bridge.topicVia(t);
+            if ("live".equals(via)) r = bridge.topicFromFeed(t, from, n, 14000);
+            else if ("live-nomatch".equals(via)) r = bridge.keptFeed(from, n, 14000);
+            else { via = "search"; r = bridge.topic(t, sources, from, n, 30000); }
         }
-        if (viaFeed && !stopped()) {
-            long left = 40000 - (SystemClock.elapsedRealtime() - t0);
-            r = bridge.topicFromFeed(t, from, n, Math.max(0, Math.min(14000, left)));
-        }
-        if (!r.isEmpty()) return rooms(r, "", viaFeed ? "live" : "");
-        return rooms(r, bridge.whyEmpty(t, sources.size()), "");
+        return rooms(r, r.isEmpty() ? bridge.whyEmpty(t, sources.size()) : "", via, q);
     }
 
     /** Chat lines of the live this creator is in (the phone reads the creator's live page), after number {@code since}. */
     private String chat(Uri u) throws Exception {
         String user = Prefs.cleanUser(u.getQueryParameter("u"));
         if (user.isEmpty()) return err("no creator named");
-        int[] out = new int[2];
-        List<TikTokBridge.ChatLine> lines = bridge.chat(user, Math.max(0, num(u, "since", 0)), 10000, out);
+        TikTokBridge.ChatState st = new TikTokBridge.ChatState();
+        List<TikTokBridge.ChatLine> lines = bridge.chat(user, Math.max(0, num(u, "since", 0)), 10000, st);
         JSONArray a = new JSONArray();
         for (TikTokBridge.ChatLine l : lines) a.put(new JSONObject().put("s", l.seq).put("n", l.nick).put("t", l.text));
-        return new JSONObject().put("ok", true).put("seq", out[0]).put("open", out[1] == 1).put("lines", a).toString();
+        return new JSONObject().put("ok", true).put("seq", st.seq).put("epoch", st.epoch).put("open", st.open)
+                .put("state", st.state).put("lines", a).toString();
     }
 
-    /** Sends one chat message through the phone's page (only when the owner signed in on the phone). */
+    /** Sends one chat message through the phone's page (only when the owner signed in on the phone), and says what happened. */
     private String say(Uri u) throws Exception {
         String user = Prefs.cleanUser(u.getQueryParameter("u"));
         String text = u.getQueryParameter("text");
         if (user.isEmpty() || text == null || text.trim().isEmpty()) return err("nothing to send");
         if (text.length() > 150) text = text.substring(0, 150);
+        if (!TikTokBridge.signedIn()) return new JSONObject().put("ok", true).put("result", "not-signed-in").put("note", sayWords("not-signed-in")).toString();
         if (!bridge.liveReady(user, 9000)) return err("the phone's page is not on this live yet (try again in a moment)");
-        bridge.sendChat(text.trim());
-        Thread.sleep(2500);
-        return new JSONObject().put("ok", true).put("note", bridge.lastNote()).toString();
+        String result = bridge.sendChat(text.trim(), 4000);
+        return new JSONObject().put("ok", true).put("result", result).put("note", sayWords(result)).toString();
     }
 
-    /** For the Settings "Chat test": opens this creator's live page on the phone and says what chat it found. */
+    /** The tablet's words for what the page said about a sent message. */
+    static String sayWords(String result) {
+        switch (result == null ? "" : result) {
+            case "sent": return "Sent.";
+            case "typed": return "Typed into the chat box, but TikTok did not take it (maybe chat is closed for you).";
+            case "no-box": return "This live's page has no chat box on the phone.";
+            case "not-signed-in": return "The phone is not signed in to TikTok. Sign in on the phone, or use Open in TikTok app.";
+            default: return "The phone's page did not say whether it was sent.";
+        }
+    }
+
+    /** For the Settings "Chat test": opens this creator's live page on the phone and says what chat it found (counts only). */
     private String chatProbe(Uri u) throws Exception {
         String user = Prefs.cleanUser(u.getQueryParameter("u"));
         if (user.isEmpty()) return err("no creator named");
-        int[] out = new int[2];
-        List<TikTokBridge.ChatLine> lines = bridge.chat(user, 0, 12000, out);
+        TikTokBridge.ChatState st = new TikTokBridge.ChatState();
+        List<TikTokBridge.ChatLine> lines = bridge.chat(user, 0, 12000, st);
         String note = bridge.lastNote();
-        String sample = lines.isEmpty() ? "" : " Last line: " + lines.get(lines.size() - 1).nick + ": " + lines.get(lines.size() - 1).text;
-        return new JSONObject().put("ok", true).put("lines", lines.size()).put("page", out[1] == 1)
-                .put("note", (lines.isEmpty() ? (note.isEmpty() ? "no chat lines found yet" : note) : lines.size() + " chat lines read.") + sample).toString();
+        String text = !lines.isEmpty() ? lines.size() + " chat lines read."
+                : "none".equals(st.state) ? "The page shows no chat lines (the phone log has the page's names for the next fix)."
+                : note.isEmpty() ? "No chat lines found yet." : note;
+        return new JSONObject().put("ok", true).put("lines", lines.size()).put("page", st.open).put("state", st.state)
+                .put("note", text).toString();
     }
+
+    /**
+     * "Open this live in the TikTok app" (for chatting in the real app): Android may not let a background app open a
+     * screen, so a notification that opens it on a tap is always left too.
+     */
+    private String openInApp(Uri u) throws Exception {
+        String user = Prefs.cleanUser(u.getQueryParameter("u"));
+        if (user.isEmpty()) return err("no creator named");
+        String url = liveUrl(user);
+        Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        boolean opened = false;
+        try { startActivity(view); opened = true; } catch (Exception e) { Diag.log("open in TikTok: " + e); }
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            nm.createNotificationChannel(new NotificationChannel("handoff", "Open in TikTok", NotificationManager.IMPORTANCE_HIGH));
+            PendingIntent tap = PendingIntent.getActivity(this, 2, view, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            nm.notify(NOTE_OPEN, new Notification.Builder(this, "handoff").setSmallIcon(R.drawable.ic_note)
+                    .setContentTitle("Open @" + user + " in TikTok").setContentText("Tap to watch and chat in the TikTok app")
+                    .setContentIntent(tap).setAutoCancel(true).build());
+        } catch (Exception e) { Diag.log("open-in-TikTok notification: " + e); }
+        return new JSONObject().put("ok", true).put("note", opened
+                ? "Sent to the phone: TikTok should open there (or tap the notification)." : "Sent to the phone: tap the notification there.").toString();
+    }
+
+    static String liveUrl(String user) { return "https://www.tiktok.com/@" + Net.enc(Prefs.cleanUser(user)) + "/live"; }
 
     private String room(String t) throws Exception {
         if (t == null || t.isEmpty()) return err("no live named");
         Room r = null;
-        String why = "";
+        String w = "";
         // The tablet waits 35 s for a lookup. Stop asking TikTok before that, so the phone's answer ("TikTok is
         // slow") arrives in time instead of the tablet reporting a phone that is in fact fine.
         long deadline = SystemClock.elapsedRealtime() + 28000;
         try { r = TikTokApi.resolve(t, deadline); }
         catch (TikTokApi.NotFound e) { return err(e.getMessage()); }     // no such account: nothing to look for on its page
-        catch (Exception e) { why = e.getMessage(); }
+        catch (Exception e) { w = e.getMessage(); }
         if ((r == null || (r.status == 2 && !r.hasStreams())) && t.startsWith("@")) {
             long rest = deadline - SystemClock.elapsedRealtime();
             if (rest > 4000 && !stopped()) {
@@ -458,7 +589,7 @@ public final class HelperService extends Service {
                 if (p != null) r = p;
             }
         }
-        if (r == null) return err(why == null || why.isEmpty() ? "TikTok did not answer" : why);
+        if (r == null) return err(w == null || w.isEmpty() ? "TikTok did not answer" : w);
         JSONArray a = new JSONArray().put(r.toJson());
         return new JSONObject().put("ok", true).put("rooms", a).toString();
     }
@@ -484,12 +615,15 @@ public final class HelperService extends Service {
         }
     }
 
-    private static String rooms(List<Room> list) throws Exception { return rooms(list, "", ""); }
+    static String rooms(List<Room> list, String why, String via) throws Exception { return rooms(list, why, via, -1); }
 
-    /** {@code why}: said only when the list is empty; {@code via}: "live" when the lives came from the LIVE feed, not a search. */
-    static String rooms(List<Room> list, String why, String via) throws Exception {
+    /**
+     * {@code why}: said only when the list is empty; {@code via}: where a topic's lives came from ("search", "live",
+     * "live-nomatch"); {@code q}: the tablet's quality, so each live carries only the two streams it would try first.
+     */
+    static String rooms(List<Room> list, String why, String via, int q) throws Exception {
         JSONArray a = new JSONArray();
-        for (Room r : list) a.put(r.toJson());
+        for (Room r : list) a.put(r.toJson(q));
         JSONObject o = new JSONObject().put("ok", true).put("rooms", a);
         if (list.isEmpty() && why != null && !why.isEmpty()) o.put("why", why);
         if (via != null && !via.isEmpty()) o.put("via", via);

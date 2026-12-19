@@ -53,11 +53,24 @@ public final class Prefs {
     public boolean muted() { return p.getBoolean("muted", false); }
     public void setMuted(boolean m) { p.edit().putBoolean("muted", m).apply(); }
 
-    public List<String> favorites() {
+    private String favsRaw;
+    private List<String> favsCache;
+
+    /** The saved creators (read from storage once and kept until they change: the player asks on every live). */
+    public synchronized List<String> favorites() {
         String s = p.getString("favs", "");
-        List<String> out = new ArrayList<>();
-        for (String u : s.split(",")) if (!u.trim().isEmpty()) out.add(u.trim());
-        return out;
+        if (!s.equals(favsRaw) || favsCache == null) {
+            List<String> out = new ArrayList<>();
+            for (String u : s.split(",")) if (!u.trim().isEmpty()) out.add(u.trim());
+            favsRaw = s;
+            favsCache = java.util.Collections.unmodifiableList(out);
+        }
+        return new ArrayList<>(favsCache);
+    }
+
+    public synchronized boolean isFavorite(String userLower) {
+        favorites();
+        return favsCache.contains(userLower);
     }
 
     public void addFavorite(String user) {
@@ -108,6 +121,47 @@ public final class Prefs {
         else if (mark == MALE) male.add(u);
         p.edit().putString("female", String.join(",", female)).putString("male", String.join(",", male)).apply();
     }
+
+    /** Marks many creators female at once ("Mark all visible ♀"), with one write. A male mark is left as it is. */
+    public synchronized void markAllFemale(List<String> users) {
+        loadMarks();
+        for (String user : users) {
+            String u = cleanUser(user).toLowerCase(Locale.ROOT);
+            if (u.isEmpty() || male.contains(u)) continue;
+            female.add(u);
+        }
+        p.edit().putString("female", String.join(",", female)).apply();
+    }
+
+    /**
+     * The mark Browse uses for a live: the owner's own mark always wins; with "auto ♀" on, a creator TikTok itself
+     * calls female (gender 2) counts as female when unmarked. Nothing is written.
+     */
+    public int effectiveMark(Room r) {
+        int m = markOf(r.user);
+        if (m == NONE && r.gender == 2 && autoFemale()) return FEMALE;
+        return m;
+    }
+
+    /** Off by default: count creators TikTok calls female as ♀ (TikTok rarely says; never overrides a mark). */
+    public boolean autoFemale() { return p.getBoolean("autoFemale", false); }
+    public void setAutoFemale(boolean on) { p.edit().putBoolean("autoFemale", on).apply(); }
+
+    /** Browse grid columns: 3 (default) or 2 (bigger covers). */
+    public int browseCols() { int c = p.getInt("browseCols", 3); return c == 2 ? 2 : 3; }
+    public void setBrowseCols(int c) { p.edit().putInt("browseCols", c == 2 ? 2 : 3).apply(); }
+
+    /** Stream buffering: 0 smooth (more buffer), 1 normal (default), 2 low delay (less buffer, may pause more). */
+    public int streamMode() { int m = p.getInt("streamMode", 1); return m < 0 || m > 2 ? 1 : m; }
+    public void setStreamMode(int m) { p.edit().putInt("streamMode", m).apply(); }
+
+    /** The creator that played last, so the chat test works without a live playing. */
+    public String lastCreator() { return p.getString("lastCreator", ""); }
+    public void setLastCreator(String u) { if (u != null && !u.isEmpty() && !u.equals(lastCreator())) p.edit().putString("lastCreator", u).apply(); }
+
+    /** Phone: the pairing lock was offered once already (after the first tablet key arrived). */
+    public boolean lockOffered() { return p.getBoolean("lockOffered", false); }
+    public void setLockOffered() { p.edit().putBoolean("lockOffered", true).apply(); }
 
     /** Browse filter: 0 = hide male (female + unmarked), 1 = female only, 2 = show all, 3 = female first (nobody hidden but male). */
     public int browseFilter() { return p.getInt("browseFilter", 0); }

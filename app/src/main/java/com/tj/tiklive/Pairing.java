@@ -18,6 +18,30 @@ final class Pairing {
         return MessageDigest.isEqual(locked.getBytes(StandardCharsets.UTF_8), key.getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Like {@link #allowed}, for a device on 100.64/10 (some VPNs and tethering): while the helper is not locked such a
+     * device only gets /ping (which records its key), so a tablet that is only reachable over the VPN can still be
+     * paired, and nothing else on that wider network can use the helper.
+     */
+    static boolean allowedFrom(String locked, String key, String path, boolean cgnat) {
+        if (cgnat && (locked == null || locked.isEmpty())) return "/ping".equals(path);
+        return allowed(locked, key, path);
+    }
+
+    /**
+     * A request a web page made (a browser sends Origin, or Sec-Fetch-Site), not the TikLive tablet app (which sends
+     * neither). Any page open on a device in the same network could otherwise make the phone send chat or update.
+     */
+    static boolean fromWebPage(String origin, String secFetchSite) {
+        if (origin != null && !origin.isEmpty()) return true;
+        return secFetchSite != null && !secFetchSite.isEmpty() && !"none".equalsIgnoreCase(secFetchSite) && !"same-origin".equalsIgnoreCase(secFetchSite);
+    }
+
+    /** Paths that act or reveal the log: they need the tablet's key header, which a plain link or form can never send. */
+    static boolean needsKey(String path) {
+        return "/say".equals(path) || "/update".equals(path) || "/diag".equals(path) || "/chatprobe".equals(path) || "/openapp".equals(path);
+    }
+
     /** 100.64.0.0/10: carrier-grade NAT, where some VPNs and tethering setups put the phone and the tablet. */
     static boolean isCgnat(byte[] a) {
         return a != null && a.length == 4 && (a[0] & 0xff) == 100 && (a[1] & 0xc0) == 0x40;

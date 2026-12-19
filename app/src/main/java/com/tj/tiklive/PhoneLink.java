@@ -3,6 +3,7 @@ package com.tj.tiklive;
 import android.content.Context;
 import android.net.DhcpInfo;
 import android.net.wifi.WifiManager;
+import android.os.SystemClock;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -12,21 +13,43 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
-/** Tablet: talks to the phone helper on the local Wi-Fi. */
+/**
+ * Tablet: talks to the phone helper. The phone can be reached over its Wi-Fi hotspot, a Bluetooth tether or a VPN
+ * address the owner types; with nothing typed the tablet tries, in order, the Wi-Fi gateway (the phone, on its own
+ * hotspot), the address that answered last, and the usual tether gateways (hotspot 192.168.43.1, USB 192.168.42.1,
+ * Bluetooth 192.168.44.1), one quick /ping each, and keeps the one that answers while it keeps answering.
+ */
 public final class PhoneLink {
     private final Context app;
     private final Prefs prefs;
+
+    // The address that answered last (shared by every PhoneLink in the app) and its route's name for Settings.
+    private static volatile String good = "";
+    private static volatile String goodRoute = "";
+    private static volatile long goodAt;
+    private static final long GOOD_MS = 30_000;
+    private static final Object PROBE = new Object();
 
     public PhoneLink(Context c) {
         app = c.getApplicationContext();
         prefs = new Prefs(app);
     }
 
-    /** The phone's address: the one typed in Settings, else the Wi-Fi gateway (the phone, on its own hotspot). */
+    /** The phone's address for showing (never asks the network): typed, else the one that answered last, else the gateway. */
     public String host() {
         String typed = prefs.phoneAddress();
         if (!typed.isEmpty()) return typed;
+        if (!good.isEmpty()) return good;
+        String g = gateway();
+        return g.isEmpty() ? "192.168.43.1" : g;
+    }
+
+    /** How the phone was reached last ("typed address", "Wi-Fi gateway", "Bluetooth tether"...), or "" when not yet. */
+    public String route() { return !prefs.phoneAddress().isEmpty() ? "typed address" : goodRoute; }
+
+    private String gateway() {
         try {
             WifiManager wm = (WifiManager) app.getSystemService(Context.WIFI_SERVICE);
             DhcpInfo d = wm == null ? null : wm.getDhcpInfo();
@@ -35,25 +58,113 @@ public final class PhoneLink {
                 return (g & 0xff) + "." + ((g >> 8) & 0xff) + "." + ((g >> 16) & 0xff) + "." + ((g >> 24) & 0xff);
             }
         } catch (Exception ignored) { }
-        return "192.168.43.1";
+        return "";
     }
 
-    public String base() {
-        String h = host();
-        return h.contains(":") ? "http://" + h : "http://" + h + ":" + HelperService.PORT;
+    /** The addresses to try, in order, each with its route's name (pure, so it is unit-tested). */
+    static List<String[]> candidates(String gateway, String lastGood) {
+        List<String[]> out = new ArrayList<>();
+        addCand(out, gateway, "Wi-Fi gateway");
+        addCand(out, lastGood, "last address that answered");
+        addCand(out, "192.168.43.1", "phone hotspot");
+        addCand(out, "192.168.42.1", "USB tether");
+        addCand(out, "192.168.44.1", "Bluetooth tether");
+        return out;
     }
 
-    public String getText(String path, int timeoutMs) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(base() + path).openConnection();
+    private static void addCand(List<String[]> out, String h, String route) {
+        if (h == null || h.isEmpty()) return;
+        for (String[] c : out) if (c[0].equals(h)) return;
+        out.add(new String[]{h, route});
+    }
+
+    /** "http://host:8833" for a host, a host:port, an IPv6 address (bare or in brackets) or [v6]:port. */
+    static String baseFor(String h) {
+        if (h.startsWith("[")) return "http://" + (h.contains("]:") ? h : h + ":" + HelperService.PORT);
+        int colons = h.length() - h.replace(":", "").length();
+        if (colons >= 2) return "http://[" + h + "]:" + HelperService.PORT;      // a bare IPv6 address has no port
+        return colons == 1 ? "http://" + h : "http://" + h + ":" + HelperService.PORT;
+    }
+
+    public String base() { return baseFor(host()); }
+
+    /**
+     * The address to use for a request (worker threads only: it may /ping a few addresses, at most about 5 s). A typed
+     * address is always used as typed.
+     */
+    private String hostForRequest() {
+        String typed = prefs.phoneAddress();
+        if (!typed.isEmpty()) return typed;
+        if (!good.isEmpty() && SystemClock.elapsedRealtime() - goodAt < GOOD_MS) return good;
+        synchronized (PROBE) {
+            if (!good.isEmpty() && SystemClock.elapsedRealtime() - goodAt < GOOD_MS) return good;   // another thread just found it
+            String gw = gateway();
+            long end = SystemClock.elapsedRealtime() + 5000;
+            for (String[] c : candidates(gw, good)) {
+                if (SystemClock.elapsedRealtime() > end) break;
+                if (ping(c[0])) {
+                    if (!c[0].equals(good)) Diag.log("phone found at " + c[0] + " (" + c[1] + ")");
+                    good = c[0];
+                    goodRoute = c[1];
+                    goodAt = SystemClock.elapsedRealtime();
+                    return good;
+                }
+            }
+            return gw.isEmpty() ? (good.isEmpty() ? "192.168.43.1" : good) : gw;
+        }
+    }
+
+    private boolean ping(String h) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(baseFor(h) + "/ping").openConnection();
+            c.setConnectTimeout(1000);
+            c.setReadTimeout(1500);
+            c.setUseCaches(false);
+            c.setRequestProperty("X-TL-Key", prefs.tabletKey());
+            try (InputStream in = c.getInputStream()) {
+                return Net.readAll(in, 4096).contains("tiklive");
+            }
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    public String getText(String path, int timeoutMs) throws Exception { return getText(path, timeoutMs, null); }
+
+    /**
+     * {@code handle}: when given, holds the connection while it runs, so another thread can {@link #cancel} it (a
+     * Browse request the owner no longer wants: a new topic, or the app left the screen).
+     */
+    public String getText(String path, int timeoutMs, AtomicReference<HttpURLConnection> handle) throws Exception {
+        String h = hostForRequest();
+        HttpURLConnection c = (HttpURLConnection) new URL(baseFor(h) + path).openConnection();
         c.setConnectTimeout(3000);
         c.setReadTimeout(timeoutMs);
         c.setUseCaches(false);
         c.setRequestProperty("X-TL-Key", prefs.tabletKey());
+        if (handle != null) handle.set(c);
         try (InputStream in = c.getInputStream()) {
-            return Net.readAll(in, 4 << 20);
+            String body = Net.readAll(in, 4 << 20);
+            if (h.equals(good)) goodAt = SystemClock.elapsedRealtime();     // still answering: no probing for a while
+            return body;
+        } catch (java.net.ConnectException | java.net.NoRouteToHostException | java.net.SocketTimeoutException e) {
+            // Could not connect at all: try the other routes next time (a long poll that timed out reading says nothing).
+            boolean noConnect = !(e instanceof java.net.SocketTimeoutException) || String.valueOf(e.getMessage()).contains("connect");
+            if (noConnect && h.equals(good)) good = "";
+            throw e;
         } finally {
+            if (handle != null) handle.compareAndSet(c, null);
             c.disconnect();
         }
+    }
+
+    /** Ends a request held in {@code handle} now (from any thread; the network close runs on its own short thread). */
+    public static void cancel(AtomicReference<HttpURLConnection> handle) {
+        final HttpURLConnection c = handle.getAndSet(null);
+        if (c != null) new Thread(c::disconnect, "cancel").start();
     }
 
     public JSONObject get(String path, int timeoutMs) throws Exception {
@@ -65,11 +176,13 @@ public final class PhoneLink {
         HelperError(String m) { super(m); }
     }
 
-    public List<Room> rooms(String path, int timeoutMs) throws Exception { return rooms(path, timeoutMs, null); }
+    public List<Room> rooms(String path, int timeoutMs) throws Exception { return rooms(path, timeoutMs, null, null); }
 
-    /** {@code meta}: when given, {@code meta[0]} gets the phone's reason for an empty list and {@code meta[1]} "live" when it came from the LIVE feed. */
-    public List<Room> rooms(String path, int timeoutMs, String[] meta) throws Exception {
-        JSONObject o = get(path, timeoutMs);
+    public List<Room> rooms(String path, int timeoutMs, String[] meta) throws Exception { return rooms(path, timeoutMs, meta, null); }
+
+    /** {@code meta}: when given, {@code meta[0]} gets the phone's reason for an empty list and {@code meta[1]} where a topic's lives came from. */
+    public List<Room> rooms(String path, int timeoutMs, String[] meta, AtomicReference<HttpURLConnection> handle) throws Exception {
+        JSONObject o = new JSONObject(getText(path, timeoutMs, handle));
         if (meta != null && meta.length >= 2) { meta[0] = o.optString("why", ""); meta[1] = o.optString("via", ""); }
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         JSONArray a = o.optJSONArray("rooms");

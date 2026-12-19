@@ -77,18 +77,60 @@ final class Topics {
      */
     static boolean matches(String id, String text) {
         if (text == null || text.isEmpty() || ALL.equals(id)) return false;
-        List<String> needles;
+        return matchesNorm(id, norm(text), text.toLowerCase(java.util.Locale.ROOT));
+    }
+
+    /** The same test with the text already normalised ({@link #normText}) and lower-cased (a Room caches both). */
+    static boolean matchesNorm(String id, String hay, String raw) {
+        if (ALL.equals(id) || hay == null) return false;
+        List<String> needles, tags;
         synchronized (NEEDLES) {
             needles = NEEDLES.get(id);
+            tags = TAGS.get(id);
             if (needles == null) {
                 needles = new ArrayList<>();
-                for (String w : words(id)) { String n = norm(w); if (n.trim().length() > 0) needles.add(n); }
+                tags = new ArrayList<>();
+                for (String w : words(id)) {
+                    String n = norm(w);
+                    if (n.trim().length() > 0) needles.add(n);
+                    // "#catsoftiktok": a hashtag that starts with a one-word topic word also counts.
+                    String t = w.trim();
+                    if (t.length() >= 3 && t.indexOf(' ') < 0 && t.matches("[a-z0-9]+")) tags.add("#" + t);
+                }
+                for (String e : emojis(id)) tags.add(e);       // 🐱 in a title says "cats" as well as a word does
                 NEEDLES.put(id, needles);
+                TAGS.put(id, tags);
             }
         }
-        String hay = norm(text);
         for (String n : needles) if (hay.contains(n)) return true;
+        if (raw != null) for (String t : tags) if (raw.contains(t)) return true;
         return false;
+    }
+
+    private static final java.util.Map<String, List<String>> TAGS = new java.util.HashMap<>();
+
+    /** The text as {@link #matchesNorm} wants it (lower case, words between single spaces). */
+    static String normText(String t) { return t == null ? " " : norm(t); }
+
+    /** Emoji that say a live is about a topic (matched as they are, in the raw title). */
+    static List<String> emojis(String id) {
+        String[] e;
+        switch (id) {
+            case "cats": e = new String[]{"🐱", "🐈", "😺", "😸", "😻", "😽", "🐾"}; break;
+            case "gaming": e = new String[]{"🎮", "🕹"}; break;
+            case "music": e = new String[]{"🎵", "🎶", "🎤", "🎸", "🎹", "🎧", "🎻", "🥁"}; break;
+            case "dance": e = new String[]{"💃", "🕺"}; break;
+            case "chat": e = new String[]{"💬", "☕"}; break;
+            case "sports": e = new String[]{"⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🏒", "🥊"}; break;
+            case "asmr": e = new String[]{"🎧", "👂"}; break;
+            case "cooking": e = new String[]{"🍳", "👩‍🍳", "👨‍🍳", "🍕", "🍰", "🥘", "🍜"}; break;
+            case "pets": e = new String[]{"🐶", "🐕", "🐱", "🐈", "🐾", "🐰", "🐹", "🦜", "🐠"}; break;
+            case "fitness": e = new String[]{"💪", "🏋", "🧘", "🏃"}; break;
+            default: return Collections.emptyList();
+        }
+        List<String> out = new ArrayList<>();
+        Collections.addAll(out, e);
+        return out;
     }
 
     /** The search words for a topic, most specific first (empty for "all" or an unknown topic). */
