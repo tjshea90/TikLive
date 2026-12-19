@@ -131,18 +131,31 @@
     try { B.data(kind, String(url), text); } catch (e) {}
   }
 
+  // The page starts sending a chat message or a follow: said at once (its answer may take a while), so the phone never
+  // tries another way (a second tap) while this one is on its way.
+  function started(u) {
+    var dk = dataKind(u);
+    if (dk === 'chat-send') { try { B.data('chat-start', String(u), '{}'); } catch (e) {} }
+    else if (dk === 'follow') { try { B.data('follow-start', String(u), '{}'); } catch (e) {} }
+  }
+  // TikTok answered one of the requests TikLive reads with "forbidden" or "too many": the phone pauses its own asks.
+  function refusedCheck(u, status) {
+    if (status !== 403 && status !== 429) return;
+    var dk = dataKind(u) || (isFeed(u) ? 'feed' : '');
+    if (dk) { try { B.refused(dk, status); } catch (e) {} }
+  }
+
   var origFetch = window.fetch;
   if (origFetch) {
     window.fetch = function (input, init) {
       var url = (typeof input === 'string') ? input : (input && input.url) || '';
-      // The page starts sending a chat message: said at once (its answer may take a while), so the phone never tries
-      // another way to send the same message while this one is on its way.
-      if (dataKind(url) === 'chat-send' && !own[url]) { try { B.data('chat-start', String(url), '{}'); } catch (e) {} }
+      if (!own[url]) started(url);
       var p = origFetch.apply(this, arguments);
       if (interesting(url)) {
         p.then(function (r) {
           try {
             B.seen(String(url));
+            if (!own[url]) refusedCheck(url, r.status);       // the phone's own requests: Java reads their status
             var dk = dataKind(url);
             r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); harvest(t, url); }, function () {});
           } catch (e) {}
@@ -156,11 +169,12 @@
   XMLHttpRequest.prototype.open = function (m, u) { this.__tlu = u; return XO.apply(this, arguments); };
   XMLHttpRequest.prototype.send = function () {
     var x = this;
-    if (dataKind(x.__tlu) === 'chat-send') { try { B.data('chat-start', String(x.__tlu), '{}'); } catch (e) {} }
+    started(x.__tlu);
     if (interesting(x.__tlu)) {
       x.addEventListener('load', function () {
         try {
           B.seen(String(x.__tlu));
+          refusedCheck(x.__tlu, x.status);
           var dk = dataKind(x.__tlu);
           if (x.responseType === '' || x.responseType === 'text') { if (dk) sendData(dk, x.__tlu, x.responseText); harvest(x.responseText, x.__tlu); }
           else if (x.responseType === 'json' && x.response) {
@@ -372,43 +386,6 @@
     }
   }
 
-  // Sends a chat message through the page's own chat box (only works when the phone is signed in on its page), and
-  // says what happened: sent (the box emptied), typed (typed, but the box did not empty), no-box, not-signed-in.
-  window.__tlSay = function (text) {
-    function say(r) { try { B.sayResult(r); } catch (e) {} }
-    try {
-      var box = document.querySelector('[data-e2e="comment-input"] [contenteditable], [data-e2e*="chat-input"] [contenteditable], [data-e2e*="chat-input"], [data-e2e*="comment-input"], div[contenteditable="true"], textarea');
-      if (!box) {
-        var login = document.querySelector('[data-e2e="top-login-button"], [data-e2e*="login-button"], a[href*="/login"]');
-        say(login ? 'not-signed-in' : 'no-box');
-        return;
-      }
-      box.focus();
-      if (box.isContentEditable) { document.execCommand('selectAll', false, null); document.execCommand('insertText', false, text); }
-      else { var set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value'); if (set && set.set) set.set.call(box, text); else box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); }
-      var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
-      box.dispatchEvent(new KeyboardEvent('keydown', ev));
-      box.dispatchEvent(new KeyboardEvent('keypress', ev));
-      box.dispatchEvent(new KeyboardEvent('keyup', ev));
-      function left() { return (box.isContentEditable ? (box.textContent || '') : (box.value || '')).trim(); }
-      setTimeout(function () {
-        if (left() === '') { try { B.note('chat send route: enter'); } catch (e) {} say('sent'); return; }
-        // Enter did not send: press the page's own send button next to the box (the nearest one up the tree).
-        var btn = null, up = box;
-        for (var k = 0; k < 6 && up && !btn; k++) {
-          up = up.parentElement;
-          if (up) btn = up.querySelector('[data-e2e*="post"], [data-e2e*="send"], button[type="submit"], [aria-label*="send" i], [class*="SendButton"], [class*="PostButton"]');
-        }
-        if (btn) { try { btn.click(); } catch (e) {} }
-        setTimeout(function () {
-          var ok = left() === '';
-          try { B.note('chat send route: ' + (btn ? 'button' : 'no button') + (ok ? ' (sent)' : ' (not sent)')); } catch (e) {}
-          say(ok ? 'sent' : 'typed');
-        }, 900);
-      }, 500);
-    } catch (e) { say('failed'); }
-  };
-
   // Data baked into the page, and whether TikTok is showing a "verify you are human" check.
   window.__tlScanPage = function () {
     ['SIGI_STATE', '__UNIVERSAL_DATA_FOR_REHYDRATION__', 'RENDER_DATA'].forEach(function (id) {
@@ -530,11 +507,25 @@
     return '';
   }
 
-  // Types the message into the live page's chat box (execCommand: the page sees real input events) and says where the
-  // box and its send button are, so Java can press Enter or tap Send with real (trusted) input. B.chatPrep(json).
-  window.__tlChatPrep = function (text) {
-    var out = { box: false };
+  // ---- review fixes: each helper below answers its asker by id (B.answer), so a late answer to an earlier ask is never
+  // read as a later one's, and acts only on the page it was asked for: the creator's own live page (chat) or profile
+  // page (follow). On any other page it types, clicks and measures nothing.
+  function answer(id, o) { try { B.answer(String(id), JSON.stringify(o)); } catch (e) {} }
+  function handle(u) { return String(u || '').replace(/^@+/, '').toLowerCase(); }
+  function pathIs(want) {
+    var p = location.pathname || '';
+    try { p = decodeURIComponent(p); } catch (e) {}
+    return p.replace(/\/+$/, '').toLowerCase() === want;
+  }
+  function onLiveOf(u) { var h = handle(u); return !!h && pathIs('/@' + h + '/live'); }
+  function onProfileOf(u) { var h = handle(u); return !!h && pathIs('/@' + h); }
+
+  // Types the message into this creator's live chat box (execCommand: the page sees real input events) and says where
+  // the box and its send button are, so Java can press Enter or tap Send with real (trusted) input.
+  window.__tlChatPrep = function (id, text, u) {
+    var out = { box: false, page: onLiveOf(u) };
     try {
+      if (!out.page) { answer(id, out); return; }         // not this creator's live: nothing is typed
       var box = chatBox();
       if (!box) {
         out.login = !!document.querySelector('[data-e2e="top-login-button"], [data-e2e*="login-button"], a[href*="/login"]');
@@ -550,39 +541,88 @@
         try { box.focus(); } catch (e) {}
       }
     } catch (e) { out.error = String(e).slice(0, 80); }
-    try { B.chatPrep(JSON.stringify(out)); } catch (e) {}
+    answer(id, out);
   };
 
-  // How much text is left in the chat box (0 = it went), and any message TikTok showed. B.chatLeft(n, words).
-  window.__tlChatLeft = function () {
-    var box = chatBox(), n = box ? boxText(box).length : -1;
-    try { B.chatLeft(n, toastText()); } catch (e) {}
+  // How much text is left in the chat box (0 = it went, -1 no box, -2 not this creator's live) and any message TikTok
+  // showed.
+  window.__tlChatLeft = function (id, u) {
+    if (!onLiveOf(u)) { answer(id, { n: -2 }); return; }
+    var box = chatBox();
+    answer(id, { n: box ? boxText(box).length : -1, toast: toastText() });
   };
 
-  // The last way: the page's own events from script (TikTok's page may ignore these: they are not real input).
-  window.__tlChatSynth = function () {
+  // Where the send button is right now (for a real tap), only while the box on this creator's live still holds text.
+  window.__tlChatSend = function (id, u) {
+    if (!onLiveOf(u)) { answer(id, { n: -2 }); return; }
+    var box = chatBox(), out = { n: box ? boxText(box).length : -1 };
+    if (box && out.n > 0) { var b = sendBtn(box); if (b) out.send = where(b); }
+    answer(id, out);
+  };
+
+  // The last way: the page's own events from script (TikTok's page may ignore these: they are not real input). Says
+  // whether it did anything (nothing on another page, or with an empty box).
+  window.__tlChatSynth = function (id, u) {
+    var did = false;
     try {
-      var box = chatBox();
-      if (!box) return;
-      box.focus();
-      var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
-      box.dispatchEvent(new KeyboardEvent('keydown', ev));
-      box.dispatchEvent(new KeyboardEvent('keypress', ev));
-      box.dispatchEvent(new KeyboardEvent('keyup', ev));
-      if (boxText(box) !== '') { var b = sendBtn(box); if (b) b.click(); }
+      var box = onLiveOf(u) ? chatBox() : null;
+      if (box && boxText(box) !== '') {
+        did = true;
+        box.focus();
+        var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
+        box.dispatchEvent(new KeyboardEvent('keydown', ev));
+        box.dispatchEvent(new KeyboardEvent('keypress', ev));
+        box.dispatchEvent(new KeyboardEvent('keyup', ev));
+        if (boxText(box) !== '') { var b = sendBtn(box); if (b) b.click(); }
+      }
     } catch (e) {}
+    answer(id, { did: did });
   };
 
-  // The profile page's follow button: what it says and where it is. B.followState(json).
-  function followBtn() {
-    return document.querySelector('[data-e2e="follow-button"], [data-e2e="unfollow-button"], [data-e2e*="follow-button"]');
+  // The profile page's own follow button: only on this account's own page (/@name), never a button in a list of other
+  // accounts (suggested, recommended, user cards, the side bar), and, when the page names the account
+  // (data-e2e="user-title"), the button next to that name. Null when that cannot be told apart.
+  var FOLLOW_SEL = '[data-e2e="follow-button"], [data-e2e="unfollow-button"]';
+  function inOtherList(el) {
+    for (var up = el.parentElement, k = 0; up && k < 14; up = up.parentElement, k++) {
+      var t = ((up.getAttribute && up.getAttribute('data-e2e')) || '') + ' ' + (typeof up.className === 'string' ? up.className : '');
+      if (/suggest|recommend|user-?card|side-?nav|sidebar|following-account|you-may|similar/i.test(t)) return true;
+    }
+    return false;
   }
-  window.__tlFollowState = function () {
-    var b = followBtn(), out = { found: !!b };
-    if (b) { out.text = (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 30); out.at = where(b); }
-    try { B.followState(JSON.stringify(out)); } catch (e) {}
+  function profileFollowBtn(u) {
+    if (!onProfileOf(u)) return null;
+    var all = document.querySelectorAll(FOLLOW_SEL), cands = [];
+    for (var i = 0; i < all.length; i++) if (!inOtherList(all[i])) cands.push(all[i]);
+    if (!cands.length) return null;
+    var title = document.querySelector('[data-e2e="user-title"]');
+    if (!title) return cands.length === 1 ? cands[0] : null;
+    for (var up = title.parentElement, k = 0; up && k < 8; up = up.parentElement, k++) {
+      for (var j = 0; j < cands.length; j++) if (up.contains(cands[j])) return cands[j];
+    }
+    return null;
+  }
+  function btnText(b) { return (b.textContent || '').replace(/\s+/g, ' ').trim(); }
+
+  // What the profile's own follow button says and where it is. B.answer(id, {page, found, text, e2e, at}).
+  window.__tlFollowState = function (id, u) {
+    var out = { page: onProfileOf(u), found: false };
+    try {
+      var b = profileFollowBtn(u);
+      if (b) { out.found = true; out.text = btnText(b).slice(0, 30); out.e2e = b.getAttribute('data-e2e') || ''; out.at = where(b); }
+    } catch (e) {}
+    answer(id, out);
   };
-  window.__tlFollowClick = function () { var b = followBtn(); if (b) { try { b.click(); } catch (e) {} } };
+  // Clicks the profile's own button only while it says Follow (checked in the same moment). B.answer(id, {clicked}).
+  // A click that threw part way still counts as clicked (it may have reached the page).
+  window.__tlFollowClick = function (id, u) {
+    var clicked = false;
+    try {
+      var b = profileFollowBtn(u);
+      if (b && (b.getAttribute('data-e2e') || '') !== 'unfollow-button' && /^follow( back)?$/i.test(btnText(b))) { clicked = true; b.click(); }
+    } catch (e) {}
+    answer(id, { clicked: clicked });
+  };
 
   // A request made with the page's own XMLHttpRequest, so the page adds its usual parameters.
   window.__tlGet = function (id, url) {

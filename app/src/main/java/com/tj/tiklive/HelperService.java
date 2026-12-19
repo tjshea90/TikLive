@@ -416,6 +416,8 @@ public final class HelperService extends Service {
     private volatile long harvestUntil;
     private volatile boolean harvesting;
     static final long HARVEST_ASK_MS = 60_000, HARVEST_MAX_MS = 10 * 60_000, HARVEST_STEP_MS = 4000, HARVEST_STEP_MAX_MS = 30_000;
+    /** The CPU is held awake only across each ask and this long after it (the page reads TikTok's answer meanwhile). */
+    static final long HARVEST_HOLD_MS = 3000;
     /** Asks in a row that added no live before the phone stops looking (TikTok has nothing new for now). */
     static final int HARVEST_EMPTY_STOP = 4;
 
@@ -448,23 +450,27 @@ public final class HelperService extends Service {
             String why = "the tablet stopped asking";
             try {
                 while (true) {
-                    // Held through the pause too: the page takes in the last ask's lives meanwhile (it stops with the
-                    // tablet's interest, after 4 asks that brought nothing, or after 10 minutes).
+                    // The pause itself holds nothing (review L8: the phone may sleep through it); the wake lock covers
+                    // only the ask and the few seconds the page takes to read TikTok's answer. It stops with the
+                    // tablet's interest, after 4 asks that brought nothing, or after 10 minutes.
+                    long gap = harvestGap(empty), hold = Math.min(gap, HARVEST_HOLD_MS);
+                    Thread.sleep(gap - hold);
                     busyStart();
-                    try { Thread.sleep(harvestGap(empty)); } finally { busyEnd(); }
-                    long now = SystemClock.elapsedRealtime();
-                    if (now > harvestUntil) break;
-                    if (now - start > HARVEST_MAX_MS) { why = "10 minutes"; break; }
-                    if (stopping || asleep || running != this) { why = "the helper rests"; break; }
-                    String st = b.harvestStep();
-                    if ("wait".equals(st)) continue;
-                    if (!"ok".equals(st)) { why = st; break; }
-                    asks++;
-                    // The last ask's lives have had a whole pause to come in: count what it brought.
-                    int c = b.liveCount();
-                    empty = c > lastCount ? 0 : empty + 1;
-                    lastCount = c;
-                    if (empty >= HARVEST_EMPTY_STOP) { why = "TikTok had nothing new " + HARVEST_EMPTY_STOP + " times"; break; }
+                    try {
+                        long now = SystemClock.elapsedRealtime();
+                        if (now > harvestUntil) break;
+                        if (now - start > HARVEST_MAX_MS) { why = "10 minutes"; break; }
+                        if (stopping || asleep || running != this) { why = "the helper rests"; break; }
+                        String st = b.harvestStep();
+                        if ("wait".equals(st)) continue;
+                        if (!"ok".equals(st)) { why = st; break; }
+                        asks++;
+                        Thread.sleep(hold);                  // the page takes in this ask's lives
+                        int c = b.liveCount();
+                        empty = c > lastCount ? 0 : empty + 1;
+                        lastCount = c;
+                        if (empty >= HARVEST_EMPTY_STOP) { why = "TikTok had nothing new " + HARVEST_EMPTY_STOP + " times"; break; }
+                    } finally { busyEnd(); }
                 }
             } catch (InterruptedException ignored) {
             } finally {
@@ -665,18 +671,37 @@ public final class HelperService extends Service {
                 .put("state", st.state).put("lines", a).toString();
     }
 
-    /** Sends one chat message through the phone's page (only when the owner signed in on the phone), and says what happened. */
+    /**
+     * Sends one chat message through the phone's page (only when the owner signed in on the phone), and says what
+     * happened. {@code n}: the press's id (a newer tablet): the same press again gets the first answer and sends nothing.
+     */
     private String say(Uri u) throws Exception {
         String user = Prefs.cleanUser(u.getQueryParameter("u"));
         String text = u.getQueryParameter("text");
         if (user.isEmpty() || text == null || text.trim().isEmpty()) return err("nothing to send");
-        text = cutCodePoints(text.trim(), 150);
-        if (!TikTokBridge.signedIn()) return new JSONObject().put("ok", true).put("result", "not-signed-in").put("note", sayWords("not-signed-in")).toString();
+        text = cutCodePoints(text.trim(), 150).trim();
+        String nonce = u.getQueryParameter("n");
+        nonce = nonce == null ? "" : nonce.length() > 64 ? nonce.substring(0, 64) : nonce;
+        // An older tablet (no press id) waits 20 s for this answer, a newer one 60 s: the phone answers within that and
+        // starts no step it could not finish in time (review L5).
+        long deadline = SystemClock.elapsedRealtime() + (nonce.isEmpty() ? SAY_OLD_TABLET_MS : SAY_TABLET_MS);
+        String again = bridge.chatRepeat(nonce, user, text);
+        if (again != null) return sayAnswer(again, false);
+        if (!TikTokBridge.signedIn()) return sayAnswer("not-signed-in", false);
         if (!bridge.liveReady(user, 8000)) return err("the phone's page is not on this live yet (try again in a moment)");
         // One send per press: sendChat never posts the message twice (see TikTokBridge.sendChat).
-        String result = bridge.sendChat(user, u.getQueryParameter("r"), text.trim());
-        return new JSONObject().put("ok", true).put("result", result).put("seen", bridge.lastSendSeen())
-                .put("note", sayWords(result) + (bridge.lastSendSeen() ? " It shows in the live's chat." : "")).toString();
+        String result = bridge.sendChat(user, u.getQueryParameter("r"), text, nonce, deadline);
+        return sayAnswer(result, bridge.lastSendSeen());
+    }
+
+    /** How long the tablet waits for /say, less a margin: an older one (no press id) 20 s, a newer one 60 s. */
+    static final long SAY_OLD_TABLET_MS = 18_500, SAY_TABLET_MS = 56_000;
+
+    /** /say's answer. "repeat:R" (the same words a moment ago, not sent again) answers R, with its own words. */
+    private static String sayAnswer(String result, boolean seen) throws Exception {
+        String r = result.startsWith("repeat:") ? result.substring(7) : result;
+        return new JSONObject().put("ok", true).put("result", r).put("seen", seen)
+                .put("note", sayWords(result) + (seen ? " It shows in the live's chat." : "")).toString();
     }
 
     /** At most {@code max} characters as people count them (an emoji is one, never cut in half). */
@@ -700,6 +725,11 @@ public final class HelperService extends Service {
             return "Typed into the chat box, but TikTok did not send it. TikTok showed: “" + r.substring(6).trim() + "”.";
         }
         if (r.startsWith("http:")) return "TikTok refused the phone's request (HTTP " + r.substring(5) + "); nothing was sent.";
+        if (r.startsWith("repeat:")) {
+            return "sent".equals(r.substring(7))
+                    ? "You sent these same words a moment ago and they were sent, so the phone did not send them again."
+                    : "You sent these same words a moment ago and the phone could not tell whether they went, so it did not send them again: look at the chat first.";
+        }
         switch (r) {
             case "sent": return "Sent.";
             case "typed": return "Typed into the chat box, but TikTok did not send it (maybe chat is closed for you).";
@@ -708,6 +738,9 @@ public final class HelperService extends Service {
             case "empty": case "bad-answer": return "TikTok gave the phone an empty answer (it may want a check on the phone); nothing was sent.";
             case "unknown": return "The phone could not read TikTok's answer, so it may or may not have gone: look at the chat before sending it again.";
             case "unknown-page": return "The phone's page did not answer; nothing was sent.";
+            case "page-moved": return "The phone's TikTok page moved on to another request before the message went; nothing was sent. Try again.";
+            case "slow": return "TikTok was slow, so the phone stopped before trying the chat box; nothing was sent.";
+            case "busy-sending": return "The phone is still sending your last message; wait for its answer before sending again.";
             default: return "The phone's page did not say whether it was sent.";
         }
     }
@@ -875,7 +908,9 @@ public final class HelperService extends Service {
 
     private static JSONObject postsJson(TikTokBridge.ProfileAnswer a) throws Exception {
         JSONArray p = new JSONArray();
-        for (int i = 0; i < a.posts.size() && i < 60; i++) p.put(a.posts.get(i).toJson());
+        // A profile answered from what the phone kept may hold everything the tablet scrolled (its cursor is after the
+        // last of them), so all of them go, up to what the tablet keeps.
+        for (int i = 0; i < a.posts.size() && i < TikTokBridge.MAX_POSTS_ANSWER; i++) p.put(a.posts.get(i).toJson());
         return new JSONObject().put("ok", true).put("posts", p).put("cursor", a.cursor).put("more", a.more);
     }
 
@@ -899,8 +934,11 @@ public final class HelperService extends Service {
         String user = Prefs.cleanUser(u.getQueryParameter("u"));
         if (user.isEmpty()) return err("no creator named");
         boolean on = !"0".equals(u.getQueryParameter("on"));
-        String r = bridge.follow(user, on, 35000);                            // the tablet waits 45 s
-        return new JSONObject().put("ok", true).put("result", r).put("note", followWords(r, on, user)).toString();
+        String nonce = u.getQueryParameter("n");                              // the press's id (a newer tablet)
+        nonce = nonce == null ? "" : nonce.length() > 64 ? nonce.substring(0, 64) : nonce;
+        String r = bridge.follow(user, on, 35000, nonce);                     // the tablet waits 45 s
+        String note = "backoff".equals(r) ? bridge.backoffWords() : followWords(r, on, user);
+        return new JSONObject().put("ok", true).put("result", r).put("note", note).toString();
     }
 
     /** The tablet's words for a follow result (pure, unit-tested). */
@@ -913,6 +951,14 @@ public final class HelperService extends Service {
                     + " (code " + (p.length > 1 ? p[1] : "?") + ").";
         }
         switch (x) {
+            case "following-new": return "Following " + who + " on TikTok now.";
+            case "following-unsure": return "Following " + who + " on TikTok now. TikLive could not tell whether you already followed them,"
+                    + " so removing the favorite will leave this follow in place.";
+            case "requested-new": return "Asked to follow " + who + " (a private account: they have to accept).";
+            case "requested-unsure": return "Asked to follow " + who + " (a private account: they have to accept). TikLive could not tell"
+                    + " whether you had already asked, so removing the favorite will leave this in place.";
+            case "page-moved": return "The phone's TikTok page moved on to another request before the follow; nothing was changed. Try again.";
+            case "backoff": return "TikTok asked the phone to slow down a moment ago, so TikLive did not follow anyone (your account is not flagged). Try again in a few minutes.";
             case "following": return on ? "Following " + who + " on TikTok now." : "TikTok still shows you following " + who + ".";
             case "not-following": return on ? "TikTok did not follow " + who + "." : "Unfollowed " + who + " on TikTok.";
             case "requested": return "Asked to follow " + who + " (a private account: they have to accept).";
@@ -926,9 +972,11 @@ public final class HelperService extends Service {
         }
     }
 
-    // Favorites that were looked up lately (live or not), so Browse "Following" does not ask TikTok again each time.
+    // Favorites that were looked up lately (live or not), so Browse "Following" does not ask TikTok again each time:
+    // 60 at most, each with its room's 4 first streams only, dropped once 3 minutes old (review L9: it is static).
     private static final java.util.LinkedHashMap<String, Object[]> favChecked = new java.util.LinkedHashMap<>();
     static final long FAV_CHECK_MS = 3 * 60_000;
+    static final int FAV_CHECK_MAX = 60;
 
     /**
      * /following?fav=a,b,c: Browse "Following". The lives of accounts the signed-in owner follows that the LIVE page
@@ -962,6 +1010,7 @@ public final class HelperService extends Service {
         final java.util.concurrent.ConcurrentLinkedQueue<String> todo = new java.util.concurrent.ConcurrentLinkedQueue<>();
         long now = SystemClock.elapsedRealtime();
         synchronized (favChecked) {
+            favChecked.values().removeIf(c -> now - (Long) c[0] >= FAV_CHECK_MS);       // old answers say nothing now
             for (String n : names) {
                 Object[] c = favChecked.get(n.toLowerCase(java.util.Locale.ROOT));
                 if (c != null && now - (Long) c[0] < FAV_CHECK_MS) { if (c[1] != null) live.add((Room) c[1]); }
@@ -976,10 +1025,10 @@ public final class HelperService extends Service {
                     Room r = null;
                     try { r = TikTokApi.byUser(n, deadline); } catch (Exception ignored) { }
                     Room liveOne = r != null && r.isLive() ? r : null;
-                    if (liveOne != null) live.add(liveOne);
+                    if (liveOne != null) { liveOne.trimStreams(); live.add(liveOne); }     // the tablet's first choices
                     synchronized (favChecked) {
                         favChecked.put(n.toLowerCase(java.util.Locale.ROOT), new Object[]{SystemClock.elapsedRealtime(), liveOne});
-                        while (favChecked.size() > 200) favChecked.remove(favChecked.keySet().iterator().next());
+                        while (favChecked.size() > FAV_CHECK_MAX) favChecked.remove(favChecked.keySet().iterator().next());
                     }
                 }
             }, "fav-check");
@@ -1025,25 +1074,35 @@ public final class HelperService extends Service {
         }
     }
 
-    /** Fetches one address and passes it on; false (nothing written) when TikTok refused it, so another may be tried. */
+    /** Redirects the media relay follows, each checked before it is asked (review L1). */
+    static final int MEDIA_HOPS = 3;
+    /** A tablet that takes no bytes for this long has gone (asleep, off the hotspot): the relay stops (review L2). */
+    static final long MEDIA_STALL_MS = 30_000;
+
+    /**
+     * Fetches one address and passes it on; false (nothing written) when TikTok refused it, so another may be tried.
+     * Redirects are followed by hand: each next address must be one of TikTok's own file hosts before it is asked, and
+     * gets only its own cookies, so the TikTok sign-in never goes anywhere else (L1).
+     */
     private boolean relay(Socket sock, String url, String range, String kind) throws IOException {
-        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        java.net.HttpURLConnection c = null;
         try {
-            c.setConnectTimeout(8000);
-            c.setReadTimeout(15000);
-            c.setUseCaches(false);
-            c.setInstanceFollowRedirects(true);
-            c.setRequestProperty("User-Agent", Net.UA);
-            c.setRequestProperty("Referer", "https://www.tiktok.com/");
-            c.setRequestProperty("Accept", "*/*");
-            c.setRequestProperty("Accept-Encoding", "identity");
-            try {
-                String ck = android.webkit.CookieManager.getInstance().getCookie(url);
-                if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);     // never logged
-            } catch (Throwable ignored) { }
-            if (TikTokWeb.parseRange(range) != null) c.setRequestProperty("Range", range);
-            int code = c.getResponseCode();
-            if ((code != 200 && code != 206) || !TikTokWeb.mediaHostAllowed(c.getURL().toString())) {
+            String at = url;
+            int code;
+            for (int hop = 0; ; hop++) {
+                c = mediaConnection(at, range);
+                code = c.getResponseCode();
+                if (code < 300 || code >= 400) break;
+                String next = TikTokWeb.nextHop(at, c.getHeaderField("Location"));
+                c.disconnect();
+                c = null;
+                if (next == null || hop + 1 >= MEDIA_HOPS) {
+                    Diag.log("media " + kind + ": TikTok sent the file " + (next == null ? "away from its own file hosts" : "through too many redirects") + "; not fetched");
+                    return false;
+                }
+                at = next;
+            }
+            if (code != 200 && code != 206) {
                 Diag.log("media " + kind + ": TikTok answered " + code);
                 return false;
             }
@@ -1056,26 +1115,64 @@ public final class HelperService extends Service {
             if (len >= 0) h.append("\r\nContent-Length: ").append(len);
             if (code == 206 && cr != null) h.append("\r\nContent-Range: ").append(cr.replaceAll("[\r\n]", ""));
             h.append("\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
-            OutputStream out = sock.getOutputStream();
-            out.write(h.toString().getBytes(StandardCharsets.UTF_8));
-            long sent = 0, lastHold = SystemClock.elapsedRealtime();
-            try (InputStream in = c.getInputStream()) {
-                byte[] buf = new byte[64 * 1024];
-                int n;
-                while ((n = in.read(buf)) > 0 && !stopping) {
-                    out.write(buf, 0, n);
-                    sent += n;
-                    if (sent > 400L * 1024 * 1024) break;                 // no post is this big
-                    long now = SystemClock.elapsedRealtime();
-                    if (now - lastHold > 20_000) { lastHold = now; busyStart(); busyEnd(); }   // the 45 s wake lock again
+            // A write to a tablet that has gone blocks until TCP gives up (often 10 minutes or more), holding a worker and
+            // one of the three media places: a watchdog closes the connection when nothing went out for 30 s (L2).
+            final java.util.concurrent.atomic.AtomicLong moved = new java.util.concurrent.atomic.AtomicLong(SystemClock.elapsedRealtime());
+            final java.util.concurrent.atomic.AtomicBoolean over = new java.util.concurrent.atomic.AtomicBoolean();
+            Runnable dog = new Runnable() {
+                @Override public void run() {
+                    if (over.get()) return;
+                    if (SystemClock.elapsedRealtime() - moved.get() < MEDIA_STALL_MS) { main.postDelayed(this, 10_000); return; }
+                    Diag.log("media " + kind + ": the tablet took nothing for 30 s; stopped");
+                    try { sock.close(); } catch (IOException ignored) { }      // the blocked write ends now
                 }
-                out.flush();
-            } catch (IOException gone) {
-                // The tablet closed the connection (it seeks, or the viewer closed): nothing to do.
+            };
+            main.postDelayed(dog, 10_000);
+            try {
+                OutputStream out = sock.getOutputStream();
+                out.write(h.toString().getBytes(StandardCharsets.UTF_8));
+                long sent = 0, lastHold = SystemClock.elapsedRealtime();
+                try (InputStream in = c.getInputStream()) {
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0 && !stopping) {
+                        out.write(buf, 0, n);
+                        long now = SystemClock.elapsedRealtime();
+                        moved.set(now);
+                        sent += n;
+                        if (sent > 400L * 1024 * 1024) break;                 // no post is this big
+                        if (now - lastHold > 20_000) { lastHold = now; busyStart(); busyEnd(); }   // the 45 s wake lock again
+                    }
+                    out.flush();
+                } catch (IOException gone) {
+                    // The tablet closed the connection (it seeks, the viewer closed, or the watchdog ended it).
+                }
+            } finally {
+                over.set(true);
+                main.removeCallbacks(dog);
             }
             return true;
         } finally {
-            c.disconnect();
+            if (c != null) c.disconnect();
         }
+    }
+
+    /** One media request: TikTok's own headers, this address's own cookies, no redirects followed (relay checks each). */
+    private static java.net.HttpURLConnection mediaConnection(String url, String range) throws IOException {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(15000);
+        c.setUseCaches(false);
+        c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("User-Agent", Net.UA);
+        c.setRequestProperty("Referer", "https://www.tiktok.com/");
+        c.setRequestProperty("Accept", "*/*");
+        c.setRequestProperty("Accept-Encoding", "identity");
+        try {
+            String ck = android.webkit.CookieManager.getInstance().getCookie(url);
+            if (ck != null && !ck.isEmpty()) c.setRequestProperty("Cookie", ck);     // never logged
+        } catch (Throwable ignored) { }
+        if (TikTokWeb.parseRange(range) != null) c.setRequestProperty("Range", range);
+        return c;
     }
 }

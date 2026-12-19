@@ -440,6 +440,8 @@ final class TikTokWeb {
      */
     static String chatResult(int http, String body) {
         if (http <= 0) return "unknown";
+        // A server error can come after TikTok's chat already took the message (review L7): it may have been posted.
+        if (http >= 500) return "unknown";
         String b = body == null ? "" : body.trim();
         if (http == 200 && b.isEmpty()) return "empty";
         JSONObject o = null;
@@ -448,20 +450,32 @@ final class TikTokWeb {
         int code = statusCode(o);
         if (code == 0) return "sent";
         if (code == 20003) return "not-signed-in";
-        if (code == Integer.MIN_VALUE) return http == 200 ? "bad-answer" : "http:" + http;
+        // TikTok's answer with no status at all: nobody can tell what happened, so it is never followed by another way.
+        if (code == Integer.MIN_VALUE) return http == 200 ? "unknown" : "http:" + http;
         String w = tiktokWords(o).replace(':', ' ');
         return "rejected:" + code + (w.isEmpty() ? "" : ":" + w);
     }
 
     /**
-     * Whether a chat answer proves the request never reached TikTok's chat (an empty answer, an error page, no status
-     * at all), so the page's own chat box may be tried next without posting the message twice. A status that is not 0
-     * is TikTok refusing the message itself (muted, slow mode, followers only...): the chat box would be refused too, so
-     * that is reported, not tried again. "unknown" (no answer at all) never counts: it may have been posted. Pure.
+     * Whether a chat answer proves the request never reached TikTok's chat (an empty answer, an HTML or error page, a
+     * refusal below 500), so the page's own chat box may be tried next without posting the message twice. A status that
+     * is not 0 is TikTok refusing the message itself (muted, slow mode, followers only...): the chat box would be
+     * refused too, so that is reported, not tried again. "unknown" (no answer, a 5xx, an answer with no status) never
+     * counts: it may have been posted. Pure.
      */
     static boolean chatNotPosted(String result) {
         if (result == null) return false;
-        return result.equals("empty") || result.equals("bad-answer") || result.startsWith("http:");
+        if (result.startsWith("http:")) {
+            int c;
+            try { c = Integer.parseInt(result.substring(5).trim()); } catch (NumberFormatException e) { return false; }
+            return c > 0 && c < 500;
+        }
+        return result.equals("empty") || result.equals("bad-answer");
+    }
+
+    /** Whether a chat result means the message may be in the live now (then the same text is never sent again at once). */
+    static boolean chatMayHavePosted(String result) {
+        return "sent".equals(result) || "unknown".equals(result);
     }
 
     /** A follow request's answer: "following" / "not-following" / "requested" / "not-signed-in" / "rejected:CODE:words" / ... */
@@ -491,6 +505,188 @@ final class TikTokWeb {
                 || t.equals("message")) return 1;
         if (t.startsWith("follow")) return 0;           // "Follow", "Follow back"
         return -1;
+    }
+
+    /** As {@link #buttonFollowState(String)}, with the button's data-e2e name: an "unfollow-button" means following. */
+    static int buttonFollowState(String text, String e2e) {
+        if (e2e != null && e2e.trim().equalsIgnoreCase("unfollow-button")) return 1;
+        return buttonFollowState(text);
+    }
+
+    /**
+     * Before a follow: 1 already following (TikTok's relation, or the profile's own button, says so: then nothing is
+     * touched), 0 positively not following, -1 nobody can tell. Any sign of following wins, so a follow the owner made by
+     * hand is never taken for TikLive's own (review M4). {@code relation}: TikTok's relation from the profile's data
+     * (0, 1, 2 friends, 4 requested; -1 unknown). {@code button}: {@link #buttonFollowState}. Pure, unit-tested.
+     */
+    static int stateBeforeFollow(int relation, int button) {
+        if (relation == 1 || relation == 2 || relation == 4 || button == 1) return 1;
+        if (relation == 0 || button == 0) return 0;
+        return -1;
+    }
+
+    /**
+     * A follow's result as the tablet records it. TikLive may later undo only a follow it made itself, so "-new" is added
+     * when the account was positively not followed before ({@code stateBefore} 0), "-unsure" when nobody could tell (the
+     * tablet then never unfollows it). Other results pass through. Pure, unit-tested.
+     */
+    static String followOutcome(String result, int stateBefore) {
+        if (!"following".equals(result) && !"requested".equals(result)) return result;
+        return result + (stateBefore == 0 ? "-new" : "-unsure");
+    }
+
+    /** Whether the tablet may record a follow as TikLive's own (so removing the favorite later unfollows it). */
+    static boolean followMadeByApp(String result) {
+        return "following-new".equals(result) || "requested-new".equals(result);
+    }
+
+    /** TikTok's relation after a follow result (1 following, 4 requested, 0 not following); {@code old} when it says nothing. */
+    static int relationAfter(String result, int old) {
+        if (result == null) return old;
+        if (result.startsWith("following")) return 1;
+        if (result.startsWith("requested")) return 4;
+        if (result.equals("not-following")) return 0;
+        return old;
+    }
+
+    // ---------------------------------------------------------------- which page is open (review H1, M1)
+
+    private static String handle(String user) {
+        String s = user == null ? "" : user.trim();
+        while (s.startsWith("@")) s = s.substring(1);
+        return s.toLowerCase(Locale.ROOT);
+    }
+
+    /** The address without its query and fragment (so a character a query may hold never spoils reading the rest). */
+    private static String noQuery(String url) {
+        String u = url.trim();
+        int cut = u.length();
+        for (char ch : new char[]{'?', '#'}) { int i = u.indexOf(ch); if (i >= 0 && i < cut) cut = i; }
+        return u.substring(0, cut);
+    }
+
+    /** The path of a tiktok.com (https) address, decoded, in lower case, without a trailing "/"; "" for any other. */
+    private static String tiktokPath(String url) {
+        if (url == null) return "";
+        try {
+            String base = noQuery(url);
+            if (!LoginGuard.trustedHost(base)) return "";
+            String p = new java.net.URI(base).getPath();
+            if (p == null) return "";
+            while (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
+            return p.toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Whether {@code url} is {@code user}'s own profile page on tiktok.com (any case; a trailing "/" or a query allowed). */
+    static boolean isProfileOf(String url, String user) {
+        String h = handle(user);
+        return !h.isEmpty() && tiktokPath(url).equals("/@" + h);
+    }
+
+    /** Whether {@code url} is {@code user}'s own live page on tiktok.com ("/@user/live", any case). */
+    static boolean isLiveOf(String url, String user) {
+        String h = handle(user);
+        return !h.isEmpty() && tiktokPath(url).equals("/@" + h + "/live");
+    }
+
+    // ---------------------------------------------------------------- not asking TikTok too much (review: the shared back-off)
+
+    /**
+     * One shared pause for what TikLive asks TikTok for by itself beyond opening a page: more lives (the feed repeat),
+     * more posts, more accounts, follows and profile pages. After TikTok answers 403/429 or shows a check (captcha),
+     * none of those is asked for 10 minutes, so the owner's account is not flagged; a refusal within 30 minutes of the
+     * last pause doubles it (20, 40, 60 minutes at most). A refusal while it pauses keeps it going at least that long
+     * again. Times are the phone's elapsedRealtime, passed in, so it is unit-tested. Not thread-safe: hold a lock.
+     */
+    static final class Backoff {
+        static final long BASE_MS = 10 * 60_000L, MAX_MS = 60 * 60_000L, SOON_MS = 30 * 60_000L;
+        private long until, length;
+        private String why = "";
+
+        void refuse(long now, String reason) {
+            String r = reason == null ? "" : reason;
+            if (now < until) {                                         // already pausing: at least as long again from now
+                until = Math.max(until, now + length);
+                if (why.isEmpty()) why = r;
+                return;
+            }
+            boolean soon = length > 0 && now - until < SOON_MS;       // refused again soon after the last pause ended
+            length = soon ? Math.min(MAX_MS, length * 2) : BASE_MS;
+            until = now + length;
+            why = r;
+        }
+
+        boolean active(long now) { return now < until; }
+        long leftMs(long now) { return Math.max(0, until - now); }
+        String why() { return why; }
+
+        /** The owner passed TikTok's check by hand on the phone: go on now (a refusal soon after still doubles). */
+        void clear(long now) { until = Math.min(until, now); why = ""; }
+    }
+
+    /** What the tablet is told while the pause lasts ({@code why}: "check" or "http:403" / "http:429"). Pure. */
+    static String backoffWords(String why, long leftMs) {
+        long min = Math.max(1, (leftMs + 59_999) / 60_000);
+        boolean check = "check".equals(why);
+        String cause = check ? "TikTok showed a check (captcha) on the phone"
+                : why != null && why.startsWith("http:") ? "TikTok answered the phone with “too many” or “not allowed” (" + why.substring(5) + ")"
+                : "TikTok refused the phone";
+        return cause + ", so TikLive waits " + min + " more minute" + (min == 1 ? "" : "s")
+                + " before opening profiles, searching accounts or following, so your account is not flagged."
+                + (check ? " To go on now, open TikLive on the phone and pass the check (Show TikTok page)." : "");
+    }
+
+    /**
+     * A short memory of answers by key (one press's id, or a creator and a message): at most {@code max} entries, each
+     * kept {@code ttlMs}. Used so the same press is never acted on twice (review M2). Times are passed in (unit-tested).
+     * Not thread-safe: callers hold their own lock.
+     */
+    static final class Recent {
+        private final int max;
+        private final long ttl;
+        private final LinkedHashMap<String, Object[]> m = new LinkedHashMap<>();
+
+        Recent(int max, long ttlMs) { this.max = Math.max(1, max); this.ttl = ttlMs; }
+
+        void put(String key, String value, long now) {
+            if (key == null || key.isEmpty()) return;
+            m.remove(key);
+            m.put(key, new Object[]{now, value});
+            while (m.size() > max) m.remove(m.keySet().iterator().next());
+        }
+
+        String get(String key, long now) {
+            if (key == null || key.isEmpty()) return null;
+            Object[] e = m.get(key);
+            if (e == null) return null;
+            if (now - (Long) e[0] > ttl) { m.remove(key); return null; }
+            return (String) e[1];
+        }
+
+        void clear() { m.clear(); }
+    }
+
+    /** The memory key for one creator's message (the same words to the same live). */
+    static String chatKey(String user, String text) {
+        return handle(user) + "\n" + (text == null ? "" : text.trim());
+    }
+
+    /**
+     * Where a media redirect goes ({@code location} read against {@code current}), or null when it leaves TikTok's own
+     * file hosts or is not an address: checked before it is asked, so the phone's TikTok cookies never go anywhere else
+     * (review L1). Pure.
+     */
+    static String nextHop(String current, String location) {
+        if (location == null || location.trim().isEmpty()) return null;
+        try {
+            String next = new java.net.URL(new java.net.URL(current), location.trim()).toString();
+            return mediaHostAllowed(next) ? next : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------- following, media
