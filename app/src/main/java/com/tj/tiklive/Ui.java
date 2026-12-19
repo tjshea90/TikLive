@@ -40,9 +40,13 @@ final class Ui {
     }
 
     /** Marks a pill as the chosen one (bright with dark text) or not. */
-    static void select(Button b, boolean on) {
+    static void select(Button b, boolean on) { select(b, on, false); }
+
+    /** {@code onBlack}: on a black screen (Browse) the video overlay's dark fill would be invisible, so use the light one. */
+    static void select(Button b, boolean on, boolean onBlack) {
         Context c = b.getContext();
-        b.setBackground(shape(dp(c, 20), on ? 0xFF25F4EE : 0x66000000, on ? 0xFF8CF9F5 : 0xCC444444));
+        b.setBackground(shape(dp(c, 20), on ? 0xFF25F4EE : onBlack ? 0x33FFFFFF : 0x66000000,
+                on ? 0xFF8CF9F5 : onBlack ? 0x66FFFFFF : 0xCC444444));
         b.setTextColor(on ? Color.BLACK : Color.WHITE);
     }
 
@@ -60,13 +64,16 @@ final class Ui {
     }
 
     /** A see-through pill for the buttons over the video. */
-    static Button pill(Context c, String label) {
+    static Button pill(Context c, String label) { return pill(c, label, false); }
+
+    /** {@code onBlack}: the lighter fill of a plain button, for a black screen (Browse). */
+    static Button pill(Context c, String label, boolean onBlack) {
         Button b = new Button(c);
         b.setText(label);
         b.setAllCaps(false);
         b.setTextSize(14);
         b.setTextColor(Color.WHITE);
-        b.setBackground(shape(dp(c, 20), 0x66000000, 0xCC444444));
+        b.setBackground(shape(dp(c, 20), onBlack ? 0x33FFFFFF : 0x66000000, onBlack ? 0x66FFFFFF : 0xCC444444));
         b.setMinHeight(dp(c, 44));
         b.setMinimumHeight(dp(c, 44));
         b.setMinWidth(0);

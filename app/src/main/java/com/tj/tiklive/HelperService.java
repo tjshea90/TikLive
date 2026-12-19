@@ -49,6 +49,7 @@ public final class HelperService extends Service {
     private static final Object SHARE_LOCK = new Object();
     // Seeded from the clock so a restarted helper never goes back to a number the tablet has already seen.
     private static int shareSeq = (int) (System.currentTimeMillis() / 1000L);
+    private static int waitGen;                       // each /wait takes the next number: an older one still parked answers at once
     private static String shareTarget = "";
     private static Room shareRoom;
     private static long shareAt;                       // System.currentTimeMillis() of the last share, 0 when none
@@ -382,7 +383,11 @@ public final class HelperService extends Service {
     private String waitShare(int since) throws Exception {
         long end = System.currentTimeMillis() + 25000;
         synchronized (SHARE_LOCK) {
-            while (shareSeq <= since && System.currentTimeMillis() < end) {
+            // The tablet starts a new watcher whenever its screen starts and ignores the old one's answer: let the old
+            // one go now instead of holding one of the helper's six workers for up to 25 s.
+            final int my = ++waitGen;
+            SHARE_LOCK.notifyAll();
+            while (shareSeq <= since && my == waitGen && System.currentTimeMillis() < end) {
                 SHARE_LOCK.wait(Math.max(1, end - System.currentTimeMillis()));
             }
             // "pv": this phone's version number, so a tablet that is older can offer to update itself.

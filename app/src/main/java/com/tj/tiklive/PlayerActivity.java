@@ -106,6 +106,7 @@ public final class PlayerActivity extends Activity {
     private int browseGen;                    // bumped when the topic changes, so an older answer is dropped
     private int browseFetched;                // rooms the phone has handed out for the grid (More starts here)
     private long browseAt;
+    private long lastAskAt;                   // when the last list request left for the phone
 
     private volatile boolean started;
     private volatile boolean destroyed;
@@ -301,6 +302,8 @@ public final class PlayerActivity extends Activity {
         keepAwake(false);
         if (browseOpen) {
             browse.onShow();           // the player is made only when something plays (see playRoom)
+            // Back after a while: the grid shows lives that have ended by now, so ask again (as openBrowse does).
+            if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
         } else if (room != null) {
             playRoom(room);
         } else if (!list.isEmpty() && pos < 0) {
@@ -308,17 +311,20 @@ public final class PlayerActivity extends Activity {
         } else if (list.isEmpty() && !loadingMore && (kind.equals("feed") || kind.equals("search"))) {
             loadList(kind, query);
         }
+        shareFirst = true;             // a share that waited while the app was away is only wanted if it is under 10 minutes old
         startShareWatch();
-        tellPhone("/wake");            // the phone helper opens its TikTok page now, so lives come quickly
+        // A list request just sent wakes the phone and opens its page itself; a second page load from /wake would only
+        // cancel the first one.
+        if (SystemClock.elapsedRealtime() - lastAskAt > 2000) tellPhone("/wake");   // opens the phone's TikTok page now, so lives come quickly
     }
 
     /** Wakes the phone helper or lets it sleep (it sleeps a minute after /sleep unless the tablet asks again). */
     private void tellPhone(String path) {
-        try {
-            bg.execute(() -> {
-                try { link.get(path, 5000); } catch (Exception e) { Diag.log("phone " + path + ": " + e.getMessage()); }
-            });
-        } catch (RuntimeException ignored) { /* shutting down */ }
+        // Its own short thread, not the shared pool: onDestroy shuts the pool down at once, and a /sleep queued behind
+        // slow Browse or lookup calls would be dropped (the phone would then rest only after its 3-minute fallback).
+        new Thread(() -> {
+            try { link.get(path, 5000); } catch (Exception e) { Diag.log("phone " + path + ": " + e.getMessage()); }
+        }, "tell-phone").start();
     }
 
     @Override
@@ -329,7 +335,7 @@ public final class PlayerActivity extends Activity {
         if (player != null) { player.release(); player = null; }
         main.removeCallbacks(watchdog);
         shareGen++;
-        if (browse != null) browse.onHide();        // no picture work in the background
+        if (browse != null) browse.release();       // no picture work in the background
         Updater.activityStopped();
         super.onStop();
     }
@@ -343,12 +349,19 @@ public final class PlayerActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
-        if (browse != null) browse.onHide();
+        if (browse != null) browse.release();
         listGen++;
         playGen++;
         main.removeCallbacksAndMessages(null);
         bg.shutdownNow();
         super.onDestroy();
+    }
+
+    /** Memory is short while a live plays (Browse is hidden): give back the covers kept for the way back to the grid. */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (!browseOpen && browse != null && level >= TRIM_MEMORY_RUNNING_CRITICAL) browse.release();
     }
 
     @Override
@@ -624,6 +637,7 @@ public final class PlayerActivity extends Activity {
     private void fetchMore(int gen, boolean playFirst) {
         if (loadingMore || endOfList || destroyed) return;
         loadingMore = true;
+        lastAskAt = SystemClock.elapsedRealtime();
         int n = fetched == 0 ? 3 : 8;      // a small first page, so the first live starts sooner
         String path = kind.equals("search")
                 ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n
@@ -749,7 +763,10 @@ public final class PlayerActivity extends Activity {
      * The first page of the grid or the next one, for the chosen topic. "All" asks the phone's kept LIVE feed list
      * (a reload keeps the lives of the last 30 minutes and adds new ones); a topic asks the phone's merged searches.
      */
-    private void loadBrowse(boolean fresh) {
+    private void loadBrowse(boolean fresh) { loadBrowse(fresh, 0); }
+
+    /** {@code attempt}: 0 for a load the user (or a screen change) started, 1 and 2 for the automatic retries. */
+    private void loadBrowse(boolean fresh, int attempt) {
         if (browseLoading || destroyed || browse == null) return;
         browseLoading = true;
         final int gen = ++browseGen;
@@ -757,6 +774,7 @@ public final class PlayerActivity extends Activity {
         final String topic = prefs.browseTopic();
         final boolean all = Topics.ALL.equals(topic);
         browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
+        final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
         bg.execute(() -> {
             List<Room> got = null;
             String why = "";
@@ -768,12 +786,25 @@ public final class PlayerActivity extends Activity {
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
             final List<Room> g = got;
+            final boolean phoneSaid = said;
             final String problem = said ? phoneSays(why) : phoneProblem(why);
             main.post(() -> {
                 if (gen != browseGen) return;          // another topic was chosen meanwhile: that load answers
                 browseLoading = false;
                 if (destroyed) return;
                 if (g == null) {
+                    // The tablet often joins the phone's hotspot a few seconds after the app opens: for a link that is
+                    // not up yet (a failure that came at once, not the phone's answer and not a long wait that timed
+                    // out) try again after 4 s and 8 s before giving up.
+                    if (fresh && !phoneSaid && attempt < 2 && started && SystemClock.elapsedRealtime() - askedAt < 10_000) {
+                        browse.setLoading(true, "Waiting for the phone…");
+                        main.postDelayed(() -> {
+                            if (gen != browseGen || destroyed || browse == null || browseLoading) return;   // something newer took over
+                            if (!started) { browse.setEnd(true); browse.setLoading(false, problem + "\n(⟳ tries again)"); return; }
+                            loadBrowse(true, attempt + 1);
+                        }, attempt == 0 ? 4000 : 8000);
+                        return;
+                    }
                     browse.setEnd(true);               // no automatic asking again after a failure
                     browse.setLoading(false, problem + "\n(⟳ tries again)");
                     return;

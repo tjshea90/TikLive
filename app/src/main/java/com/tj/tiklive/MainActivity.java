@@ -29,7 +29,7 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button toggle;
     private FrameLayout pageBox;
-    private Button pageBtn;
+    private Button pageBtn, battBtn;
     private TextView helpText;
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -84,11 +84,20 @@ public final class MainActivity extends Activity {
         toggle = Ui.button(this, "", true);
         toggle.setOnClickListener(v -> {
             boolean on = !HelperService.isRunning();
+            if (!on && pageBox.getVisibility() == View.VISIBLE) hidePage();   // the page is about to be destroyed: close its box too
             prefs.setHelperOn(on);
             if (on) HelperService.start(this); else HelperService.stop(this);
             main.postDelayed(this::refresh, 400);
         });
         col.addView(toggle, wide());
+
+        // Shown only while Android may still stop the helper in the background (the one-time prompt may have been dismissed).
+        battBtn = Ui.button(this, "Allow background · Android may stop the helper when the phone sleeps", false);
+        battBtn.setVisibility(View.GONE);
+        battBtn.setOnClickListener(v -> openBatterySetting());
+        LinearLayout.LayoutParams blp = wide();
+        blp.topMargin = Ui.dp(this, 8);
+        col.addView(battBtn, blp);
 
         Button upd = Ui.button(this, "Update TikLive (now " + BuildConfigVersion.name(this) + ")", false);
         upd.setOnClickListener(v -> updateNow(upd));
@@ -102,6 +111,12 @@ public final class MainActivity extends Activity {
         pageBtn = page;
         Button log = Ui.button(this, "Log", false);
         Button other = Ui.button(this, "Switch to tablet", false);
+        // Three buttons share the width: smaller text that shrinks further if the font is large, so no label is cut off.
+        for (Button x : new Button[]{page, log, other}) {
+            x.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0);
+            x.setMaxLines(1);
+            x.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        }
         row.addView(page, weight());
         row.addView(log, weight());
         row.addView(other, weight());
@@ -181,6 +196,10 @@ public final class MainActivity extends Activity {
         android.content.SharedPreferences sp = getSharedPreferences("tiklive", MODE_PRIVATE);
         if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName()) || sp.getBoolean("askedBattery", false)) return;
         sp.edit().putBoolean("askedBattery", true).apply();
+        openBatterySetting();
+    }
+
+    private void openBatterySetting() {
         try {
             startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     android.net.Uri.parse("package:" + getPackageName())));
@@ -234,7 +253,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() { super.onStart(); Updater.activityStarted(); }
 
-    @Override protected void onResume() { super.onResume(); main.post(tick); }
+    @Override protected void onResume() {
+        super.onResume();
+        main.post(tick);
+        if (battBtn != null) {
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            battBtn.setVisibility(pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName()) ? View.VISIBLE : View.GONE);
+        }
+    }
     @Override protected void onPause() { main.removeCallbacks(tick); super.onPause(); }
 
     /** Leaving the screen with the page still attached would keep it running (and loading pictures) for good. */

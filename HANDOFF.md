@@ -1,6 +1,7 @@
 # TikLive handoff (read this first)
 
 ## State (2026-12-19)
+- Fifth audit (AI Hub order, built + unit tests green locally, released from main): see "Fifth audit" below. Newest = that.
 - Newest: Browse revamp (topics, paging, fewest viewers) - see its section below. Untested on devices.
 - DONE, untested on devices and against TikTok: the whole first version (phone helper + tablet player, feed,
   search, @name, favorites, share-from-phone, settings, log). Builds only on GitHub Actions (no Android SDK in the
@@ -33,6 +34,23 @@
   Test-connection button (I2 part), serialising WebView requests, audio focus, wake-lock changes.
 - Left out on purpose: pairing token, long-press remove favorite, source label, port-busy notice, idle WebView
   destroy, wake-lock changes (see the audit message).
+
+## Fifth audit (AI Hub order, 2026-12-19) - built + unit tests green locally, NOT tested on devices
+Started from 635ff00 (= v1.0.11 = `main` = `claude/browse-topics-2vsdym`), worked on `claude/tiklive-ai-audit-jay4vl`,
+released by fast-forwarding `main` (CI releases only from main) and `claude/browse-topics-2vsdym`. Owner answers: topics
+GTA 6 / Cats / Chatting show 0 feeds (so no new topics), build chat+sign-in anyway, pairing token yes.
+Kept: A1 `/sleep` `/wake` on their own thread (not lost when the 2-thread pool is shut down); A4 Browse buttons light fill on
+black + "▼ Most viewers"/"▲ Fewest viewers"; A5 grid keeps the top card when a page arrives (by key); A6 Browse reloads after the app
+returns if older than 60 s; A7 phone's 3 buttons shrink text (autosize 10-14 sp); A8 helper off closes the page box; A9 phone shows
+"Allow background" while battery optimisation is on; A10 stale share (>10 min) not played after Home; A11 covers that can never load
+(>300 KB, 4xx, not an image) are not re-fetched; A12 no `/wake` right after a list request (double page load); A13 an older `/wait`
+long-poll answers at once; B1 Browse covers paused (not freed) while a live plays, freed on Stop/low memory; B2 up to 3 cover
+threads (end when idle); B3 Browse retries 4 s / 8 s after a fast connect failure.
+NOT done (and why): A2 (own pool for Browse) and A3 (one-page-at-a-time token on the phone) - they only help together and the
+topic walk is the part that returns 0 feeds, which cannot be tested here; A14 (trim phone RAM) - no measured gain; B4 more topics -
+topics return 0 feeds today; chat overlay, sign-in/chat and pairing token - need TikTok's real page and a device to try on
+(the chat probe from the Browse revamp is still the only chat code); network config, Bluetooth/VPN, signing-key rotation.
+NEXT: Tj installs, checks Browse buttons on the tablet at font 1.2, and sends the phone log for the topics (`/diag` "pools").
 
 ## Fourth audit (AI Hub order, 2026-12-18) - DONE, released (see git tags / Actions)
 Owner answers: phone is Android 17 (no Shizuku), manual female/male marks yes, open on Browse yes.

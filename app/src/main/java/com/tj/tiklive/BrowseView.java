@@ -52,6 +52,7 @@ final class BrowseView extends LinearLayout {
     private final Button[] topicBtns = new Button[Topics.IDS.length];
     private boolean end;                          // the phone had nothing more: no automatic asking until a reload
     private final BaseAdapter adapter;
+    private final GridView grid;
     private CoverLoader covers;
     private boolean loading;
     private String message = "";
@@ -71,10 +72,10 @@ final class BrowseView extends LinearLayout {
         TextView title = Ui.text(c, "Browse", 20, Color.WHITE);
         title.setSingleLine(true);
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        filterBtn = Ui.pill(c, "");
-        refreshBtn = Ui.pill(c, "⟳");
-        Button settings = Ui.pill(c, "⚙");
-        Button close = Ui.pill(c, "✕");
+        filterBtn = Ui.pill(c, "", true);
+        refreshBtn = Ui.pill(c, "⟳", true);
+        Button settings = Ui.pill(c, "⚙", true);
+        Button close = Ui.pill(c, "✕", true);
         refreshBtn.setContentDescription("Refresh");
         settings.setContentDescription("Settings");
         close.setContentDescription("Close Browse");
@@ -92,7 +93,7 @@ final class BrowseView extends LinearLayout {
         chips.setGravity(Gravity.CENTER_VERTICAL);
         for (int i = 0; i < Topics.IDS.length; i++) {
             final String id = Topics.IDS[i];
-            Button b = Ui.pill(c, Topics.label(id));
+            Button b = Ui.pill(c, Topics.label(id), true);
             b.setContentDescription("Topic: " + Topics.label(id));
             b.setOnClickListener(v -> chooseTopic(id));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -100,7 +101,7 @@ final class BrowseView extends LinearLayout {
             chips.addView(b, lp);
             topicBtns[i] = b;
         }
-        sortBtn = Ui.pill(c, "");
+        sortBtn = Ui.pill(c, "", true);
         sortBtn.setContentDescription("Order of the lives");
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         slp.setMarginStart(Ui.dp(c, 14));
@@ -116,7 +117,7 @@ final class BrowseView extends LinearLayout {
         info.setPadding(Ui.dp(c, 2), Ui.dp(c, 6), 0, Ui.dp(c, 6));
         addView(info);
 
-        GridView grid = new GridView(c);
+        grid = new GridView(c);
         grid.setNumColumns(3);
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
         grid.setHorizontalSpacing(Ui.dp(c, 6));
@@ -162,11 +163,17 @@ final class BrowseView extends LinearLayout {
 
     // ---------------------------------------------------------------- what the activity tells it
 
-    /** Shown again: pictures may load. */
-    void onShow() { if (covers == null) covers = new CoverLoader(); adapter.notifyDataSetChanged(); }
+    /** Shown again: pictures may load (the covers kept while a live played are still there). */
+    void onShow() {
+        if (covers == null) covers = new CoverLoader(); else covers.resume();
+        adapter.notifyDataSetChanged();
+    }
 
-    /** Hidden: stop the picture work and give back its memory. */
-    void onHide() { if (covers != null) { covers.shutdown(); covers = null; } }
+    /** Hidden behind a live: no new downloads, but the small cover cache stays, so going back to the grid is instant. */
+    void onHide() { if (covers != null) covers.pause(); }
+
+    /** The app left the screen or memory is short: stop the picture work and give back its memory. */
+    void release() { if (covers != null) { covers.shutdown(); covers = null; } }
 
     boolean isEmpty() { return all.isEmpty(); }
 
@@ -188,8 +195,16 @@ final class BrowseView extends LinearLayout {
     }
 
     void addAll(List<Room> rooms) {
+        // New lives sort in among the old ones: keep the card at the top of the screen where it is, not its row number.
+        int first = grid.getFirstVisiblePosition();
+        String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
         rebuild();
+        if (topKey != null) {
+            for (int i = 1; i < shown.size(); i++) {
+                if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
+            }
+        }
     }
 
     void setLoading(boolean on, String text) {
@@ -211,9 +226,9 @@ final class BrowseView extends LinearLayout {
         boolean fewest = prefs.browseFewest();
         Collections.sort(shown, fewest ? Room.BY_FEWEST : Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
         filterBtn.setText(FILTERS[f]);
-        sortBtn.setText(fewest ? "Fewest viewers" : "Most viewers");
+        sortBtn.setText(fewest ? "▲ Fewest viewers" : "▼ Most viewers");
         String topic = prefs.browseTopic();
-        for (int i = 0; i < topicBtns.length; i++) Ui.select(topicBtns[i], Topics.IDS[i].equals(topic));
+        for (int i = 0; i < topicBtns.length; i++) Ui.select(topicBtns[i], Topics.IDS[i].equals(topic), true);
         adapter.notifyDataSetChanged();
         updateInfo();
     }
