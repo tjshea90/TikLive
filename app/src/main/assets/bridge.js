@@ -112,6 +112,22 @@
 
   function interesting(u) { return /webcast|api-live|\/api\/|search|feed|room/i.test(String(u || '')); }
 
+  // ---- answers the phone reads for profiles, posts, account search, follow and the page's own chat sends ----
+  // (round 10). Only the answer's text goes to Java, which keeps what it needs (never cookies or tokens).
+  function dataKind(u) {
+    u = String(u || '');
+    if (/\/api\/post\/item_list/.test(u)) return 'items';
+    if (/\/api\/search\/user\//.test(u)) return 'users';
+    if (/\/api\/user\/detail/.test(u)) return 'user-api';
+    if (/\/api\/commit\/follow/.test(u)) return 'follow';
+    if (/\/webcast\/room\/chat/.test(u)) return 'chat-send';
+    return '';
+  }
+  function sendData(kind, url, text) {
+    if (!kind || typeof text !== 'string' || text.length > 3000000) return;
+    try { B.data(kind, String(url), text); } catch (e) {}
+  }
+
   var origFetch = window.fetch;
   if (origFetch) {
     window.fetch = function (input, init) {
@@ -121,7 +137,8 @@
         p.then(function (r) {
           try {
             B.seen(String(url));
-            r.clone().text().then(function (t) { harvest(t, url); }, function () {});
+            var dk = dataKind(url);
+            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); harvest(t, url); }, function () {});
           } catch (e) {}
         }, function () {});
       }
@@ -137,8 +154,12 @@
       x.addEventListener('load', function () {
         try {
           B.seen(String(x.__tlu));
-          if (x.responseType === '' || x.responseType === 'text') harvest(x.responseText, x.__tlu);
-          else if (x.responseType === 'json' && x.response) { feedPage(x.response, x.__tlu); harvestObj(x.response, x.__tlu); }
+          var dk = dataKind(x.__tlu);
+          if (x.responseType === '' || x.responseType === 'text') { if (dk) sendData(dk, x.__tlu, x.responseText); harvest(x.responseText, x.__tlu); }
+          else if (x.responseType === 'json' && x.response) {
+            if (dk) { try { sendData(dk, x.__tlu, JSON.stringify(x.response)); } catch (e) {} }
+            feedPage(x.response, x.__tlu); harvestObj(x.response, x.__tlu);
+          }
         } catch (e) {}
       });
     }
@@ -392,9 +413,161 @@
     });
     // Chat: on a creator's live page, read the chat lines the page shows (see chatStart).
     if (/\/@[^/]+\/live/.test(location.pathname)) { try { chatStart(); } catch (e) {} }
+    // A creator's profile page (not their live): who they are, from the data baked into the page.
+    else if (/^\/@[^/]+\/?$/.test(location.pathname)) { try { userScan(); } catch (e) {} }
     var cap = document.querySelector('#captcha_container, .captcha_verify_container, [class*="captcha-verify"], [id*="captcha-verify"]');
     try { B.state(cap ? 'captcha' : 'ok', String(location.href)); } catch (e) {}
   };
+
+  // ---- round 10: profiles, signed requests, chat sending with real input, follow ----
+
+  // The profile page's own data: webapp.user-detail.userInfo in __UNIVERSAL_DATA_FOR_REHYDRATION__ (or the older
+  // SIGI_STATE UserModule), handed to Java as JSON.
+  function userScan() {
+    var s = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__'), info = null;
+    if (s) {
+      try {
+        var j = JSON.parse(s.textContent || '{}'), sc = j.__DEFAULT_SCOPE__ || {}, d = sc['webapp.user-detail'];
+        if (d && d.userInfo) info = d.userInfo;
+      } catch (e) {}
+    }
+    if (!info) {
+      var g = document.getElementById('SIGI_STATE');
+      if (g) {
+        try {
+          var k = JSON.parse(g.textContent || '{}'), um = k.UserModule || {}, users = um.users || {}, stats = um.stats || {};
+          for (var n in users) { if (users.hasOwnProperty(n)) { info = { user: users[n], stats: stats[n] || {} }; break; } }
+          if (k.ItemModule) {
+            var items = [];
+            for (var id in k.ItemModule) if (k.ItemModule.hasOwnProperty(id)) items.push(k.ItemModule[id]);
+            if (items.length) sendData('items', 'page:SIGI_STATE', JSON.stringify({ itemList: items }));
+          }
+        } catch (e) {}
+      }
+    }
+    if (info) sendData('user', String(location.href), JSON.stringify(info));
+    else { try { B.note('profile page: no user data (' + location.pathname.slice(0, 40) + ')'); } catch (e) {} }
+  }
+
+  function cookie(name) {
+    var m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+    return m ? m[1] : '';
+  }
+
+  // A request made in the page with the page's own fetch (so TikTok's code on the page adds what it adds), with the
+  // msToken cookie and, when asked and the page has it, the X-Bogus signature from TikTok's own signer
+  // (window.byted_acrawler.frontierSign, as the TikTok-Api project does). Answers B.apiReply(id, http, text, how).
+  window.__tlApi = function (id, method, url, body, sign) {
+    var how = [];
+    function reply(code, text) { try { B.apiReply(String(id), code, String(text || '').slice(0, 3000000), how.join(' ')); } catch (e) {} }
+    try {
+      if (url.indexOf('msToken=') < 0) {
+        var t = cookie('msToken');
+        if (t) { url += (url.indexOf('?') < 0 ? '?' : '&') + 'msToken=' + t; how.push('token'); }
+      }
+      if (sign && url.indexOf('X-Bogus=') < 0 && window.byted_acrawler && typeof window.byted_acrawler.frontierSign === 'function') {
+        try {
+          var sg = window.byted_acrawler.frontierSign(url);
+          var xb = sg && (sg['X-Bogus'] || sg.x_bogus);
+          if (xb) { url += '&X-Bogus=' + encodeURIComponent(xb); how.push('signed'); }
+        } catch (e) { how.push('sign-failed'); }
+      }
+      var init = { method: method, credentials: 'include' };
+      if (method === 'POST') {
+        init.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+        init.body = body || '';
+      }
+      window.fetch(url, init).then(function (r) {
+        r.text().then(function (t) { reply(r.status, t); }, function () { reply(r.status, ''); });
+      }, function (e) { how.push('network'); reply(0, String(e)); });
+    } catch (e) { how.push('error'); reply(-1, String(e)); }
+  };
+
+  // Where an element is, for a real tap from Java: its centre in CSS pixels and the visible page's size in CSS pixels
+  // (Java turns that into the WebView's own pixels).
+  function where(el) {
+    if (!el) return null;
+    try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+    var r = el.getBoundingClientRect(), vv = window.visualViewport;
+    return { x: r.left + r.width / 2 - (vv ? vv.offsetLeft : 0), y: r.top + r.height / 2 - (vv ? vv.offsetTop : 0),
+      w: r.width, h: r.height, vw: vv ? vv.width : window.innerWidth, vh: vv ? vv.height : window.innerHeight };
+  }
+
+  var BOX_SEL = '[data-e2e="comment-input"] [contenteditable], [data-e2e*="chat-input"] [contenteditable], [data-e2e*="chat-input"], '
+    + '[data-e2e*="comment-input"], div[contenteditable="true"], textarea';
+  function chatBox() { return document.querySelector(BOX_SEL); }
+  function boxText(box) { return (box.isContentEditable ? (box.textContent || '') : (box.value || '')).trim(); }
+  function sendBtn(box) {
+    var btn = null, up = box;
+    for (var k = 0; k < 6 && up && !btn; k++) {
+      up = up.parentElement;
+      if (up) btn = up.querySelector('[data-e2e*="post"], [data-e2e*="send"], button[type="submit"], [aria-label*="send" i], [class*="SendButton"], [class*="PostButton"]');
+    }
+    return btn;
+  }
+  // A short message TikTok shows after a send ("You're sending messages too fast"...): its words, cut to 100.
+  function toastText() {
+    var els = document.querySelectorAll('[role="alert"], [class*="toast" i], [class*="Toast"], [class*="tip-content"], [data-e2e*="toast"]');
+    for (var i = 0; i < els.length; i++) {
+      var t = (els[i].textContent || '').replace(/\s+/g, ' ').trim();
+      if (t && t.length < 200) return t.slice(0, 100);
+    }
+    return '';
+  }
+
+  // Types the message into the live page's chat box (execCommand: the page sees real input events) and says where the
+  // box and its send button are, so Java can press Enter or tap Send with real (trusted) input. B.chatPrep(json).
+  window.__tlChatPrep = function (text) {
+    var out = { box: false };
+    try {
+      var box = chatBox();
+      if (!box) {
+        out.login = !!document.querySelector('[data-e2e="top-login-button"], [data-e2e*="login-button"], a[href*="/login"]');
+      } else {
+        out.box = true;
+        box.focus();
+        if (box.isContentEditable) { document.execCommand('selectAll', false, null); document.execCommand('insertText', false, text); }
+        else { var set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value'); if (set && set.set) set.set.call(box, text); else box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); }
+        out.typed = boxText(box).length;
+        out.at = where(box);
+        var b = sendBtn(box);
+        if (b) out.send = where(b);
+        try { box.focus(); } catch (e) {}
+      }
+    } catch (e) { out.error = String(e).slice(0, 80); }
+    try { B.chatPrep(JSON.stringify(out)); } catch (e) {}
+  };
+
+  // How much text is left in the chat box (0 = it went), and any message TikTok showed. B.chatLeft(n, words).
+  window.__tlChatLeft = function () {
+    var box = chatBox(), n = box ? boxText(box).length : -1;
+    try { B.chatLeft(n, toastText()); } catch (e) {}
+  };
+
+  // The last way: the page's own events from script (TikTok's page may ignore these: they are not real input).
+  window.__tlChatSynth = function () {
+    try {
+      var box = chatBox();
+      if (!box) return;
+      box.focus();
+      var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
+      box.dispatchEvent(new KeyboardEvent('keydown', ev));
+      box.dispatchEvent(new KeyboardEvent('keypress', ev));
+      box.dispatchEvent(new KeyboardEvent('keyup', ev));
+      if (boxText(box) !== '') { var b = sendBtn(box); if (b) b.click(); }
+    } catch (e) {}
+  };
+
+  // The profile page's follow button: what it says and where it is. B.followState(json).
+  function followBtn() {
+    return document.querySelector('[data-e2e="follow-button"], [data-e2e="unfollow-button"], [data-e2e*="follow-button"]');
+  }
+  window.__tlFollowState = function () {
+    var b = followBtn(), out = { found: !!b };
+    if (b) { out.text = (b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 30); out.at = where(b); }
+    try { B.followState(JSON.stringify(out)); } catch (e) {}
+  };
+  window.__tlFollowClick = function () { var b = followBtn(); if (b) { try { b.click(); } catch (e) {} } };
 
   // A request made with the page's own XMLHttpRequest, so the page adds its usual parameters.
   window.__tlGet = function (id, url) {

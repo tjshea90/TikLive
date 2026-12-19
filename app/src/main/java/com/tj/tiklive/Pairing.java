@@ -39,7 +39,8 @@ final class Pairing {
 
     /** Paths that act or reveal the log: they need the tablet's key header, which a plain link or form can never send. */
     static boolean needsKey(String path) {
-        return "/say".equals(path) || "/update".equals(path) || "/diag".equals(path) || "/chatprobe".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path);
+        return "/say".equals(path) || "/update".equals(path) || "/diag".equals(path) || "/chatprobe".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path)
+                || "/follow".equals(path) || "/media".equals(path);
     }
 
     /**
@@ -48,7 +49,7 @@ final class Pairing {
      * accepts any key, so any device on the hotspot could otherwise post as the owner.
      */
     static boolean needsLock(String path) {
-        return "/say".equals(path) || "/update".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path);
+        return "/say".equals(path) || "/update".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path) || "/follow".equals(path);
     }
 
     static final String LOCK_FIRST = "Lock the helper to your tablet first: on the phone open TikLive and press Lock the helper to my tablet.";

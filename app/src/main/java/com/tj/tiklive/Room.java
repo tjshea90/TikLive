@@ -32,6 +32,11 @@ public final class Room {
     public long seenAt;
     /** What TikTok says of the creator when it says anything: 0 unknown, 1 male, 2 female (only used if the owner asks). */
     public int gender;
+    /**
+     * Phone, signed in: TikTok's follow state of the signed-in account for this creator, from the room's
+     * owner.follow_info.follow_status (0 not following, 1 following, 2 friends); 0 when TikTok does not say.
+     */
+    public int follow;
     /** The quality the phone trimmed the streams for (toJson(q)), or -1 when they are all there. */
     public int fq = -1;
     private String normCache, rawCache;     // title + names, ready for topic matching (worked out once)
@@ -234,6 +239,8 @@ public final class Room {
             r.user = str(owner, "display_id", "unique_id", "uniqueId");
             r.nick = str(owner, "nickname");
             r.gender = gender(owner);
+            JSONObject fi = owner.optJSONObject("follow_info");
+            if (fi != null) r.follow = Math.max(0, fi.optInt("follow_status", 0));
         }
         if (su != null) parseStreamHolder(su, r.streams);
         if (r.status == 4) r.streams.clear();
@@ -378,6 +385,7 @@ public final class Room {
             o.put("id", roomId).put("user", user).put("nick", nick).put("title", title)
                     .put("viewers", viewers).put("status", status).put("cover", cover);
             if (gender != 0) o.put("g", gender);
+            if (follow > 0) o.put("fs", follow);
             JSONArray a = new JSONArray();
             List<Stream> send = streams;
             if (forQuality >= 0 && streams.size() > 2) {
@@ -404,6 +412,7 @@ public final class Room {
         r.status = o.optInt("status", 0);
         r.cover = o.optString("cover", "");
         r.gender = o.optInt("g", 0);
+        r.follow = o.optInt("fs", 0);
         r.fq = o.optInt("fq", -1);
         JSONArray a = o.optJSONArray("streams");
         if (a != null) {

@@ -629,7 +629,7 @@ public final class TikTokBridge {
                 if (done != null) done.run();
             }
         });
-        synchronized (lock) { chatLines.clear(); chatUser = ""; chatEpoch++; }
+        synchronized (lock) { chatLines.clear(); chatUser = ""; chatEpoch++; profiles.clear(); following.clear(); usersFound.clear(); }
         destroy();
     }
 
@@ -1165,6 +1165,11 @@ public final class TikTokBridge {
             snap = null;
             chatLines.clear();
             chatUser = "";
+            profiles.clear();
+            postCache.clear();
+            usersFound.clear();
+            usersQ = "";
+            apiReplies.clear();
             int extra = feed.size() - 200;
             if (extra > 0) {
                 List<Room> l = new ArrayList<>(feed.values());
@@ -1265,23 +1270,6 @@ public final class TikTokBridge {
         }
     }
 
-    /**
-     * Types a message into the live page's chat box and sends it (works only when the phone is signed in on its page).
-     * Waits up to {@code waitMs} for the page to say what happened: "sent", "typed" (typed, but the box did not
-     * empty), "no-box", "not-signed-in", or "unknown" when the page said nothing.
-     */
-    public String sendChat(String text, long waitMs) {
-        synchronized (lock) { sayResult = null; }
-        js("window.__tlSay && window.__tlSay(" + JSONObject.quote(text) + ")");
-        long end = SystemClock.elapsedRealtime() + waitMs;
-        synchronized (lock) {
-            while (sayResult == null && SystemClock.elapsedRealtime() < end) {
-                try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
-            }
-            return sayResult == null ? "unknown" : sayResult;
-        }
-    }
-
     /** How many lines are held (for /diag). */
     public String chatText() {
         synchronized (lock) {
@@ -1353,6 +1341,608 @@ public final class TikTokBridge {
         synchronized (lock) { return String.join("\n", seenUrls); }
     }
 
+    // ---------------------------------------------------------------- round 10: profiles, posts, accounts, follow, chat sending
+
+    static final int MAX_FOLLOWING = 500, MAX_PROFILES = 6, MAX_POSTS_KEPT = 400;
+    /** Lives of accounts the signed-in owner follows (see Js.rooms), oldest first. */
+    private final LinkedHashMap<String, Room> following = new LinkedHashMap<>();
+    // The page's last www.tiktok.com/api and webcast requests: their common parameters are used for the phone's own.
+    private String apiTemplate = "", webcastTemplate = "";
+    private final LinkedHashMap<String, String[]> apiReplies = new LinkedHashMap<>();   // id -> {http, text, how}
+    private String chatPrepJson, followStateJson, chatToast = "", chatSendAnswer, followAnswer;
+    private Integer chatLeftN;
+    private int chatSendSeq, followSeq;
+    private volatile boolean lastSendSeen;
+
+    /** One creator's profile as the phone has read it (the profile page, then more posts asked for). */
+    static final class Profile {
+        TikTokWeb.User user;
+        final LinkedHashMap<String, TikTokWeb.Post> posts = new LinkedHashMap<>();
+        String cursor = "0";
+        boolean more = true, postsSeen;
+        long userAt;
+    }
+    private final LinkedHashMap<String, Profile> profiles = new LinkedHashMap<>(8, 0.75f, true);
+    /** Posts the tablet may ask the phone to fetch (/media): only these addresses are ever fetched. Most recent last. */
+    private final LinkedHashMap<String, TikTokWeb.Post> postCache = new LinkedHashMap<>(64, 0.75f, true);
+    // Account search: the words, what was found, where TikTok's next page starts.
+    private String usersQ = "", usersCursor = "0", usersSearchId = "";
+    private boolean usersMore;
+    private final LinkedHashMap<String, TikTokWeb.User> usersFound = new LinkedHashMap<>();
+
+    /** Called on the JavaScript thread (Js.data): reads an answer the page got. */
+    private void onData(String kind, String url, String text) throws Exception {
+        switch (kind) {
+            case "user": case "user-api": {
+                JSONObject o = new JSONObject(text);
+                TikTokWeb.User u = TikTokWeb.parseUserInfo("user".equals(kind) ? o : o.optJSONObject("userInfo"));
+                if (u == null || u.user.isEmpty()) return;
+                synchronized (lock) {
+                    Profile p = profiles.get(u.user.toLowerCase(java.util.Locale.ROOT));
+                    if (p == null) return;                      // a profile nobody asked for
+                    p.user = u;
+                    p.userAt = SystemClock.elapsedRealtime();
+                    lock.notifyAll();
+                }
+                Diag.log("profile @" + u.user + ": " + (u.live() ? "live now, " : "") + u.videos + " posts, relation " + u.relation);
+                return;
+            }
+            case "items": {
+                JSONObject o = new JSONObject(text);
+                List<TikTokWeb.Post> list = TikTokWeb.parseItemList(o);
+                String sec = queryParam(url, "secUid");
+                synchronized (lock) {
+                    Profile p = profileForItems(sec);
+                    if (p == null) return;
+                    for (TikTokWeb.Post post : list) { p.posts.put(post.id, post); keepPost(post); }
+                    if (o.has("cursor")) p.cursor = o.optString("cursor", p.cursor);
+                    if (o.has("hasMore")) p.more = o.optBoolean("hasMore", false);
+                    p.postsSeen = true;
+                    lock.notifyAll();
+                }
+                return;
+            }
+            case "users": {
+                JSONObject o = new JSONObject(text);
+                String q = queryParam(url, "keyword");
+                List<TikTokWeb.User> list = TikTokWeb.parseUserSearch(o);
+                synchronized (lock) {
+                    if (!q.isEmpty() && !q.equalsIgnoreCase(usersQ)) return;     // an older search's answer
+                    for (TikTokWeb.User u : list) if (usersFound.size() < 300) usersFound.put(u.user.toLowerCase(java.util.Locale.ROOT), u);
+                    usersCursor = o.optString("cursor", usersCursor);
+                    usersMore = o.optInt("has_more", o.optBoolean("has_more") ? 1 : 0) != 0;
+                    String rid = o.optString("rid", "");
+                    JSONObject lp = o.optJSONObject("log_pb");
+                    if (rid.isEmpty() && lp != null) rid = lp.optString("impr_id", "");
+                    if (!rid.isEmpty()) usersSearchId = rid;
+                    lock.notifyAll();
+                }
+                return;
+            }
+            case "follow":
+                synchronized (lock) { followAnswer = text.length() > 4000 ? text.substring(0, 4000) : text; followSeq++; lock.notifyAll(); }
+                return;
+            case "chat-send":
+                synchronized (lock) { chatSendAnswer = text.length() > 4000 ? text.substring(0, 4000) : text; chatSendSeq++; lock.notifyAll(); }
+                return;
+            default:
+        }
+    }
+
+    /** Which profile a posts answer belongs to: the one with this secUid, else the profile page that is open. Hold lock. */
+    private Profile profileForItems(String secUid) {
+        if (!secUid.isEmpty()) {
+            for (Profile p : profiles.values()) if (p.user != null && secUid.equals(p.user.secUid)) return p;
+        }
+        if (page.startsWith("profile:")) {
+            Profile p = profiles.get(page.substring(8));
+            // A posts answer on the profile page before its own data was read: take it only when nothing says otherwise.
+            if (p != null && (secUid.isEmpty() || p.user == null || p.user.secUid.isEmpty())) return p;
+        }
+        return null;
+    }
+
+    private void keepPost(TikTokWeb.Post p) {
+        postCache.put(p.id, p);
+        while (postCache.size() > MAX_POSTS_KEPT) postCache.remove(postCache.keySet().iterator().next());
+    }
+
+    /** A post the phone read, for the media relay (null when it was never read or has been dropped). */
+    public TikTokWeb.Post post(String id) { synchronized (lock) { return id == null ? null : postCache.get(id); } }
+
+    static String queryParam(String url, String name) {
+        if (url == null) return "";
+        Matcher m = Pattern.compile("[?&]" + Pattern.quote(name) + "=([^&#]*)").matcher(url);
+        if (!m.find()) return "";
+        try { return java.net.URLDecoder.decode(m.group(1), "UTF-8"); } catch (Exception e) { return m.group(1); }
+    }
+
+    /** What a profile request answers. */
+    static final class ProfileAnswer {
+        TikTokWeb.User user;
+        List<TikTokWeb.Post> posts = new ArrayList<>();
+        String cursor = "0", why = "";
+        boolean more;
+    }
+
+    /**
+     * A creator's profile, live or not: opens tiktok.com/@name on the phone's page (it becomes the page's owner) and
+     * waits for the page's data (who they are) and its first posts answer (api/post/item_list, which the page asks for
+     * by itself). A profile read in the last 2 minutes is answered from what was kept, with no page load.
+     */
+    public ProfileAnswer userProfile(String user, long waitMs) {
+        ProfileAnswer out = new ProfileAnswer();
+        if (manualBusy()) { out.why = "The phone's TikTok page is open for sign-in: tap Done on the phone."; return out; }
+        String key = user.toLowerCase(java.util.Locale.ROOT);
+        enter();
+        try {
+            touch();
+            synchronized (lock) {
+                Profile kept = profiles.get(key);
+                if (kept != null && kept.user != null && SystemClock.elapsedRealtime() - kept.userAt < 120_000 && kept.postsSeen) {
+                    return answerOf(kept, out);
+                }
+                while (profiles.size() >= MAX_PROFILES) profiles.remove(profiles.keySet().iterator().next());
+                profiles.put(key, new Profile());
+            }
+            int my = loadOwned("profile:" + key, TikTokWeb.WEB + "/@" + Net.enc(user));
+            long start = SystemClock.elapsedRealtime(), end = start + waitMs;
+            while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
+                synchronized (lock) {
+                    if (job != my) { out.why = "The phone's page was taken by another request: try again."; break; }
+                    if (state.startsWith("error")) { out.why = "The phone's TikTok page failed to load (" + state.substring(5).trim() + ")."; break; }
+                    if (captcha) { out.why = "TikTok is asking the phone for a check: open TikLive on the phone and pass it."; break; }
+                    Profile p = profiles.get(key);
+                    if (p == null) break;
+                    long now = SystemClock.elapsedRealtime();
+                    // The posts come a moment after the page: wait for them up to 8 s after the account itself.
+                    if (p.user != null && (p.postsSeen || now - p.userAt > 8000 || p.user.isPrivate)) break;
+                    // No account after the page finished loading: TikTok has no such name (or showed something else).
+                    if (p.user == null && "ready".equals(state) && now - start > 12_000) { out.why = "TikTok showed no account @" + user + "."; break; }
+                }
+                sleepWait(500);
+            }
+            synchronized (lock) {
+                Profile p = profiles.get(key);
+                if (p != null && p.user != null) return answerOf(p, out);
+            }
+            if (out.why.isEmpty()) out.why = "TikTok's page for @" + user + " did not load in time.";
+            return out;
+        } finally { leave(); }
+    }
+
+    private static ProfileAnswer answerOf(Profile p, ProfileAnswer out) {
+        out.user = p.user;
+        out.posts = new ArrayList<>(p.posts.values());
+        out.cursor = p.cursor;
+        out.more = p.more;
+        return out;
+    }
+
+    /**
+     * More posts of a creator whose profile was read: TikTok's own api/post/item_list asked through the phone's page
+     * (signed there). One request per call; nothing is asked again by itself.
+     */
+    public ProfileAnswer morePosts(String user, String cursor, long waitMs) {
+        ProfileAnswer out = new ProfileAnswer();
+        String key = user.toLowerCase(java.util.Locale.ROOT);
+        Profile p;
+        synchronized (lock) { p = profiles.get(key); }
+        if (p == null || p.user == null || p.user.secUid.isEmpty()) {
+            ProfileAnswer first = userProfile(user, Math.min(waitMs, 25_000));
+            if (first.user == null) { out.why = first.why; return out; }
+            synchronized (lock) { p = profiles.get(key); }
+            if (p == null || p.user == null || p.user.secUid.isEmpty()) { out.why = "TikTok did not say which account this is."; return out; }
+        }
+        if (!ensurePage(waitMs)) { out.why = "The phone's TikTok page is not open (try again)."; return out; }
+        String url = TikTokWeb.itemListUrl(common(false), p.user.secUid, cursor);
+        String[] a = apiCall("GET", url, "", true, Math.min(waitMs, 15_000));
+        if (a == null) { out.why = "TikTok did not answer the phone in time."; return out; }
+        int http = parseInt(a[0]);
+        JSONObject o = null;
+        try { if (a[1].trim().startsWith("{")) o = new JSONObject(a[1]); } catch (Exception ignored) { }
+        Diag.log("more posts @" + user + ": http " + http + ", " + (o == null ? "no data" : "status " + TikTokWeb.statusCode(o)) + " (" + a[2] + ")");
+        if (o == null) { out.why = http == 200 ? "TikTok gave the phone an empty answer (it may want a check)." : "TikTok answered " + http + "."; return out; }
+        List<TikTokWeb.Post> list = TikTokWeb.parseItemList(o);
+        synchronized (lock) {
+            for (TikTokWeb.Post post : list) { p.posts.put(post.id, post); keepPost(post); }
+            p.cursor = o.optString("cursor", p.cursor);
+            p.more = o.optBoolean("hasMore", false);
+            out.user = p.user;
+            out.posts = list;
+            out.cursor = p.cursor;
+            out.more = p.more;
+        }
+        if (list.isEmpty() && out.more) out.more = false;      // nothing new: never ask the same page again by itself
+        return out;
+    }
+
+    /** What an account search answers. */
+    static final class UsersAnswer {
+        List<TikTokWeb.User> users = new ArrayList<>();
+        String cursor = "0", why = "";
+        boolean more;
+    }
+
+    /**
+     * Accounts for some words, live or not: the first page from TikTok's own search page (tiktok.com/search/user?q=,
+     * the account tab of a search, made as the signed-in owner); later pages from TikTok's api/search/user/full with the
+     * cursor and search id of the last answer.
+     */
+    public UsersAnswer searchUsers(String q, int from, long waitMs) {
+        UsersAnswer out = new UsersAnswer();
+        if (manualBusy()) { out.why = "The phone's TikTok page is open for sign-in: tap Done on the phone."; return out; }
+        enter();
+        try {
+            touch();
+            int have;
+            synchronized (lock) {
+                boolean same = q.equalsIgnoreCase(usersQ);
+                if (from > 0 && same && usersFound.size() > from) return usersSlice(from, out);
+                if (from == 0 || !same) {
+                    usersQ = q;
+                    usersFound.clear();
+                    usersCursor = "0";
+                    usersSearchId = "";
+                    usersMore = false;
+                }
+                have = usersFound.size();
+            }
+            if (from == 0) {
+                int my = loadOwned("users:" + q, TikTokWeb.WEB + "/search/user?q=" + Net.enc(q));
+                long start = SystemClock.elapsedRealtime(), end = start + waitMs;
+                while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
+                    synchronized (lock) {
+                        if (job != my) { out.why = "The phone's page was taken by another request: try again."; break; }
+                        if (captcha) { out.why = "TikTok is asking the phone for a check: open TikLive on the phone and pass it."; break; }
+                        if (state.startsWith("error")) { out.why = "The phone's TikTok page failed to load."; break; }
+                        if (!usersFound.isEmpty() && SystemClock.elapsedRealtime() - start > 3000) break;
+                        if ("ready".equals(state) && SystemClock.elapsedRealtime() - start > 15_000) break;
+                    }
+                    sleepWait(500);
+                }
+            } else {
+                String cursor, sid;
+                boolean more;
+                synchronized (lock) { cursor = usersCursor; sid = usersSearchId; more = usersMore; }
+                if (more && ensurePage(waitMs)) {
+                    String[] a = apiCall("GET", TikTokWeb.userSearchUrl(common(false), q, cursor, sid), "", true, Math.min(waitMs, 15_000));
+                    if (a != null) {
+                        try {
+                            JSONObject o = new JSONObject(a[1]);
+                            onData("users", "?keyword=" + Net.enc(q), a[1]);
+                            Diag.log("more accounts for a search: " + TikTokWeb.parseUserSearch(o).size() + " (" + a[2] + ")");
+                        } catch (Exception e) { out.why = "TikTok gave the phone no list (it may want a check)."; }
+                    }
+                }
+            }
+            synchronized (lock) {
+                if (usersFound.size() <= have && from > 0) usersMore = false;
+                if (usersFound.isEmpty() && out.why.isEmpty())
+                    out.why = TikTokBridge.signedIn() ? "TikTok found no accounts for those words." : "TikTok found no accounts (account search often needs the phone signed in).";
+                return usersSlice(from, out);
+            }
+        } finally { leave(); }
+    }
+
+    private UsersAnswer usersSlice(int from, UsersAnswer out) {
+        int i = 0;
+        for (TikTokWeb.User u : usersFound.values()) { if (i++ >= from && out.users.size() < 40) out.users.add(u); }
+        out.cursor = usersCursor;
+        out.more = usersMore || usersFound.size() > from + out.users.size();
+        return out;
+    }
+
+    /**
+     * Follow or unfollow a creator as the signed-in owner (only on the owner's own press on the tablet). Following uses
+     * the profile page's own Follow button first (TikTok's own code makes the request), checked by its answer; a real
+     * tap when a scripted click did nothing; the page-signed request only when the button made no request at all.
+     * Unfollowing uses the request (the button's unfollow menu differs). Never more than one request that can change
+     * the state. Answers "following", "not-following", "requested", "already", "not-signed-in", "rejected:..." or why not.
+     */
+    public String follow(String user, boolean on, long waitMs) {
+        if (!signedIn()) return "not-signed-in";
+        if (manualBusy()) return "busy";
+        long end = SystemClock.elapsedRealtime() + waitMs;
+        String key = user.toLowerCase(java.util.Locale.ROOT);
+        boolean onPage;
+        synchronized (lock) { onPage = ("profile:" + key).equals(page); }
+        if (!onPage || profileUser(key) == null) {
+            ProfileAnswer pa = userProfile(user, Math.min(20_000, waitMs - 5000));
+            if (pa.user == null) return "no-profile";
+        }
+        TikTokWeb.User u = profileUser(key);
+        if (u == null || u.id.isEmpty()) return "no-profile";
+        if (u.relation >= 0 && (u.relation > 0) == on && u.relation != 4) return "already";
+        enter();
+        try {
+            if (on) {
+                JSONObject st = followButton(3000);
+                int state = st == null ? -1 : TikTokWeb.buttonFollowState(st.optString("text"));
+                if (state == 1) return "already";
+                if (state == 0) {
+                    int seq0;
+                    synchronized (lock) { seq0 = followSeq; }
+                    js("window.__tlFollowClick && window.__tlFollowClick()");
+                    String r = waitFollow(seq0, 4000, true);
+                    if (r != null) { Diag.log("follow @" + user + " (button): " + r); return r; }
+                    JSONObject at = st.optJSONObject("at");
+                    if (at != null && tapAt(at)) {
+                        r = waitFollow(seq0, 4000, true);
+                        if (r != null) { Diag.log("follow @" + user + " (tap): " + r); return r; }
+                    }
+                    // The button made no request at all (a scripted click and a tap were both ignored): it changed
+                    // nothing, so the request may be made once.
+                    JSONObject again = followButton(2000);
+                    if (again != null && TikTokWeb.buttonFollowState(again.optString("text")) == 1) return "following";
+                }
+            }
+            if (SystemClock.elapsedRealtime() > end - 3000) return "slow";
+            if (!ensurePage(5000)) return "busy";
+            String[] a = apiCall("POST", TikTokWeb.followUrl(common(false), u.id, u.secUid, on), "", true, Math.max(3000, end - SystemClock.elapsedRealtime()));
+            String r = a == null ? "unknown" : TikTokWeb.followResult(parseInt(a[0]), a[1], on);
+            Diag.log((on ? "follow" : "unfollow") + " @" + user + " (request): " + r + (a == null ? "" : " http " + a[0] + " " + a[2]));
+            if (!r.startsWith("rejected") && !"unknown".equals(r) && !"empty".equals(r) && !r.startsWith("http") && !"bad-answer".equals(r)) {
+                synchronized (lock) { u.relation = "following".equals(r) ? 1 : "requested".equals(r) ? 4 : 0; }
+            }
+            return r;
+        } finally { leave(); }
+    }
+
+    private TikTokWeb.User profileUser(String key) {
+        synchronized (lock) { Profile p = profiles.get(key); return p == null ? null : p.user; }
+    }
+
+    /** The page's follow button ({found, text, at}), or null when the page did not say within {@code ms}. */
+    private JSONObject followButton(long ms) {
+        synchronized (lock) { followStateJson = null; }
+        js("window.__tlFollowState && window.__tlFollowState()");
+        String j = waitFor(() -> followStateJson, ms);
+        try { JSONObject o = j == null ? null : new JSONObject(j); return o != null && o.optBoolean("found") ? o : null; }
+        catch (Exception e) { return null; }
+    }
+
+    /** The answer of the page's own follow request made after {@code seq0}, read as a result; null when none came. */
+    private String waitFollow(int seq0, long ms, boolean wanted) {
+        long end = SystemClock.elapsedRealtime() + ms;
+        synchronized (lock) {
+            while (followSeq == seq0 && SystemClock.elapsedRealtime() < end) {
+                try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+            }
+            if (followSeq == seq0) return null;
+            String r = TikTokWeb.followResult(200, followAnswer, wanted);
+            return r;
+        }
+    }
+
+    /**
+     * Sends one chat message to the live page that is open (the owner's one press on the tablet; never repeated in a
+     * way that could post it twice). First TikTok's own chat request (webcast/room/chat, made in the page so the page's
+     * code signs it), whose answer says exactly why when TikTok refuses. Only when that request provably never reached
+     * TikTok's chat (an empty answer, an error page) is the page's chat box used: the text is typed there, then a real
+     * Enter key, then a real tap on its send button, then the page's own events, each only while the box still holds
+     * the text (it empties when the message goes). The page's own send request is read when it makes one.
+     * Answers "sent", "not-signed-in", "rejected:CODE:words", "typed[:words]", "no-box", "unknown" (no answer: it may
+     * have gone; check the chat before sending again).
+     */
+    public String sendChat(String user, String roomId, String text) {
+        lastSendSeen = false;
+        int seq0;
+        synchronized (lock) { seq0 = chatSeq; if (roomId == null || roomId.isEmpty()) roomId = roomIdFor(user); }
+        String res = null;
+        if (!roomId.isEmpty()) {
+            String body = "room_id=" + Net.enc(roomId) + "&content=" + TikTokWeb.enc(text);
+            String[] a = apiCall("POST", TikTokWeb.chatUrl(common(true), roomId, text), body, false, 9000);
+            res = a == null ? "unknown" : TikTokWeb.chatResult(parseInt(a[0]), a[1]);
+            Diag.log("chat send (TikTok's chat request): " + res + (a == null ? " (no answer)" : " http " + a[0] + " " + a[2]));
+            if (!TikTokWeb.chatNotPosted(res)) return confirm(res, seq0, text);
+        } else {
+            Diag.log("chat send: no room id known, using the chat box");
+        }
+        return confirm(sendByBox(text), seq0, text);
+    }
+
+    /** The room id of this creator's live, from the lives the phone read (the live page, the feed); "" when unknown. Hold lock. */
+    private String roomIdFor(String user) {
+        for (Room r : found.values()) if (r.user.equalsIgnoreCase(user) && !r.roomId.isEmpty()) return r.roomId;
+        for (Room r : feed.values()) if (r.user.equalsIgnoreCase(user) && !r.roomId.isEmpty()) return r.roomId;
+        return "";
+    }
+
+    /** For "sent" and "unknown": up to 3 s for the message to show up in the live's chat (read on the same page). */
+    private String confirm(String res, int seq0, String text) {
+        if (!"sent".equals(res) && !"unknown".equals(res)) return res;
+        long end = SystemClock.elapsedRealtime() + 3000;
+        String t = text.trim();
+        synchronized (lock) {
+            while (SystemClock.elapsedRealtime() < end) {
+                for (ChatLine l : chatLines) if (l.seq > seq0 && l.text.trim().equals(t)) { lastSendSeen = true; break; }
+                if (lastSendSeen) break;
+                try { lock.wait(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        Diag.log("chat send: " + res + (lastSendSeen ? ", seen in the live's chat" : ", not seen in the chat yet"));
+        return lastSendSeen ? "sent" : res;
+    }
+
+    /** Whether the last message sent showed up in the live's chat afterwards. */
+    public boolean lastSendSeen() { return lastSendSeen; }
+
+    private String sendByBox(String text) {
+        synchronized (lock) { chatPrepJson = null; }
+        js("window.__tlChatPrep && window.__tlChatPrep(" + JSONObject.quote(text) + ")");
+        String j = waitFor(() -> chatPrepJson, 3000);
+        JSONObject prep;
+        try { prep = j == null ? null : new JSONObject(j); } catch (Exception e) { prep = null; }
+        if (prep == null) return "unknown-page";
+        if (!prep.optBoolean("box")) return prep.optBoolean("login") ? "not-signed-in" : "no-box";
+        if (prep.optInt("typed", 0) == 0) return "no-box";
+        int sendSeq0;
+        synchronized (lock) { sendSeq0 = chatSendSeq; }
+        // 1. A real Enter key into the focused box.
+        runOnMainWait(() -> {
+            if (web == null) return;
+            web.requestFocus();
+            long t = SystemClock.uptimeMillis();
+            web.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_ENTER, 0));
+            web.dispatchKeyEvent(new android.view.KeyEvent(t, t + 40, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_ENTER, 0));
+        }, 1500);
+        String r = boxOutcome(sendSeq0, 1500, "enter");
+        if (r != null) return r;
+        // 2. A real tap on the send button.
+        JSONObject send = prep.optJSONObject("send");
+        if (send != null && tapAt(send)) {
+            r = boxOutcome(sendSeq0, 1500, "tap");
+            if (r != null) return r;
+        }
+        // 3. The page's own events from script (what earlier versions did).
+        js("window.__tlChatSynth && window.__tlChatSynth()");
+        r = boxOutcome(sendSeq0, 1500, "script");
+        if (r != null) return r;
+        String w;
+        synchronized (lock) { w = chatToast == null ? "" : chatToast; }
+        return w.isEmpty() ? "typed" : "typed:" + w.replace(':', ' ');
+    }
+
+    /**
+     * After one way of sending: the page's own chat request's answer when it made one, "sent" when the box emptied,
+     * null when the text is still in the box (nothing went: the next way may be tried).
+     */
+    private String boxOutcome(int sendSeq0, long ms, String how) {
+        long end = SystemClock.elapsedRealtime() + ms;
+        synchronized (lock) {
+            while (chatSendSeq == sendSeq0 && SystemClock.elapsedRealtime() < end) {
+                try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return "unknown"; }
+            }
+            if (chatSendSeq != sendSeq0) {
+                String r = TikTokWeb.chatResult(200, chatSendAnswer);
+                Diag.log("chat send route: " + how + ", the page's request: " + r);
+                // The page's own request was made: whatever it says, the message was handed to TikTok once.
+                return "empty".equals(r) || "bad-answer".equals(r) ? "unknown" : r;
+            }
+        }
+        synchronized (lock) { chatLeftN = null; }
+        js("window.__tlChatLeft && window.__tlChatLeft()");
+        Integer n = waitFor(() -> chatLeftN, 1500);
+        if (n != null && n == 0) { Diag.log("chat send route: " + how + " (the box emptied)"); return "sent"; }
+        if (n != null && n < 0) return "no-box";
+        return null;
+    }
+
+    /** A real (trusted) tap on the page at an element's place as bridge.js measured it ({x, y, vw, vh} in CSS pixels). */
+    private boolean tapAt(JSONObject at) {
+        final double vw = at.optDouble("vw", 0), vh = at.optDouble("vh", 0), x = at.optDouble("x", -1), y = at.optDouble("y", -1);
+        if (vw <= 0 || vh <= 0 || x < 0 || y < 0 || x > vw || y > vh) return false;
+        final boolean[] done = {false};
+        runOnMainWait(() -> {
+            if (web == null || web.getWidth() <= 0 || web.getHeight() <= 0) return;
+            float px = (float) (x * web.getWidth() / vw), py = (float) (y * web.getHeight() / vh);
+            long t = SystemClock.uptimeMillis();
+            android.view.MotionEvent d = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, px, py, 0);
+            d.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            web.dispatchTouchEvent(d);
+            d.recycle();
+            android.view.MotionEvent u = android.view.MotionEvent.obtain(t, t + 80, android.view.MotionEvent.ACTION_UP, px, py, 0);
+            u.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            web.dispatchTouchEvent(u);
+            u.recycle();
+            done[0] = true;
+        }, 1500);
+        return done[0];
+    }
+
+    /** Runs {@code r} on the main thread and waits for it (at most {@code ms}). */
+    private void runOnMainWait(Runnable r, long ms) {
+        if (Looper.myLooper() == Looper.getMainLooper()) { r.run(); return; }
+        final Object done = new Object();
+        final boolean[] fin = {false};
+        main.post(() -> {
+            try { r.run(); } catch (Throwable e) { Diag.log("page input failed: " + e); }
+            synchronized (done) { fin[0] = true; done.notifyAll(); }
+        });
+        long end = SystemClock.elapsedRealtime() + ms;
+        synchronized (done) {
+            while (!fin[0] && SystemClock.elapsedRealtime() < end) {
+                try { done.wait(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+            }
+        }
+    }
+
+    private interface Get<T> { T get(); }
+
+    /** Waits (on the shared lock) until {@code g} gives something other than null, at most {@code ms}. */
+    private <T> T waitFor(Get<T> g, long ms) {
+        long end = SystemClock.elapsedRealtime() + ms;
+        synchronized (lock) {
+            T v = g.get();
+            while (v == null && SystemClock.elapsedRealtime() < end) {
+                try { lock.wait(Math.max(1, end - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
+                v = g.get();
+            }
+            return v;
+        }
+    }
+
+    /** The common parameters for the phone's own request, from the page's last webcast ({@code webcast}) or api request. */
+    private Map<String, String> common(boolean webcast) {
+        String t;
+        synchronized (lock) { t = webcast && !webcastTemplate.isEmpty() ? webcastTemplate : apiTemplate.isEmpty() ? webcastTemplate : apiTemplate; }
+        return TikTokWeb.commonParams(t, Net.UA, java.util.TimeZone.getDefault().getID());
+    }
+
+    /**
+     * One request made by the phone's TikTok page (bridge.js __tlApi), answered {http, text, how}; null when the page
+     * gave no answer within {@code ms} (no page, or the page moved on).
+     */
+    private String[] apiCall(String method, String url, String body, boolean sign, long ms) {
+        String id = "a" + ids.incrementAndGet();
+        js("window.__tlApi && window.__tlApi(" + JSONObject.quote(id) + "," + JSONObject.quote(method) + "," + JSONObject.quote(url)
+                + "," + JSONObject.quote(body == null ? "" : body) + "," + sign + ")");
+        String[] a = waitFor(() -> apiReplies.get(id), ms);
+        synchronized (lock) { apiReplies.remove(id); }
+        return a;
+    }
+
+    /** A TikTok page is open on the phone (one is opened, the LIVE page, when none is), so requests can be made in it. */
+    private boolean ensurePage(long ms) {
+        boolean need;
+        synchronized (lock) {
+            if (!page.isEmpty() && !"login".equals(page) && !state.startsWith("loading") && !state.startsWith("error")
+                    && LoginGuard.trustedHost(curUrl)) return true;
+            need = page.isEmpty();
+        }
+        if (manualBusy()) return false;
+        if (need) load("live", LIVE_URL);
+        long end = SystemClock.elapsedRealtime() + Math.min(ms, 15_000);
+        synchronized (lock) {
+            while (SystemClock.elapsedRealtime() < end && (page.isEmpty() || state.startsWith("loading") || !LoginGuard.trustedHost(curUrl))) {
+                try { lock.wait(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            }
+            return !page.isEmpty() && !state.startsWith("loading") && !state.startsWith("error") && LoginGuard.trustedHost(curUrl);
+        }
+    }
+
+    private static int parseInt(String s) { try { return Integer.parseInt(s); } catch (Exception e) { return 0; } }
+
+    /**
+     * Browse "Following": the lives of accounts the signed-in owner follows that the phone has seen (TikTok marks them
+     * in the LIVE feed's rooms, or they came from a "following" source on the LIVE page). Asks the LIVE page for more
+     * when it has few (up to {@code waitMs}). Most viewers first.
+     */
+    public List<Room> followingLives(long waitMs) {
+        enter();
+        try {
+            int have;
+            synchronized (lock) { prune(following, SystemClock.elapsedRealtime()); have = liveOnly(following.values()).size(); }
+            if (have < 10 && waitMs > 0) feedInner(feedSize(), 40, waitMs, true, feedSize() == 0);
+            synchronized (lock) {
+                List<Room> l = liveOnly(following.values());
+                Collections.sort(l, Room.BY_VIEWERS);
+                return l;
+            }
+        } finally { leave(); }
+    }
+
     // ---------------------------------------------------------------- called from the page's JavaScript
 
     /**
@@ -1406,7 +1996,14 @@ public final class TikTokBridge {
                             target.put(r.key(), r);
                             added++;
                         } else if (r.hasStreams() || !old.hasStreams()) target.put(r.key(), merge(old, r));
-                        else { old.seenAt = now; if (r.status != 0) old.status = r.status; if (r.viewers >= 0) old.viewers = r.viewers; if (old.cover.isEmpty()) old.cover = r.cover; }   // keep its streams, take the new count
+                        else { old.seenAt = now; if (r.status != 0) old.status = r.status; if (r.viewers >= 0) old.viewers = r.viewers; if (old.cover.isEmpty()) old.cover = r.cover; if (r.follow > 0) old.follow = r.follow; }   // keep its streams, take the new count
+                        // Lives of accounts the signed-in owner follows (TikTok says so in the room, or the answer
+                        // came from a "following" source): kept for Browse "Following".
+                        if (r.follow > 0 || TikTokWeb.isFollowingSource(src)) {
+                            Room f = target.get(r.key());
+                            if (f != null) { following.remove(r.key()); following.put(r.key(), f); }
+                            while (following.size() > MAX_FOLLOWING) evictOldest(following);
+                        }
                     }
                     if (pool != null && added > 0) pool.lastAdd = now;
                     total = target.size();
@@ -1428,6 +2025,10 @@ public final class TikTokBridge {
             synchronized (lock) {
                 seenUrls.addLast(shortUrl(url));
                 while (seenUrls.size() > 40) seenUrls.removeFirst();
+                // The page's own requests are the model for the phone's (their common parameters; kept, never logged).
+                String abs = absolute(url);
+                if (abs.startsWith("https://www.tiktok.com/api/") && abs.indexOf('?') > 0) apiTemplate = abs;
+                else if (abs.startsWith("https://webcast.tiktok.com/webcast/") && abs.indexOf('?') > 0 && !abs.contains("/room/chat")) webcastTemplate = abs;
                 // Only TikTok's LIVE feed itself is replayed for more, and only from the LIVE page.
                 if (url.contains("/webcast/feed") && "live".equals(page)) {
                     lastFeedUrl = absolute(url);
@@ -1546,6 +2147,47 @@ public final class TikTokBridge {
             }
         }
 
+        /** Round 10: an answer the page got that the phone reads (a profile, posts, accounts, follow, the page's chat send). */
+        @JavascriptInterface
+        public void data(String kind, String url, String text) {
+            if (!trusted() || kind == null || text == null || text.length() > 3_000_000) return;
+            try { onData(kind, url == null ? "" : url, text); }
+            catch (Exception e) { Diag.log("could not read " + kind + " from " + shortUrl(url) + ": " + e.getClass().getSimpleName()); }
+        }
+
+        /** The answer to a request the phone made through the page (bridge.js __tlApi). */
+        @JavascriptInterface
+        public void apiReply(String id, int status, String text, String how) {
+            if (!trusted() || id == null) return;
+            synchronized (lock) {
+                while (apiReplies.size() >= 8) apiReplies.remove(apiReplies.keySet().iterator().next());
+                apiReplies.put(id, new String[]{Integer.toString(status), text == null ? "" : text, how == null ? "" : how});
+                lock.notifyAll();
+            }
+        }
+
+        /** What __tlChatPrep found: the chat box, the typed length, where the box and send button are. */
+        @JavascriptInterface
+        public void chatPrep(String json) {
+            if (!trusted()) return;
+            synchronized (lock) { chatPrepJson = json == null ? "{}" : json; lock.notifyAll(); }
+        }
+
+        /** How much text is left in the chat box (-1: no box) and any message TikTok showed. */
+        @JavascriptInterface
+        public void chatLeft(int n, String words) {
+            if (!trusted()) return;
+            String w = words == null ? "" : words.length() > 100 ? words.substring(0, 100) : words;
+            synchronized (lock) { chatLeftN = n; chatToast = w; lock.notifyAll(); }
+        }
+
+        /** What the profile page's follow button says and where it is (__tlFollowState). */
+        @JavascriptInterface
+        public void followState(String json) {
+            if (!trusted()) return;
+            synchronized (lock) { followStateJson = json == null ? "{}" : json; lock.notifyAll(); }
+        }
+
         @JavascriptInterface
         public void reply(String id, int status, String body) {
             if (!trusted()) return;
@@ -1586,6 +2228,7 @@ public final class TikTokBridge {
         if (fresh.viewers < 0) fresh.viewers = old.viewers;
         if (fresh.cover.isEmpty()) fresh.cover = old.cover;
         if (fresh.gender == 0) fresh.gender = old.gender;
+        if (fresh.follow == 0) fresh.follow = old.follow;
         if (!fresh.hasStreams()) fresh.streams.addAll(old.streams);
         return fresh;
     }
