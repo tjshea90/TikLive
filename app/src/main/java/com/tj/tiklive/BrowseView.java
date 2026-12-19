@@ -98,7 +98,7 @@ final class BrowseView extends LinearLayout {
         Button close = Ui.pill(c, "✕", true);
         refreshBtn.setContentDescription("Refresh");
         settings.setContentDescription("Settings");
-        close.setContentDescription("Close Browse");
+        close.setContentDescription("Close TikLive (the phone helper rests)");
         filterBtn.setContentDescription("Which creators to show");
         sortBtn = Ui.pill(c, "", true);
         sortBtn.setContentDescription("Order of the lives");

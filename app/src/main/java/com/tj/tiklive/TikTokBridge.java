@@ -646,7 +646,17 @@ public final class TikTokBridge {
     /** True while the page is on the phone's screen (Show TikTok page). */
     public boolean shown() { return web != null && web.getParent() != null; }
 
+    /**
+     * Writes the page's cookies (the TikTok sign-in) to disk now. WebView saves them by itself only every so often, so
+     * a process that ends soon after TikTok renewed them (an update, Android ending the helper) could lose the newest
+     * ones and come back signed out. Cheap (a small file write); called whenever the page or the process may end.
+     */
+    public static void saveCookies() {
+        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
+    }
+
     public void destroy() {
+        saveCookies();                 // round 10: the sign-in survives the page, an update and the process
         closePopups();
         // Requests waiting on the page end now (they see another "owner") instead of running to their deadline while
         // holding the phone's wake lock.

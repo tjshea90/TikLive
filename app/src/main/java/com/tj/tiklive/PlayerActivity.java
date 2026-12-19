@@ -231,9 +231,23 @@ public final class PlayerActivity extends Activity {
         title = Ui.text(this, "", 14, 0xFFEEEEEE);
         title.setShadowLayer(6, 0, 0, Color.BLACK);
         title.setMaxLines(2);
-        ov.addView(where);
-        ov.addView(headline);
-        ov.addView(title);
+        // Round 10: ✕ at the top right closes the live (or whatever screen is open) and goes to the home screen, Browse.
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(where);
+        texts.addView(headline);
+        texts.addView(title);
+        top.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button homeX = Ui.pill(this, "✕");
+        homeX.setContentDescription("Close and go to the home screen");
+        homeX.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
+        homeX.setOnClickListener(v -> goHome());
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        xlp.setMarginStart(Ui.dp(this, 8));
+        top.addView(homeX, xlp);
+        ov.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View spacer = new View(this);
         ov.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1f));
@@ -413,6 +427,7 @@ public final class PlayerActivity extends Activity {
     protected void onStart() {
         super.onStart();
         started = true;
+        closedByX = false;
         Updater.activityStarted();
         keepAwake(false);
         if (browseOpen) {
@@ -487,12 +502,16 @@ public final class PlayerActivity extends Activity {
         final int g = shareGen;
         new Thread(() -> {
             // /sleep is tried twice too: one lost packet must not leave the phone awake until its 3-minute fallback.
-            long[] waits = wake ? new long[]{0, 3000, 8000} : new long[]{0, 2500};
+            long[] waits = wake ? WAKE_WAITS : new long[]{0, 2500};
+            boolean helped = false;            // LinkMeter was asked to bring the phone helper back (round 10)
             for (int i = 0; i < waits.length; i++) {
                 try {
                     if (waits[i] > 0) Thread.sleep(waits[i]);
                     if (wake && (!started || g != shareGen)) return;
                     if (!wake && i > 0 && started) return;      // TikLive is back on the screen: no second /sleep
+                    // The longer waits are only for a phone LinkMeter is bringing back (hotspot, helper): without that,
+                    // three tries as before.
+                    if (wake && i >= WAKE_TRIES_ALONE && !helped) return;
                     JSONObject o = link.get(path, 5000);
                     if (!o.optBoolean("ok", false)) {
                         // The phone answered but said no (locked to another tablet, an old helper...): say so, try again.
@@ -503,15 +522,61 @@ public final class PlayerActivity extends Activity {
                     }
                     wakeError = "";
                     Diag.log(wake ? "phone woke: " + o.optString("state", "?") + " (try " + (i + 1) + ")" : "phone told to rest");
+                    if (wake && helped) main.post(this::phoneBack);
                     return;
                 } catch (InterruptedException e) {
                     return;
                 } catch (Exception e) {
                     wakeError = phoneProblem(e);
                     Diag.log("phone " + path + " try " + (i + 1) + ": " + e.getMessage());
+                    // Round 10: the phone did not answer at all (its helper was ended, or its hotspot is down after
+                    // airplane mode): ask LinkMeter, once per opening, to bring the helper (and the hotspot) back.
+                    if (wake && !helped && started && g == shareGen) helped = askLinkMeter(g);
                 }
             }
         }, "tell-phone").start();
+    }
+
+    /** /wake tries: three alone (as before round 10), then more while LinkMeter brings the phone back (about 2.5 min in all). */
+    static final long[] WAKE_WAITS = {0, 3000, 8000, 10_000, 15_000, 20_000, 25_000, 30_000, 40_000};
+    static final int WAKE_TRIES_ALONE = 3;
+
+    /** The opening (shareGen) LinkMeter was last asked for: once per opening of TikLive. */
+    private volatile int linkAskedGen = -1;
+    /** What LinkMeter last said about bringing the phone back (Settings shows it), "" when not asked. */
+    static volatile String linkNote = "";
+
+    /**
+     * Asks LinkMeter on this tablet to bring the phone helper back (round 10, see {@link LinkMeterLink}). On the calling
+     * worker thread; returns whether LinkMeter took the job (then the /wake tries go on longer). Says what is going on
+     * in Browse when Browse is waiting for the phone.
+     */
+    private boolean askLinkMeter(int g) {
+        if (linkAskedGen == g) return false;
+        linkAskedGen = g;
+        LinkMeterLink.Answer a = LinkMeterLink.start(this);
+        linkNote = a.text;
+        Diag.log("asked LinkMeter to bring the phone helper back: " + (a.ok ? a.state : "no") + (a.text.isEmpty() ? "" : " (" + a.text + ")"));
+        if (!a.ok) return false;
+        main.post(() -> {
+            if (!started || destroyed || g != shareGen || !browseOpen || browse == null || !browseLinkDown) return;
+            browse.setLoading(browseLoading, "Waking the phone through LinkMeter (hotspot and helper)… this can take a minute.");
+        });
+        // Its job's last words for Settings and the log, a little later (it answers at once and works on its own).
+        new Thread(() -> {
+            try { Thread.sleep(45_000); } catch (InterruptedException e) { return; }
+            LinkMeterLink.Answer s = LinkMeterLink.state(this);
+            if (s.ok && !s.text.isEmpty()) { linkNote = s.text; Diag.log("LinkMeter: " + s.state + ": " + s.text); }
+        }, "linkmeter-state").start();
+        return true;
+    }
+
+    /** The phone answered again after LinkMeter brought it back: a Browse that was waiting for it loads now. */
+    private void phoneBack() {
+        if (!started || destroyed) return;
+        Diag.log("phone back after LinkMeter's help");
+        PhoneLink.networkChanged();
+        if (browseOpen && browse != null && !browseLoading && (browseLinkDown || browse.isEmpty())) loadBrowse(true);
     }
 
     @Override
@@ -519,7 +584,9 @@ public final class PlayerActivity extends Activity {
         watchNetwork(false);
         main.removeCallbacks(feedInfoPoll);
         stopChat();
-        tellPhone("/sleep");           // TikLive left the screen: the phone closes its TikTok page and rests
+        // TikLive left the screen: the phone closes its TikTok page and rests (after a minute's grace). ✕ on the home
+        // screen has already told it to rest at once.
+        if (!closedByX) tellPhone("/sleep");
         started = false;
         playGen++;
         // Answers still on their way are dropped (the phone goes to sleep); onStart asks again where needed.
@@ -537,6 +604,32 @@ public final class PlayerActivity extends Activity {
         if (browse != null) browse.release();       // no picture work in the background
         Updater.activityStopped();
         super.onStop();
+    }
+
+    // ---------------------------------------------------------------- ✕ (round 10)
+
+    /** ✕ on the home screen closed TikLive: onStop sends no second /sleep (with the minute's grace). */
+    private boolean closedByX;
+
+    /**
+     * ✕ anywhere but the home screen (a live, a profile, a post): closes what is open and goes to the home screen, Browse.
+     * Back still steps back one screen at a time.
+     */
+    private void goHome() {
+        closeProfile(false);
+        if (!browseOpen) openBrowse();       // stops the live and frees the player, as Browse always does
+    }
+
+    /**
+     * ✕ on the home screen: TikLive closes, and the phone helper rests now (its TikTok page closed, nothing holding the
+     * phone awake) instead of after the minute's grace; only its small listener stays, and opening TikLive wakes it.
+     */
+    private void closeApp() {
+        closedByX = true;
+        Diag.log("closed with ✕: phone told to rest now");
+        tellPhone("/sleep?now=1");
+        toast("TikLive closed. The phone helper is resting until you open TikLive again.");
+        finish();
     }
 
     @Override
@@ -1096,7 +1189,8 @@ public final class PlayerActivity extends Activity {
                 @Override public void onPick(List<Room> shown, int index) { browsePick(shown, index); }
                 @Override public void onRefresh() { forceSearch = true; loadBrowse(true); }
                 @Override public void onMore() { loadBrowse(false); }
-                @Override public void onClose() { closeBrowse(true); }
+                // Round 10: Browse is TikLive's home screen; its ✕ closes TikLive and lets the phone helper rest at once.
+                @Override public void onClose() { closeApp(); }
                 @Override public void onSettings() { showSettings(); }
                 @Override public void onHold(Room r) { markMenu(r); }
                 @Override public void onTopic(String id) { browseTopicChanged(); }
@@ -2181,9 +2275,11 @@ public final class PlayerActivity extends Activity {
                                 + " or the sign-in code need the lock (on the phone press Lock the helper to my tablet)."
                                 : o.optBoolean("you") ? "\nThe phone is locked to this tablet."
                                 : "\nThe phone is locked to another tablet: on the phone press Unlock.")
-                        + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError);
+                        + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError)
+                        + (linkNote.isEmpty() ? "" : "\nLinkMeter (bringing the phone back): " + linkNote);
             } catch (Exception e) {
-                r = phoneProblem(e) + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError);
+                r = phoneProblem(e) + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError)
+                        + (linkNote.isEmpty() ? "" : "\nLinkMeter (bringing the phone back): " + linkNote);
             }
             final String text = r;
             main.post(() -> out.setText(text));
@@ -2309,6 +2405,7 @@ public final class PlayerActivity extends Activity {
                     doSearch("@" + user);
                 }
                 @Override public void onClose() { closeProfile(true); }
+                @Override public void onHome() { goHome(); }
                 @Override public void onFavorite(String user, boolean added) {
                     favoriteChanged(user, added);
                     showInfo();

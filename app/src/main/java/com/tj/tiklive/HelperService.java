@@ -148,7 +148,7 @@ public final class HelperService extends Service {
         try { if (server != null) server.close(); } catch (Exception ignored) { }
         if (pool != null) pool.shutdownNow();
         if (wake != null && wake.isHeld()) wake.release();
-        bridge.destroy();
+        bridge.destroy();             // saves the cookies first (TikTokBridge.saveCookies)
         Diag.log("helper stopped");
         super.onDestroy();
     }
@@ -378,7 +378,9 @@ public final class HelperService extends Service {
                 case "/sleep":
                     sleepPending = true;
                     main.removeCallbacks(sleepNow);
-                    main.postDelayed(sleepNow, SLEEP_GRACE_MS);
+                    // now=1 (round 10): the owner closed TikLive with ✕ on the tablet's home screen: rest at once. Without
+                    // it (the tablet only left the screen) the minute's grace stays, so a quick look elsewhere costs nothing.
+                    main.postDelayed(sleepNow, "1".equals(u.getQueryParameter("now")) ? 0 : SLEEP_GRACE_MS);
                     body = new JSONObject().put("ok", true).toString();
                     break;
                 case "/wait": body = waitShare(num(u, "since", 0)); break;
@@ -555,6 +557,7 @@ public final class HelperService extends Service {
         asleepAt = SystemClock.elapsedRealtime();
         main.removeCallbacks(tick);                 // nothing to check while asleep
         if (!bridge.shown()) bridge.destroy();     // the page stays only while someone looks at it on the phone
+        TikTokBridge.saveCookies();                 // round 10: a sleeping phone may be ended by Android: the sign-in is on disk
         bridge.sleepTrim();
         if (wake != null && wake.isHeld() && SystemClock.elapsedRealtime() >= updateHoldUntil) wake.release();
         Diag.log("helper asleep until the tablet opens TikLive");

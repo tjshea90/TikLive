@@ -163,6 +163,9 @@ final class Updater {
     }
 
     private static void install(Context c, File apk) throws IOException {
+        // Round 10: the update ends this process; the phone's TikTok sign-in is saved first (the tablet has none, and
+        // CookieManager would load the whole WebView there for nothing).
+        if (Prefs.MODE_PHONE.equals(new Prefs(c).mode())) TikTokBridge.saveCookies();
         PackageInstaller pi = c.getPackageManager().getPackageInstaller();
         for (PackageInstaller.SessionInfo old : pi.getMySessions()) pi.abandonSession(old.getSessionId());
         PackageInstaller.SessionParams sp = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);

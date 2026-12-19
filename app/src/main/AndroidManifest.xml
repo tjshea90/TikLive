@@ -64,6 +64,16 @@
             </intent-filter>
         </receiver>
 
+        <!-- Round 10: LinkMeter (another app, always on on the phone) restarts the helper through this when the tablet cannot
+             reach it. It only starts a helper the owner has switched on. See WakeReceiver. -->
+        <receiver
+            android:name=".WakeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.tj.tiklive.action.WAKE_HELPER" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".HelperService"
             android:exported="false"

@@ -55,8 +55,10 @@ final class ProfileView extends FrameLayout {
     interface Listener {
         /** "Watch live" on a profile: play this creator's live. */
         void onWatchLive(String user);
-        /** ✕, or Back from the first page: close this screen. */
+        /** Back from the first page: close this screen (what was under it comes back). */
         void onClose();
+        /** ✕ (round 10): close this screen and go to the home screen. */
+        void onHome();
         /** The ★ on a profile changed (already saved in Prefs). */
         void onFavorite(String user, boolean added);
     }
@@ -245,8 +247,8 @@ final class ProfileView extends FrameLayout {
         addView(viewer, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         back.setOnClickListener(v -> back());
-        close.setOnClickListener(v -> listener.onClose());
-        vClose.setOnClickListener(v -> closeViewer());
+        close.setOnClickListener(v -> listener.onHome());
+        vClose.setOnClickListener(v -> listener.onHome());       // ✕ always goes home; Back closes only the post
         vPrev.setOnClickListener(v -> showImage(imgIdx - 1));
         vNext.setOnClickListener(v -> showImage(imgIdx + 1));
         older.setOnClickListener(v -> { if (postIdx > 0) openPost(postIdx - 1); });
