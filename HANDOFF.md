@@ -12,6 +12,8 @@ released by fast-forwarding main ("Round 13: release"). Done by the tj outlook a
       the phone is signed in and fine; backup (Taste order + ✧ searches of learned words, favorites counted) only when not
       signed in / expired / check / empty; source line on top of Browse; ⚙ "Let TikTok learn what I watch" (on); account lines.
 - [x] Round13Test (pure rules), independent review (H1, M1-M6, lows: all checked, fixed except two harmless lows), CI green.
+- [x] Released v1.0.32 (Actions run 32 green) from 784a9fe on main. Next: Tj updates both devices (⚙ Update), signs in on the phone,
+      and reads the log lines below. Nothing was run on a device or against TikTok.
 Log lines to read after Tj uses it: `account:` (page / TikTok's account check), `browse source:`, `account picks:`,
 `for you page: N videos read, M creators said live, K lives found`, `backup picks:`, `let TikTok learn: @x watching`,
 `Browse order set to For you`. If `for you page` reads 0 videos every time, the FYP answer names differ (look at the phone's
