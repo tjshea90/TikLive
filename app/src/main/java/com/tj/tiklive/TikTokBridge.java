@@ -847,6 +847,18 @@ public final class TikTokBridge {
         } finally { leave(); }
     }
 
+    /**
+     * Round 14 F23: the next lives of Browse "All" from what the phone holds (the harvest's finds join in the same order
+     * rule): no page load, no waiting, nothing taken from chat. Empty when nothing more is held.
+     */
+    public List<Room> browseAllRam(int from, int n, int sort) {
+        synchronized (lock) {
+            if (snap == null) return new ArrayList<>();
+            snap = extendSnap(snap, feed.values(), sort);
+            return sub(snap, from, n);
+        }
+    }
+
     /** Lives in the LIVE feed's kept list that are live now (the tablet's "N found" while the phone keeps looking). */
     public int liveCount() {
         synchronized (lock) {
@@ -2292,7 +2304,10 @@ public final class TikTokBridge {
             String[] a = apiCall("POST", TikTokWeb.chatUrl(common(true), room, text), body, true, Math.min(9000, left));
             res = a == null ? "unknown" : TikTokWeb.chatResult(parseInt(a[0]), a[1]);
             if (a != null && parseInt(a[0]) == 429) noteRefused("http:429", "chat");
-            Diag.log("chat send (TikTok's chat request): " + res + (a == null ? " (no answer)" : " http " + a[0] + " " + a[2]));
+            // Round 14 F29: which webcast host the page itself uses next to the one chat posts to (a US account's page uses
+            // webcast.us.tiktok.com; the chat request goes to webcast.tiktok.com): the log settles whether that matters.
+            Diag.log("chat send (TikTok's chat request): " + res + (a == null ? " (no answer)" : " http " + a[0] + " " + a[2])
+                    + ", page's webcast host " + (webcastBase().isEmpty() ? "unknown" : webcastBase()));
             if (!TikTokWeb.chatNotPosted(res)) return confirm(res, seq0, text);
         } else {
             Diag.log("chat send: no room id known, using the chat box");

@@ -60,6 +60,8 @@ final class ProfileView extends FrameLayout {
         void onClose();
         /** ✕ (round 10): close this screen and go to the home screen. */
         void onHome();
+        /** Round 14 F21: ✕ held down: close TikLive. */
+        default void onCloseApp() { }
         /** The ★ on a profile changed (already saved in Prefs). */
         void onFavorite(String user, boolean added);
     }
@@ -270,6 +272,9 @@ final class ProfileView extends FrameLayout {
         back.setOnClickListener(v -> back());
         close.setOnClickListener(v -> listener.onHome());
         vClose.setOnClickListener(v -> listener.onHome());       // ✕ always goes home; Back closes only the post
+        // Round 14 F21: holding ✕ closes TikLive from here too (one touch, as ✕ on Browse).
+        close.setOnLongClickListener(v -> { listener.onCloseApp(); return true; });
+        vClose.setOnLongClickListener(v -> { listener.onCloseApp(); return true; });
         vPrev.setOnClickListener(v -> showImage(imgIdx - 1));
         vNext.setOnClickListener(v -> showImage(imgIdx + 1));
         older.setOnClickListener(v -> { if (postIdx > 0) openPost(postIdx - 1); });

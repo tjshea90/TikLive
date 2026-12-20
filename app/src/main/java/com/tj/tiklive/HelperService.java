@@ -392,6 +392,9 @@ public final class HelperService extends Service {
                         fr = bridge.keptAll(0, count(u), sort, "1".equals(u.getQueryParameter("kept")) ? 1 : 40);
                         fresh = fr == null;
                     }
+                    // Round 14 F23: ram=1 (swiping on past a Browse pick): only what the phone holds, no page load, no harvest.
+                    boolean ram = keep && from(u) > 0 && "1".equals(u.getQueryParameter("ram"));
+                    if (ram) { fr = bridge.browseAllRam(from(u), count(u), sort); fresh = false; }
                     if (fr == null) {
                         // Round 11: a quick ask that found too few kept lives means the tablet's grid is empty: the first
                         // page goes as soon as it is ready, without the "Top now" warm-up (about 20 s more); the harvest

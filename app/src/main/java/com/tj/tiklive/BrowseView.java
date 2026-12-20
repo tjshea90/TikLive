@@ -334,7 +334,12 @@ final class BrowseView extends LinearLayout {
     /** Built-in topics after All in order of how busy they were (lives, then viewers), typed ones last as added. */
     List<String> orderedTopics() {
         List<String> built = new ArrayList<>(java.util.Arrays.asList(Topics.IDS).subList(1, Topics.IDS.length));
-        Collections.sort(built, (a, b) -> Long.compare(score(b), score(a)));     // stable: unknown ones keep their place
+        // Round 14 F27: the topics Tj uses (taps, and lives from them watched 20 s+) first, kept across runs; then busyness.
+        final java.util.Map<String, Integer> use = parseUse(prefs.topicUse());
+        Collections.sort(built, (a, b) -> {
+            int ua = use.containsKey(a) ? use.get(a) : 0, ub = use.containsKey(b) ? use.get(b) : 0;
+            return ua != ub ? Integer.compare(ub, ua) : Long.compare(score(b), score(a));     // stable: unknown ones keep their place
+        });
         List<String> out = new ArrayList<>();
         out.add(Topics.ALL);
         out.add(Topics.FOLLOWING);                 // right after All: the owner's own lives, never pushed down
@@ -344,6 +349,37 @@ final class BrowseView extends LinearLayout {
     }
 
     private long score(String id) { Long v = topicScore.get(id); return v == null ? 0 : v; }
+
+    /** Round 14 F27: "id=n,..." to a map (a damaged part is skipped). Pure, unit-tested. */
+    static java.util.Map<String, Integer> parseUse(String csv) {
+        java.util.LinkedHashMap<String, Integer> m = new java.util.LinkedHashMap<>();
+        if (csv == null) return m;
+        for (String part : csv.split(",")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            try { m.put(part.substring(0, eq), Math.max(0, Integer.parseInt(part.substring(eq + 1)))); } catch (NumberFormatException ignored) { }
+        }
+        return m;
+    }
+
+    /** Round 14 F27: {@code csv} with {@code id} counted {@code by} more; every count halves past 200 in all; at most 16 ids. Pure. */
+    static String bumpUse(String csv, String id, int by) {
+        if (id == null || id.isEmpty() || id.indexOf(',') >= 0 || id.indexOf('=') >= 0) return csv == null ? "" : csv;
+        java.util.Map<String, Integer> m = parseUse(csv);
+        m.put(id, (m.containsKey(id) ? m.get(id) : 0) + by);
+        int total = 0;
+        for (int v : m.values()) total += v;
+        if (total > 200) for (java.util.Map.Entry<String, Integer> e : m.entrySet()) e.setValue(e.getValue() / 2);
+        m.values().removeIf(v -> v <= 0);
+        while (m.size() > 16) {                       // the least used goes
+            String least = null;
+            for (java.util.Map.Entry<String, Integer> e : m.entrySet()) if (!e.getKey().equals(id) && (least == null || e.getValue() < m.get(least))) least = e.getKey();
+            m.remove(least);
+        }
+        StringBuilder b = new StringBuilder();
+        for (java.util.Map.Entry<String, Integer> e : m.entrySet()) b.append(b.length() > 0 ? "," : "").append(e.getKey()).append('=').append(e.getValue());
+        return b.toString();
+    }
 
     /** A page came that added nothing the filter shows: ask for the next by itself, three times at most in a row. */
     static boolean shouldAskAgain(boolean addedVisible, boolean pageHadLives, boolean end, int emptyPagesSoFar) {
@@ -375,10 +411,16 @@ final class BrowseView extends LinearLayout {
     }
 
     /** Hidden behind a live: no new downloads, but the small cover cache stays, so going back to the grid is instant. */
-    void onHide() { if (covers != null) covers.pause(); }
+    void onHide() { if (covers != null) { logCoverStats(); covers.pause(); } }
+
+    /** Round 14 F29: how the grid's covers went since the last report (refused ones would point at the phone's relay). */
+    private void logCoverStats() {
+        String st = covers == null ? "" : covers.takeStats();
+        if (!st.isEmpty()) Diag.log("browse " + st);
+    }
 
     /** The app left the screen or memory is short: stop the picture work and give back its memory. */
-    void release() { if (covers != null) { covers.shutdown(); covers = null; } }
+    void release() { if (covers != null) { logCoverStats(); covers.shutdown(); covers = null; } }
 
     /** Memory runs low while the grid shows: drop half the kept covers. */
     void trimCovers() { if (covers != null) covers.trim(); }
@@ -510,9 +552,25 @@ final class BrowseView extends LinearLayout {
     /** The phone had no more lives for this topic: stop asking by itself (the More button still asks). */
     void setEnd(boolean e) { end = e; }
 
+    /** Round 14 F22: whether the grid stopped asking for more (an empty page or a failure). */
+    boolean isEnd() { return end; }
+
+    /** Round 14 F22: the most lives the grid keeps in one list. */
+    static final int MAX_KEPT = 2000;
+
+    /** Removes the oldest entries past {@code max}, keeping {@code keep} (may be null). Pure, unit-tested. */
+    static void trimOldest(LinkedHashMap<String, Room> m, int max, String keep) {
+        java.util.Iterator<String> it = m.keySet().iterator();
+        while (m.size() > max && it.hasNext()) {
+            String k = it.next();
+            if (!k.equals(keep)) it.remove();
+        }
+    }
+
     private void chooseTopic(String id) {
         if (id.equals(prefs.browseTopic())) return;
         prefs.setBrowseTopic(id);
+        if (!Topics.ALL.equals(id)) prefs.setTopicUse(bumpUse(prefs.topicUse(), id, 1));     // round 14 F27
         note = "";
         all.clear();
         end = false;
@@ -550,6 +608,9 @@ final class BrowseView extends LinearLayout {
         String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         int before = shown.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
+        // Round 14 F22: an endless list stays bounded on the 2 GB tablet: past MAX_KEPT the oldest kept lives go first
+        // (never the card at the top of the screen). About 2-3 MB at most.
+        trimOldest(all, MAX_KEPT, topKey);
         String topic = prefs.browseTopic();
         topicScore.put(topic, Math.max(score(topic), scoreOf(all.values())));
         rebuild();
@@ -608,6 +669,8 @@ final class BrowseView extends LinearLayout {
                 if (favUsers.add(r.user.toLowerCase(Locale.ROOT))) favTop.add(r);    // one card per favorite
                 continue;
             }
+            // Round 14 F28: "Not interested" creators are not shown (counted with the hidden ones).
+            if (!r.user.isEmpty() && prefs.isHidden(r.user)) { hidden++; continue; }
             if (Prefs.visible(f, m)) shown.add(r); else hidden++;
         }
         int order = prefs.browseOrder();
@@ -659,7 +722,10 @@ final class BrowseView extends LinearLayout {
             case Prefs.ORDER_FORYOU: {
                 // Round 13: the account leads (TikTok's own order is its algorithm's: kept as it came); only the backup
                 // re-ranks with what TikLive learned. Then, stable: ◉ followed, ✦ For You page, ✧ backup picks, the rest.
-                if (!accountSource && taste != null && !taste.isEmpty()) {
+                // Round 14 F24 (Tj: lists that "fill with live feed types that I am interested in"): with the account too,
+                // when "tune" is on (default): the stable sort only re-orders lives among equals of the account's bands
+                // below; ◉ follows and ✦ For You page stay on top.
+                if (taste != null && !taste.isEmpty() && (!accountSource || prefs.tuneForYou())) {
                     List<String> favTitles = new ArrayList<>();
                     for (Room r : favRooms.values()) favTitles.add(r.title);
                     taste.sort(l, taste.topWords(5, favTitles));
@@ -686,8 +752,15 @@ final class BrowseView extends LinearLayout {
      */
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
-        String src = Topics.ALL.equals(prefs.browseTopic()) && !sourceLine.isEmpty() ? sourceLine + "\n" : "";
+        String src = Topics.ALL.equals(prefs.browseTopic()) && !sourceLine.isEmpty() ? sourceLine + tunedNote() + "\n" : "";
         info.setText(src + infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive));
+    }
+
+    /** Round 14 F24/F25: what TikLive's learning adds to the account's "For you" ("" when nothing). */
+    private String tunedNote() {
+        if (prefs.browseOrder() != Prefs.ORDER_FORYOU || !accountSource || !prefs.tuneForYou() || taste == null || taste.isEmpty()) return "";
+        int learned = pickCount(Room.PICK_BACKUP);
+        return " The rest is ordered by what you watch" + (learned > 0 ? " (✧ " + learned + " learned)." : ".");
     }
 
     /** The phone is still looking for lives (Browse "All"): the count line says so. */

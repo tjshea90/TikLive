@@ -7,6 +7,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -28,7 +29,19 @@ final class Taste {
     private static final Set<String> STOP = new HashSet<>(Arrays.asList(
             "live", "lives", "tiktok", "with", "from", "this", "that", "your", "have", "just", "come", "here", "what",
             "when", "chat", "chatting", "please", "follow", "like", "love", "stream", "streaming", "today", "night",
-            "going", "join", "talk", "music", "vibes", "good", "best", "time", "hello", "everyone", "guys", "more"));
+            "going", "join", "talk", "vibes", "good", "best", "time", "hello", "everyone", "guys", "more"));
+
+    /**
+     * Round 14 F26: short words that do name a kind of live (a game, a sport, a pet...). Every other word under 4 letters
+     * stays out ("the", "and", "hi"): a broad 3-letter rule would only add noise. ("music" left the stop list.)
+     */
+    private static final Set<String> SHORT_OK = new HashSet<>(Arrays.asList(
+            "gta", "cod", "nba", "nfl", "ufc", "wwe", "mma", "rap", "gym", "diy", "cat", "dog", "pet", "art", "car",
+            "edm", "rpg", "fps", "dnd"));
+
+    /** Round 14 F28: words of the lives Tj said "Not interested" in (at most {@link #NO_MAX}); each costs 3 points. */
+    static final int NO_MAX = 100;
+    private final LinkedHashSet<String> no = new LinkedHashSet<>();
 
     private static final class Entry {
         long seconds;
@@ -65,9 +78,42 @@ final class Taste {
         return b.toString();
     }
 
-    boolean isEmpty() { return map.isEmpty(); }
+    boolean isEmpty() { return map.isEmpty() && no.isEmpty(); }
     int size() { return map.size(); }
-    void clear() { map.clear(); }
+    void clear() { map.clear(); no.clear(); }
+
+    /** Round 14 F28: "Not interested": up to 3 words of this live count against lives that share them. */
+    void dislike(String user, String text) {
+        int k = 0;
+        for (String w : words(text)) {
+            if (k++ >= 3) break;
+            no.remove(w);
+            no.add(w);
+        }
+        while (no.size() > NO_MAX) no.remove(no.iterator().next());
+        // A creator Tj is not interested in teaches nothing more (their seconds go).
+        String u = clean(user);
+        if (!u.isEmpty()) map.remove(u);
+    }
+
+    int dislikedCount() { return no.size(); }
+
+    /** Round 14 F28: the disliked words, saved apart (Prefs.tasteNo) so the taste lines keep their format. */
+    String saveNo() { return String.join(" ", no); }
+
+    void parseNo(String raw) {
+        no.clear();
+        if (raw == null) return;
+        for (String w : raw.split(" ")) if (!w.isEmpty() && no.size() < NO_MAX) no.add(w);
+    }
+
+    /** Round 14 F28: 3 points off for each disliked word in this live's title or name (at most 2 words). */
+    int penalty(String text) {
+        if (no.isEmpty()) return 0;
+        int k = 0;
+        for (String w : wordsCached(text)) if (no.contains(w) && ++k >= 2) break;
+        return 3 * k;
+    }
 
     long seconds(String user) {
         Entry e = user == null ? null : map.get(user.toLowerCase(Locale.ROOT));
@@ -126,8 +172,8 @@ final class Taste {
         List<Map.Entry<String, Long>> l = new ArrayList<>(w.entrySet());
         Collections.sort(l, (a, b) -> b.getValue() != a.getValue().longValue() ? Long.compare(b.getValue(), a.getValue()) : a.getKey().compareTo(b.getKey()));
         List<String> out = new ArrayList<>();
-        for (Map.Entry<String, Long> e : l) { if (out.size() >= n) break; out.add(e.getKey()); }
-        if (extra != null) for (String t : extra) for (String word : words(t)) { if (out.size() >= n) break; if (!out.contains(word)) out.add(word); }
+        for (Map.Entry<String, Long> e : l) { if (out.size() >= n) break; if (!no.contains(e.getKey())) out.add(e.getKey()); }
+        if (extra != null) for (String t : extra) for (String word : words(t)) { if (out.size() >= n) break; if (!out.contains(word) && !no.contains(word)) out.add(word); }
         return out;
     }
 
@@ -157,12 +203,13 @@ final class Taste {
         return w;
     }
 
-    /** Words worth comparing: 4+ letters or digits, lower case, not in the stop list. */
+    /** Words worth comparing: 4+ letters or digits, lower case, not in the stop list (and a few short ones, round 14 F26). */
     static List<String> words(String text) {
         List<String> out = new ArrayList<>();
         if (text == null) return out;
         for (String w : SPLIT.split(text.toLowerCase(Locale.ROOT))) {
-            if (w.length() >= 4 && w.length() <= 30 && !STOP.contains(w) && !out.contains(w)) out.add(w);
+            boolean ok = w.length() >= 4 ? w.length() <= 30 && !STOP.contains(w) : SHORT_OK.contains(w);
+            if (ok && !out.contains(w)) out.add(w);
         }
         return out;
     }
@@ -174,6 +221,7 @@ final class Taste {
         Set<String> out = new HashSet<>();
         for (int i = 0; i < l.size() && i < n; i++) out.addAll(l.get(i).getValue().words.keySet());
         if (extra != null) for (String t : extra) out.addAll(words(t));
+        out.removeAll(no);                      // round 14 F28
         return out;
     }
 
@@ -188,7 +236,7 @@ final class Taste {
     void sort(List<Room> rooms, Set<String> top) {
         if (rooms.size() < 2) return;
         Map<Room, Integer> sc = new HashMap<>();
-        for (Room r : rooms) sc.put(r, score(seconds(r.user), r.title + " " + r.nick, top));
+        for (Room r : rooms) { String t = r.title + " " + r.nick; sc.put(r, score(seconds(r.user), t, top) - penalty(t)); }
         Collections.sort(rooms, (a, b) -> Integer.compare(sc.get(b), sc.get(a)));
     }
 }

@@ -262,6 +262,7 @@ public final class PlayerActivity extends Activity {
         homeX.setContentDescription("Close and go to the home screen");
         homeX.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
         homeX.setOnClickListener(v -> goHome());
+        homeX.setOnLongClickListener(v -> { exitApp("held ✕"); return true; });     // round 14 F21
         LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         xlp.setMarginStart(Ui.dp(this, 8));
         top.addView(homeX, xlp);
@@ -736,6 +737,11 @@ public final class PlayerActivity extends Activity {
     private void goHome() {
         closeProfile(false);
         if (!browseOpen) openBrowse();       // stops the live and frees the player, as Browse always does
+        // Round 14 F21 (Tj: "the app doesn't close all the way"): once, say that this ✕ goes to Browse and how to close.
+        if (!prefs.closeHintShown()) {
+            prefs.setCloseHintShown();
+            toast("✕ goes to Browse. Hold ✕ (or tap ✕ in Browse) to close TikLive.");
+        }
     }
 
     /**
@@ -1406,10 +1412,15 @@ public final class PlayerActivity extends Activity {
         loadingMore = true;
         lastAskAt = SystemClock.elapsedRealtime();
         int n = fetched == 0 ? 3 : 8;      // a small first page, so the first live starts sooner
+        final boolean fromGrid = kind.equals("browse");
         String path = kind.equals("search")
                 ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n + "&quality=" + prefs.quality()
+                : fromGrid
+                // Round 14 F23: past a Browse pick: the phone's kept "All" list from where the grid stopped (ram=1: what it
+                // holds, no page load, no harvest); an empty answer ends it and swiping wraps round as before.
+                ? "/feed?from=" + swipeFrom + "&n=20&keep=1&ram=1&sort=" + phoneSort(prefs.browseOrder()) + "&quality=" + prefs.quality()
                 : "/feed?from=" + fetched + "&n=" + n + "&quality=" + prefs.quality();
-        final int timeout = kind.equals("search") ? 40000 : 35000;     // the phone's search may use up to 32 s
+        final int timeout = kind.equals("search") ? 40000 : fromGrid ? 12000 : 35000;     // the phone's search may use up to 32 s
         bg.execute(() -> {
             if (gen != listGen) return;
             List<Room> got = null;
@@ -1433,8 +1444,9 @@ public final class PlayerActivity extends Activity {
                 }
                 int before = list.size();
                 boolean showMale = prefs.showMarkedMale();
-                for (Room r : g) if (showMale || prefs.markOf(r.user) != Prefs.MALE) addRoom(r);
+                for (Room r : g) if ((showMale || prefs.markOf(r.user) != Prefs.MALE) && !prefs.isHidden(r.user)) addRoom(r);
                 fetched += g.size();
+                if (fromGrid) swipeFrom += g.size();
                 if (g.isEmpty()) endOfList = true;
                 // Pages where every live was hidden (marked ♂, ended or already in the list): ask again, but at most
                 // five times in a row, so a list of only hidden lives can't keep the phone busy for ever.
@@ -1494,12 +1506,14 @@ public final class PlayerActivity extends Activity {
         }
         pos = Math.max(0, Math.min(n, list.size() - 1));
         playRoom(list.get(pos));
-        if (!endOfList && list.size() - pos <= 3) {
+        boolean fromGrid = kind.equals("browse");
+        if (!endOfList && list.size() - pos <= (fromGrid ? 5 : 3)) {
             // The next page is fetched on the phone's one TikTok page, which the chat of this live is about to use:
             // with chat on and another live still queued, let the chat start first (12 s), then fetch.
             // Round 12 F8: on the last live too (it used to fetch at once there and take the page the 💬 send needs).
             // A swipe past the end still fetches at once (above); with chat off nothing changes.
-            long delay = prefs.showChat() ? 12_000 : 0;
+            // Round 14 F23: lives past a Browse pick come from the phone's memory (no page), so no wait for the chat.
+            long delay = prefs.showChat() && !fromGrid ? 12_000 : 0;
             if (delay == 0) fetchMore(listGen, false);
             else {
                 final int g = listGen;
@@ -1509,6 +1523,10 @@ public final class PlayerActivity extends Activity {
     }
 
     private boolean pendingStep;
+    /** Round 14 F27: the topic whose grid the playing list came from. */
+    private String pickTopic = "";
+    /** Round 14 F23: where the phone's kept "All" list goes on for swiping past a Browse pick. */
+    private int swipeFrom;
     private int filteredRuns;                   // pages in a row where every live was filtered out
     static final int MAX_FILTERED_RUNS = 5;
 
@@ -1621,6 +1639,12 @@ public final class PlayerActivity extends Activity {
                 boolean busy = f.optBoolean("busy");
                 boolean grew = total > phoneTotal;
                 phoneTotal = total;
+                // Round 14 F22: the grid stopped asking (an empty page came earlier) while the phone found more: ask on, from
+                // what the phone holds (no page load there), so an endless scroll is not stuck behind a ⟳.
+                if (browse.isEnd() && total > browseFetched && !browseLoading && started && !profileOpen()) {
+                    browse.setEnd(false);
+                    loadBrowse(false);
+                }
                 if (busy) { main.postDelayed(feedInfoPoll, 15_000); return; }
                 phoneLooking = false;
                 browse.setLooking(false);
@@ -1750,6 +1774,9 @@ public final class PlayerActivity extends Activity {
      */
     private void loadBrowse(boolean fresh, int attempt, String how) {
         if (browseLoading || destroyed || browse == null) return;
+        // Round 14 F22: "dry": the fresh look at the end of a dry list. Its lives are ADDED to the grid (the long list Tj
+        // scrolled through stays, the top card stays), not put in place of it.
+        final boolean dry = "dry".equals(how);
         // Round 12 F11: a profile over the grid uses the phone's one page: no grid load (the 8 s fresh list, a kept reload)
         // takes it from the profile. closeProfile reloads a stale grid.
         if (profileOpen()) { gridWaits = true; return; }
@@ -1836,21 +1863,29 @@ public final class PlayerActivity extends Activity {
                 if (fresh && !all) prefs.setTopicWorked(!g.isEmpty());
                 // Round 12 F11: one apply path. A fresh load that was empty or "kept" used to be applied twice (replaceAll,
                 // then addAll of the same rooms, which counted as an empty page and asked up to 3 pages for nothing).
-                if (fresh) { browseFetched = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
+                if (dry) {                                     // round 14 F22: the phone's list started over; the grid stays
+                    browseFetched = 0;
+                    browse.addAll(g);
+                    if (!g.isEmpty()) browse.setEnd(false);
+                    Diag.log("dry feed: fresh look gave " + g.size() + " lives, grid now " + browse.shownRooms().size());
+                }
+                else if (fresh) { browseFetched = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
                 else browse.addAll(g);
-                if (fresh && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
+                if (fresh && !dry && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
                 browseFetched += g.size();
                 browseAt = SystemClock.elapsedRealtime();
+                // Round 14 F29: one line per later page (how fast endless scrolling is fed).
+                if (!fresh) Diag.log("browse page from=" + from + ": " + g.size() + " lives in " + (browseAt - askedAt) + " ms");
                 if (g.isEmpty()) browse.setEnd(true);
                 String reason = meta[0].isEmpty() ? "" : " " + meta[0];
                 String none = all ? "No more lives right now."
                         : "No more lives for " + Topics.label(topic) + " right now.";
                 if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + "." + reason + " Tap All for every live.";
-                if (fresh && all) none = "No lives right now." + reason;
+                if (fresh && all && !dry) none = "No lives right now." + reason;
                 if (fresh || !g.isEmpty()) browse.setNote(g.isEmpty() ? "" : viaNote(meta[1], Topics.label(topic)));
                 // Round 13 (was round 12 F27's note): which source Browse uses, said on its own line, and the account's (or
                 // the backup's) picks asked for "For you". A "kept" list says nothing new about the phone's account.
-                if (all && fresh && !"kept".equals(meta[4])) applySource(meta, g.size(), order);
+                if (all && fresh && !dry && !"kept".equals(meta[4])) applySource(meta, g.size(), order);
                 browse.setLoading(false, g.isEmpty() ? none : "");
                 // Round 12 F26: live favorites the feed may lack, after a fresh "All" list (at most once a minute).
                 if (all && fresh && !g.isEmpty()) loadFavoriteLives();
@@ -1860,7 +1895,7 @@ public final class PlayerActivity extends Activity {
                     dryLookAt = SystemClock.elapsedRealtime();
                     Diag.log("dry feed: fresh look");
                     browse.setNote("Looking again for fresh lives…");
-                    main.post(() -> { if (gen == browseGen && !browseLoading && browseOpen && started) loadBrowse(true); });
+                    main.post(() -> { if (gen == browseGen && !browseLoading && browseOpen && started) loadBrowse(true, 0, "dry"); });
                 }
             });
         });
@@ -1898,7 +1933,8 @@ public final class PlayerActivity extends Activity {
         if (order != Prefs.ORDER_FORYOU) return;
         picksWanted = true;
         if (src == Reco.SRC_ACCOUNT) {
-            browse.clearPicks(Room.PICK_BACKUP);
+            // Round 14 F25: with "tune" on, TikLive's learned picks (✧) stay below the account's own (◉, ✦).
+            if (!prefs.tuneForYou()) browse.clearPicks(Room.PICK_BACKUP);
             loadAccountPicks();
         } else {
             // Review M2: a check or one empty list is passing while the phone is still signed in: the account's picks of the
@@ -1950,7 +1986,8 @@ public final class PlayerActivity extends Activity {
             // Review H1: nopage=1: only the followed lives the phone has already seen (no page work behind a live Tj
             // may open now); each call can be cancelled when Browse closes, and none starts after that.
             if (askFol && picksWanted) {
-                try { fol = link.rooms("/following?n=60&nopage=1" + qs, 30000, null, picksCall); }
+                // Round 14 F29: n=40 (the phone gives at most 40 anyway).
+                try { fol = link.rooms("/following?n=40&nopage=1" + qs, 30000, null, picksCall); }
                 catch (Exception e) { if (picksWanted) Diag.log("account picks: following: " + e.getMessage()); }
             }
             if (askFyp && picksWanted) {
@@ -1976,6 +2013,9 @@ public final class PlayerActivity extends Activity {
                 if (f2 != null) browse.mergePicks(f2, Room.PICK_FYP, t);
                 Diag.log("account picks: " + browse.pickCount(Room.PICK_FOLLOWING) + " followed live, " + browse.pickCount(Room.PICK_FYP)
                         + " from the For You page" + (f2 != null && f2.isEmpty() && !w.isEmpty() ? " (" + w + ")" : ""));
+                // Round 14 F25: then (never at the same time: the phone has one page) TikLive's learned searches, at most
+                // every 10 minutes, and not while the phone is still looking for more lives.
+                if (prefs.tuneForYou() && !phoneLooking) loadBackupPicks();
             });
         }, "account-picks").start();
     }
@@ -2011,9 +2051,12 @@ public final class PlayerActivity extends Activity {
             main.post(() -> {
                 backupBusy = false;
                 if (g == null || destroyed || browse == null || !picksWanted) return;
-                if (prefs.browseOrder() != Prefs.ORDER_FORYOU || browse.accountSource()) return;     // the account is back
-                browse.mergePicks(g, Room.PICK_BACKUP, SystemClock.elapsedRealtime());
-                Diag.log("backup picks: " + g.size() + " lives for " + id);
+                if (prefs.browseOrder() != Prefs.ORDER_FORYOU) return;
+                if (browse.accountSource() && !prefs.tuneForYou()) return;     // the account is back and tuning is off
+                List<Room> keep = new ArrayList<>();
+                for (Room r : g) if (!prefs.isHidden(r.user)) keep.add(r);
+                browse.mergePicks(keep, Room.PICK_BACKUP, SystemClock.elapsedRealtime());
+                Diag.log((browse.accountSource() ? "learned picks: " : "backup picks: ") + keep.size() + " lives for " + id);
             });
         }, "backup-picks").start();
     }
@@ -2076,7 +2119,9 @@ public final class PlayerActivity extends Activity {
     }
 
     private long dryLookAt = -10 * 60_000L;
-    static final long DRY_LOOK_MS = 4 * 60_000L;
+    // Round 14 F22: 90 s (was 4 min). Reached only when Tj scrolled to the end of a dry list, and the look now adds to the
+    // grid instead of replacing it; 403/429 pauses on the phone still hold it back.
+    static final long DRY_LOOK_MS = 90_000L;
 
     /**
      * Round 12 F30: whether a dry "All" list (a later page came back empty) gets one fresh look at the LIVE feed by itself:
@@ -2222,7 +2267,12 @@ public final class PlayerActivity extends Activity {
         keys.clear();
         for (Room r : shown) if (keys.add(keyOf(r))) list.add(r);
         pos = Math.max(0, Math.min(index, list.size() - 1));
-        endOfList = true;                  // the grid is the whole list; swiping wraps round at the end
+        // Round 14 F23: from Browse "All" swiping goes on past the grid's last card: more lives come from what the phone
+        // holds (RAM only: no page load, nothing taken from chat). A topic's grid is still the whole list (it wraps).
+        boolean endless = Topics.ALL.equals(prefs.browseTopic());
+        pickTopic = prefs.browseTopic();           // round 14 F27
+        endOfList = !endless;
+        swipeFrom = browseFetched;
         fetched = list.size();
         loadingMore = false;
         pendingStep = false;
@@ -2243,7 +2293,9 @@ public final class PlayerActivity extends Activity {
         final boolean fav = prefs.isFavorite(u);
         String[] items = {"♀  Mark as female", "♂  Mark as male (hide from the feed and search)", "Clear the mark",
                 fav ? "Remove from favorites" : "Save to favorites", "Open in the TikTok app on the phone (to chat there)",
-                "Profile, videos and photos"};
+                "Profile, videos and photos",
+                // Round 14 F28: hide this creator and show fewer lives like this one (a favorite must be removed first).
+                fav ? "⊘ Not interested (remove from favorites first)" : "⊘ Not interested (hide this creator, show fewer like it)"};
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("@" + r.user)
                 .setItems(items, (d, w) -> {
@@ -2253,6 +2305,18 @@ public final class PlayerActivity extends Activity {
                         case 2: prefs.mark(u, Prefs.NONE); break;
                         case 4: openOnPhone(r.user); return;
                         case 5: openProfile(r.user); return;
+                        case 6: {
+                            if (fav) { toast("Remove @" + r.user + " from favorites first."); return; }
+                            prefs.hideCreator(u);
+                            taste().dislike(u, r.title + " " + r.nick);
+                            tasteDirty = true;
+                            saveTaste();
+                            Diag.log("not interested: @" + u + " (" + prefs.hiddenCount() + " hidden, " + taste().dislikedCount() + " words less)");
+                            toast("Hidden. TikLive will show fewer like it.");
+                            if (browse != null) browse.rebuild();
+                            if (!browseOpen && r == room) { markDead(r.key(), 3_600_000L); userStep(1); }
+                            return;
+                        }
                         default: if (fav) prefs.removeFavorite(u); else prefs.addFavorite(u); favoriteChanged(r.user, !fav);
                     }
                     if (browse != null) browse.rebuild();
@@ -2506,7 +2570,7 @@ public final class PlayerActivity extends Activity {
 
     /** Read from the settings once, on first use. */
     Taste taste() {
-        if (tasteObj == null) tasteObj = Taste.parse(prefs.taste());
+        if (tasteObj == null) { tasteObj = Taste.parse(prefs.taste()); tasteObj.parseNo(prefs.tasteNo()); }
         return tasteObj;
     }
 
@@ -2530,10 +2594,33 @@ public final class PlayerActivity extends Activity {
         long secs = (now - watchSince) / 1000;
         watchSince = 0;
         if (secs <= 0) return;
+        long before = watchLiveSecs;
         watchLiveSecs += secs;
-        taste().add(watchRoom.user, secs, watchLiveSecs, watchRoom.title + " " + watchRoom.nick);
-        tasteDirty = true;
+        String text = watchRoom.title + " " + watchRoom.nick;
+        boolean known = taste().seconds(watchRoom.user) > 0;
+        // Round 14 F26: a live skipped in under 5 s teaches nothing (a skip is not interest), unless TikLive knows the
+        // creator already; once past 5 s the whole time counts.
+        long credit = watchCredit(known, before, watchLiveSecs);
+        if (credit > 0) {
+            taste().add(watchRoom.user, credit, watchLiveSecs, text);
+            // A creator TikLive knows, watched 5-20 s: this live's words are learned too (after 20 s add() does that).
+            if (known && watchLiveSecs >= 5 && watchLiveSecs < Taste.WORDS_AFTER_S) taste().learnWords(watchRoom.user, text);
+            tasteDirty = true;
+        }
+        // Round 14 F27: a live from a topic's grid watched 20 s counts for that topic chip (3 taps' worth), once.
+        if ("browse".equals(kind) && !pickTopic.isEmpty() && !Topics.ALL.equals(pickTopic) && before < 20 && watchLiveSecs >= 20) {
+            prefs.setTopicUse(BrowseView.bumpUse(prefs.topicUse(), pickTopic, 3));
+        }
+        if (credit <= 0) return;
         if (now - tasteSavedAt > 5 * 60_000L) saveTaste();
+    }
+
+    /** Round 14 F26: the seconds credited now: none while an unknown creator's live is under 5 s, then all of them. Pure. */
+    static long watchCredit(boolean known, long before, long after) {
+        if (after <= before) return 0;
+        if (known) return after - before;
+        if (after < 5) return 0;
+        return before < 5 ? after : after - before;
     }
 
     private void saveTaste() {
@@ -2542,6 +2629,7 @@ public final class PlayerActivity extends Activity {
         tasteDirty = false;
         tasteSavedAt = SystemClock.elapsedRealtime();
         prefs.setTaste(tasteObj.save());
+        prefs.setTasteNo(tasteObj.saveNo());       // round 14 F28
     }
 
     /** The creator whose chat was read last (round 11, T15): saved to the settings once, when TikLive leaves the screen. */
@@ -2951,6 +3039,29 @@ public final class PlayerActivity extends Activity {
             prefs.setSendChat(on);
             chatBtn.setVisibility(on ? View.VISIBLE : View.GONE);
         }));
+        // Round 14 F24/F25: TikLive's learning also orders the account's "For you" below its own picks.
+        col.addView(check("Order the rest of For you by what TikLive learned (your TikTok account still leads: follows and "
+                + "your For You page stay first; ✧ adds lives like the ones you watch)", prefs.tuneForYou(), on -> {
+            prefs.setTuneForYou(on);
+            if (!on && browse != null && browse.accountSource()) browse.clearPicks(Room.PICK_BACKUP);
+            if (browse != null) browse.rebuild();
+        }));
+        // Round 14 F26: what was learned, in words.
+        List<String> learnedWords = taste().searchWords(5, null);
+        col.addView(Ui.text(this, "Learned: " + taste().size() + " creators" + (learnedWords.isEmpty() ? "" : " · " + TextUtils.join(", ", learnedWords))
+                + (taste().dislikedCount() > 0 ? " · " + taste().dislikedCount() + " words shown less" : ""), 13, 0xFFBBBBBB));
+        // Round 14 F28: the creators hidden with "Not interested", and the way back.
+        if (prefs.hiddenCount() > 0) {
+            Button unhide = Ui.button(this, "Hidden creators: " + prefs.hiddenCount() + " · Show them again", false);
+            unhide.setOnClickListener(v -> {
+                prefs.unhideAll();
+                unhide.setText("Hidden creators: 0");
+                unhide.setEnabled(false);
+                if (browse != null) browse.rebuild();
+                toast("They show again.");
+            });
+            col.addView(unhide, topGap(8));
+        }
         // Round 12 F29: what the "For you" order learned (watch time per creator, a few words), kept on this tablet only.
         Button forget = Ui.button(this, "Clear what TikLive learned for its backup picks (" + taste().size() + " creators)", false);
         forget.setOnClickListener(v -> {
@@ -2962,6 +3073,8 @@ public final class PlayerActivity extends Activity {
             backupAt = -10 * 60_000L;
             backupTopic = "";
             favWordsLearned.clear();
+            prefs.setTasteNo("");                   // round 14 F28: the "not interested" words
+            prefs.setTopicUse("");                  // round 14 F27: the topic chips' use
             watchLiveSecs = 0;
             if (watchSince != 0) watchSince = SystemClock.elapsedRealtime();
             forget.setText("Clear what TikLive learned for its backup picks (0 creators)");
@@ -3338,6 +3451,7 @@ public final class PlayerActivity extends Activity {
                 }
                 @Override public void onClose() { closeProfile(true); }
                 @Override public void onHome() { goHome(); }
+                @Override public void onCloseApp() { exitApp("held ✕"); }
                 @Override public void onFavorite(String user, boolean added) {
                     favoriteChanged(user, added);
                     showInfo();

@@ -171,6 +171,52 @@ public final class Prefs {
                 .putString("noAuto", String.join(",", noAuto)).apply();
     }
 
+    // ---------------------------------------------------------------- round 14 F28: "Not interested" (hidden creators)
+
+    private LinkedHashSet<String> hidden;
+    static final int HIDDEN_MAX = 500;
+
+    /** Whether the owner said "Not interested" in this creator (Browse and the swipe lists skip them). */
+    public synchronized boolean isHidden(String user) {
+        if (user == null || user.isEmpty()) return false;
+        if (hidden == null) hidden = csv(p.getString("hidden", ""));
+        return !hidden.isEmpty() && hidden.contains(user.toLowerCase(Locale.ROOT));
+    }
+
+    /** Hides a creator (lower case; the oldest goes past {@link #HIDDEN_MAX}). */
+    public synchronized void hideCreator(String user) {
+        String u = cleanUser(user).toLowerCase(Locale.ROOT);
+        if (u.isEmpty()) return;
+        if (hidden == null) hidden = csv(p.getString("hidden", ""));
+        hidden.remove(u);
+        hidden.add(u);
+        while (hidden.size() > HIDDEN_MAX) hidden.remove(hidden.iterator().next());
+        p.edit().putString("hidden", String.join(",", hidden)).apply();
+    }
+
+    public synchronized int hiddenCount() {
+        if (hidden == null) hidden = csv(p.getString("hidden", ""));
+        return hidden.size();
+    }
+
+    /** "Show them again": every hidden creator comes back. */
+    public synchronized void unhideAll() {
+        hidden = new LinkedHashSet<>();
+        p.edit().remove("hidden").apply();
+    }
+
+    /** Round 14 F28: the words of the lives Tj was not interested in (Taste.dislike; its own key, so the taste format stays). */
+    public String tasteNo() { return p.getString("tasteNo", ""); }
+    public void setTasteNo(String s) { p.edit().putString("tasteNo", s).apply(); }
+
+    /** Round 14 F24: order the rest of "For you" (below the account's own picks) by what TikLive learned. */
+    public boolean tuneForYou() { return p.getBoolean("tuneForYou", true); }
+    public void setTuneForYou(boolean on) { p.edit().putBoolean("tuneForYou", on).apply(); }
+
+    /** Round 14 F27: how much Tj used each topic chip ("id=n,..."). */
+    public String topicUse() { return p.getString("topicUse", ""); }
+    public void setTopicUse(String s) { p.edit().putString("topicUse", s).apply(); }
+
     /** Marks many creators female at once ("Mark all visible ♀"), with one write. A male mark is left as it is. */
     public synchronized void markAllFemale(List<String> users) {
         loadMarks();
@@ -292,6 +338,10 @@ public final class Prefs {
     }
 
     /** Round 13, on by default: while a live plays, the phone keeps that live open in its signed-in page so TikTok learns. */
+    /** Round 14 F21: the one-time hint "✕ goes to Browse; hold ✕ to close" was shown. */
+    public boolean closeHintShown() { return p.getBoolean("closeHintShown", false); }
+    public void setCloseHintShown() { p.edit().putBoolean("closeHintShown", true).apply(); }
+
     public boolean learnOnTikTok() { return p.getBoolean("learnOnTikTok", true); }
     public void setLearnOnTikTok(boolean on) { p.edit().putBoolean("learnOnTikTok", on).apply(); }
 

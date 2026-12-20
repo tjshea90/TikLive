@@ -145,4 +145,75 @@ public class Round14Test {
                 .put("liveRoom", new org.json.JSONObject().put("title", "hi"));
         assertEquals("https://p/b.jpg", Room.parseAny(api).cover);
     }
+    // ---- F22-F28: endless Browse and learning
+
+    @Test public void theDryLookComesAfter90Seconds() {
+        assertTrue(PlayerActivity.shouldLookAgain(false, true, true, false, 90_000L));
+        assertFalse(PlayerActivity.shouldLookAgain(false, true, true, false, 89_999L));
+    }
+
+    @Test public void anEndlessGridKeepsAtMostMaxKeptLivesButNeverTheTopCard() {
+        java.util.LinkedHashMap<String, Room> m = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 10; i++) { Room r = new Room(); r.user = "u" + i; m.put("@u" + i, r); }
+        BrowseView.trimOldest(m, 6, "@u0");
+        assertEquals(6, m.size());
+        assertTrue(m.containsKey("@u0"));          // the top card stays
+        assertFalse(m.containsKey("@u1"));
+        assertTrue(m.containsKey("@u9"));
+    }
+
+    @Test public void aQuickSkipTeachesNothing() {
+        assertEquals(0, PlayerActivity.watchCredit(false, 0, 3));
+        assertEquals(7, PlayerActivity.watchCredit(false, 3, 7));      // past 5 s: the whole time counts
+        assertEquals(5, PlayerActivity.watchCredit(false, 10, 15));
+        assertEquals(3, PlayerActivity.watchCredit(true, 0, 3));       // a known creator: every second
+        assertEquals(0, PlayerActivity.watchCredit(true, 5, 5));
+    }
+
+    @Test public void shortGameWordsAndMusicAreLearned() {
+        assertEquals(Arrays.asList("gta"), Taste.words("GTA 6 RP"));
+        assertTrue(Taste.words("late night music").contains("music"));
+        assertFalse(Taste.words("hi the and").contains("the"));
+        assertTrue(Taste.words("hi the and").isEmpty());
+    }
+
+    @Test public void notInterestedCountsAgainstLivesLikeIt() {
+        Taste t = new Taste();
+        t.add("amy", 900, 900, "kittens and puppies");
+        t.dislike("bob", "poker casino night");
+        assertEquals(2, t.dislikedCount());                // "night" is a stop word
+        assertEquals(6, t.penalty("big poker casino table"));
+        assertEquals(0, t.penalty("kittens"));
+        Taste back = Taste.parse(t.save());
+        back.parseNo(t.saveNo());
+        assertEquals(2, back.dislikedCount());
+        t.dislike("x", "kittens");
+        assertFalse(t.searchWords(5, null).contains("kittens"));
+        List<Room> l = new java.util.ArrayList<>();
+        Room a = new Room(); a.user = "c1"; a.title = "poker"; l.add(a);
+        Room b = new Room(); b.user = "c2"; b.title = "chess"; l.add(b);
+        t.sort(l, java.util.Collections.emptySet());
+        assertEquals("c2", l.get(0).user);                 // the disliked one goes down
+        t.clear();
+        assertEquals(0, t.dislikedCount());
+    }
+
+    @Test public void topicChipsRememberUse() {
+        String u = BrowseView.bumpUse("", "cats", 1);
+        u = BrowseView.bumpUse(u, "cats", 3);
+        u = BrowseView.bumpUse(u, "gta", 1);
+        assertEquals(Integer.valueOf(4), BrowseView.parseUse(u).get("cats"));
+        assertEquals(Integer.valueOf(1), BrowseView.parseUse(u).get("gta"));
+        String big = BrowseView.bumpUse("cats=150,gta=50", "dance", 10);      // past 200: all halve
+        assertEquals(Integer.valueOf(75), BrowseView.parseUse(big).get("cats"));
+        assertEquals(Integer.valueOf(5), BrowseView.parseUse(big).get("dance"));
+        assertEquals("cats=1", BrowseView.bumpUse("cats=1", "a,b", 1));         // a bad id changes nothing
+        assertTrue(BrowseView.parseUse("x=,=3,y=2").containsKey("y"));
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 16; i++) many.append(i > 0 ? "," : "").append("t").append(i).append('=').append(i + 2);
+        java.util.Map<String, Integer> full = BrowseView.parseUse(BrowseView.bumpUse(many.toString(), "new", 1));
+        assertEquals(16, full.size());
+        assertTrue(full.containsKey("new"));                  // a new topic gets in; the least used one goes
+        assertFalse(full.containsKey("t0"));
+    }
 }
