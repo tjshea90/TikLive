@@ -778,6 +778,18 @@ public final class TikTokBridge {
         return lastAt >= 0 && sort != SORT_NONE && sort != lastSort && now >= lastAt && now - lastAt < RESORT_MS;
     }
 
+    // Follow-up N2: each Browse "All" first page (a page load, a re-sort, a list from what is kept) takes the next number;
+    // only the newest one's list becomes the snapshot later pages are cut from. Hold lock.
+    private int firstGen;
+
+    /**
+     * Follow-up N2: whether a first page that took number {@code mine} still sets the paged list when it ends ({@code newest}:
+     * the last number taken). A re-sort answers at once while an older reload (⟳) may still be loading the LIVE page; that
+     * reload used to end later and put its own order back under the tablet's re-sorted grid, so page 2 came from a list in
+     * the other order (lives twice, others never). The tablet shows the newest answer only, so the newest wins. Pure.
+     */
+    static boolean setsSnapshot(int mine, int newest) { return mine == newest; }
+
     /**
      * {@code warm}: false skips the "Top now" warm-up (round 11: the tablet's grid is empty and nothing was kept, so the
      * first lives go as soon as the page has them; the harvest keeps finding more).
@@ -788,7 +800,9 @@ public final class TikTokBridge {
             long t0 = SystemClock.elapsedRealtime();
             if (from == 0) {
                 List<Room> resorted = null;
+                int mine;
                 synchronized (lock) {
+                    mine = ++firstGen;
                     // Round 11: ▼ Most / ▲ Fewest switched a moment after a fresh list: the same lives in the new order at once,
                     // from what the phone holds (it used to reload the LIVE page and wait 20-26 s only to re-order them).
                     if (resortOnly(firstSort, firstAt, sort, t0)) {
@@ -819,8 +833,12 @@ public final class TikTokBridge {
                     }
                 }
                 synchronized (lock) {
-                    snap = liveOnly(feed.values());
-                    sortRooms(snap, sort);
+                    List<Room> l = liveOnly(feed.values());
+                    sortRooms(l, sort);
+                    // Follow-up N2: a newer first page (a re-sort that answered at once, another reload) owns the paged list
+                    // now; this one still answers its own request, in its own order.
+                    if (!setsSnapshot(mine, firstGen)) return sub(l, 0, n);
+                    snap = l;
                     if (lastWhy().isEmpty() && !snap.isEmpty()) { firstSort = sort; firstAt = t0; }
                 }
             } else {
@@ -857,6 +875,7 @@ public final class TikTokBridge {
             if (l.size() < min) return null;
             sortRooms(l, sort);
             snap = l;
+            firstGen++;                 // follow-up N2: a first page of its own (an older reload still running never replaces it)
             return sub(snap, from, n);
         }
     }

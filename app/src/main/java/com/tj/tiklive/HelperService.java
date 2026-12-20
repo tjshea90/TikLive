@@ -345,9 +345,9 @@ public final class HelperService extends Service {
             if (isWork(path) && !restingChat) { working = true; busyStart(); }
             else if ("/update".equals(path)) {          // the download runs on after the answer
                 synchronized (this) {
-                    updateHoldUntil = SystemClock.elapsedRealtime() + 2 * 60 * 1000L;
+                    updateHoldUntil = SystemClock.elapsedRealtime() + UPDATE_HOLD_MS;
                     main.removeCallbacks(letGo);
-                    wake.acquire(2 * 60 * 1000L);
+                    wake.acquire(UPDATE_HOLD_MS);
                     heldUntil = updateHoldUntil;
                 }
             }
@@ -466,19 +466,9 @@ public final class HelperService extends Service {
         } catch (Exception e) {
             Diag.log("request failed: " + e);
         } finally {
-            if (working) {
-                busyEnd();
-                // Round 11: the helper went to rest while this request worked (/sleep?now=1 or the 3-minute fallback in the
-                // middle of it), so a page the request opened after goToSleep would stay open behind a resting helper, where
-                // nothing closes it (no tick). It goes now, unless the owner is looking at it or signing in on the phone.
-                if (asleep && !stopping && running == this && bridge.pageOpen() && !bridge.shown() && !bridge.manualBusy()) {
-                    Diag.log("a request ended after the helper went to rest: its page is closed");
-                    bridge.destroy();
-                    // Round 12 F15: and the lists it kept are trimmed, as goToSleep does when nothing is working (up to
-                    // 4000 lives, about 32 MB, stayed until the next wake).
-                    bridge.sleepTrim();
-                }
-            }
+            // A helper that went to rest while this request worked closes its page when the last work ends (busyEnd,
+            // closeAfterRest; follow-up N1: it used to be done here, so the harvest, which never ends here, left it open).
+            if (working) busyEnd();
         }
     }
 
@@ -593,6 +583,8 @@ public final class HelperService extends Service {
      * at least this much of the hold from its own start; back-to-back requests still take the lock at most once in 10 s.
      */
     static final long HOLD_RENEW_MS = 60_000;
+    /** An update downloads under this hold (the answer to /update goes first, the download runs on after it). */
+    static final long UPDATE_HOLD_MS = 2 * 60_000L;
     /** The hold goes this long after the last request ends, so requests that follow each other (chat polls) share one. */
     static final long LINGER_MS = 1_500;
 
@@ -609,9 +601,11 @@ public final class HelperService extends Service {
     private synchronized void busyStart() {
         active.incrementAndGet();
         main.removeCallbacks(letGo);
-        // An update's 2-minute hold is never shortened to 70 s by a request that starts meanwhile.
+        // An update's 2-minute hold is never shortened by a request that starts meanwhile: /update set heldUntil to its end,
+        // so the lock is taken again only once less than HOLD_RENEW_MS of it is left, and then for HOLD_MS from now, which
+        // ends later. Follow-up N3: a request that started late in that hold used to take none of its own and could lose
+        // the CPU when the update's 2 minutes ran out.
         long now = SystemClock.elapsedRealtime();
-        if (now < updateHoldUntil) return;
         try {
             if (needsAcquire(wake.isHeld(), heldUntil, now)) { wake.acquire(HOLD_MS); heldUntil = now + HOLD_MS; }
         } catch (Exception ignored) { }
@@ -623,6 +617,9 @@ public final class HelperService extends Service {
     private synchronized void busyEnd(boolean linger) {
         if (active.decrementAndGet() <= 0) {
             active.set(0);
+            // Follow-up N1: the helper went to rest while this worked (goToSleep leaves a page that work still uses): the
+            // last work to end closes it. Requests and the harvest both end here; the harvest has no other way to do it.
+            if (asleep && !stopping && running == this) { main.removeCallbacks(closeAfterRest); main.post(closeAfterRest); }
             if (SystemClock.elapsedRealtime() < updateHoldUntil) return;    // an update is still downloading
             main.removeCallbacks(letGo);
             if (linger) main.postDelayed(letGo, LINGER_MS);
@@ -793,8 +790,10 @@ public final class HelperService extends Service {
             // Review F4: the rest is done while still holding the state lock, so a request that wakes the helper cannot
             // land in the middle of it (and lose its page, its lists or its CPU hold). Each step is cheap (destroy only posts).
             stopHarvest();                          // round 11: at once, not at its next ask
-            // The page stays while someone looks at it on the phone, or while a request still uses it (that request closes
-            // it when it ends, see handle()).
+            // The page stays while someone looks at it on the phone, or while work still uses it (a request, or the harvest
+            // that stopHarvest has just interrupted but that has not ended yet): the last work to end closes it then
+            // (busyEnd posts closeAfterRest; asleep is set above, before active is read here, so one of the two always
+            // sees the other).
             if (!bridge.shown() && active.get() == 0) bridge.destroy();
             TikTokBridge.saveCookies();             // round 10: a sleeping phone may be ended by Android: the sign-in is on disk
             if (active.get() == 0) bridge.sleepTrim();
@@ -805,6 +804,41 @@ public final class HelperService extends Service {
         }
         Diag.log("helper asleep until the tablet opens TikLive");
         update();
+    }
+
+    /** What the last work to end does to a helper that went to rest while it ran (see {@link #afterRest}). */
+    static final int REST_NOTHING = 0, REST_TRIM = 1, REST_CLOSE = 2;
+
+    /**
+     * Follow-up N1: what is left to do when the last work (a request, or a harvest ask) ends and the helper went to rest
+     * meanwhile. Nothing when it was woken again, is stopping, other work still runs (that work comes back here when it
+     * ends) or the owner is signing in on the phone (their page is never taken). Otherwise the page closes (unless the owner
+     * is looking at it on the phone) and the lists are trimmed, as {@link #goToSleep} does when nothing works. Pure.
+     */
+    static int afterRest(boolean asleep, boolean stopping, int active, boolean pageOpen, boolean shown, boolean signingIn) {
+        if (!asleep || stopping || active > 0 || signingIn) return REST_NOTHING;
+        return pageOpen && !shown ? REST_CLOSE : REST_TRIM;
+    }
+
+    /**
+     * Follow-up N1: the last work ended after the helper went to rest (posted by busyEnd). On the main thread (where
+     * {@code shown()} is exact) and under stateLock, so a request that wakes the helper in this moment never loses its page.
+     * Before, a request's own end did this on its worker thread and the harvest never did it: a rest that met a harvest ask
+     * (its 3 s hold) left the hidden LIVE page running behind a resting helper until the next wake.
+     */
+    private final Runnable closeAfterRest = this::closeAfterRestNow;
+
+    private void closeAfterRestNow() {
+        synchronized (stateLock) {
+            int what = afterRest(asleep, stopping || running != this, active.get(), bridge.pageOpen(), bridge.shown(),
+                    bridge.manualBusy());
+            if (what == REST_NOTHING) return;
+            if (what == REST_CLOSE) {
+                Diag.log("work ended after the helper went to rest: its page is closed");
+                bridge.destroy();
+            }
+            bridge.sleepTrim();
+        }
     }
 
     /** Whether Android lets TikLive run in the background (a Doze-limited phone may not hear the tablet's wake-up). */
