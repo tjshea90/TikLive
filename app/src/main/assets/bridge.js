@@ -437,9 +437,49 @@
     if (/\/@[^/]+\/live/.test(location.pathname)) { try { chatStart(); } catch (e) {} }
     // A creator's profile page (not their live): who they are, from the data baked into the page.
     else if (/^\/@[^/]+\/?$/.test(location.pathname)) { try { userScan(); } catch (e) {} }
-    var cap = document.querySelector('#captcha_container, .captcha_verify_container, [class*="captcha-verify"], [id*="captcha-verify"]');
+    var cap = capNow();
+    lastCap = cap;
     try { B.state(cap ? 'captcha' : 'ok', String(location.href)); } catch (e) {}
   };
+
+  // Round 12 F4: whether TikTok shows a check now. A check container that is laid out with a size (it, or something in it),
+  // or a /captcha address. A container left in the page but hidden (display:none, zero size) is not a check any more: the
+  // old test counted it and kept the phone paused after the check was passed. What fired is noted once ('check basis').
+  var CAP_SEL = '#captcha_container, .captcha_verify_container, [class*="captcha-verify"], [id*="captcha-verify"]';
+  var lastCap = null, lastBasis = '';
+  function shown(el) {
+    try {
+      if (el.getClientRects().length > 0 && (el.offsetWidth > 0 || el.offsetHeight > 0)) return true;
+      var k = el.querySelectorAll('iframe, canvas, img, div');
+      for (var i = 0; i < k.length && i < 40; i++) {
+        var r = k[i].getBoundingClientRect();
+        if (r.width > 20 && r.height > 20) return true;
+      }
+    } catch (e) { return true; }      // cannot tell: count it (a missed check is worse than a false one)
+    return false;
+  }
+  function capNow() {
+    var basis = '', yes = false;
+    try {
+      if (/\/captcha/i.test(location.pathname)) { yes = true; basis = 'address ' + location.pathname.slice(0, 40); }
+      else {
+        var els = document.querySelectorAll(CAP_SEL);
+        for (var i = 0; i < els.length; i++) {
+          var tag = (els[i].id ? '#' + els[i].id : '.' + String(els[i].className || '').slice(0, 40));
+          if (shown(els[i])) { yes = true; basis = 'shown ' + tag; break; }
+          basis = 'hidden ' + tag + ' (not counted)';
+        }
+      }
+    } catch (e) {}
+    if (basis && basis !== lastBasis) { lastBasis = basis; try { B.note('check basis: ' + basis.slice(0, 200)); } catch (e) {} }
+    return yes;
+  }
+  // Called on the phone's own asks (more lives, its requests): a check that shows up later on an open page is seen then,
+  // and reported only when it changes (no new timers).
+  function checkCap() {
+    var c = capNow();
+    if (c !== lastCap) { lastCap = c; try { B.state(c ? 'captcha' : 'ok', String(location.href)); } catch (e) {} }
+  }
 
   // ---- round 10: profiles, signed requests, chat sending with real input, follow ----
 
@@ -480,6 +520,7 @@
   // msToken cookie and, when asked and the page has it, the X-Bogus signature from TikTok's own signer
   // (window.byted_acrawler.frontierSign, as the TikTok-Api project does). Answers B.apiReply(id, http, text, how).
   window.__tlApi = function (id, method, url, body, sign) {
+    try { checkCap(); } catch (e) {}
     var how = [];
     function reply(code, text) { try { B.apiReply(String(id), code, String(text || '').slice(0, 3000000), how.join(' ')); } catch (e) {} }
     try {
@@ -678,6 +719,7 @@
   // switchLive 0 (round 11, the phone replays TikTok's feed itself and the last ask brought new lives): scrolling only, the
   // page stays on its live (moving loads a whole room: its data, its chat socket, a player). Search pages call it bare.
   window.__tlMore = function (switchLive) {
+    try { checkCap(); } catch (e) {}
     try {
       window.scrollTo(0, document.body.scrollHeight);
       var els = document.querySelectorAll('[class*="feed"], [class*="Feed"], [data-e2e*="feed"], main');

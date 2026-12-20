@@ -698,6 +698,7 @@ public final class PlayerActivity extends Activity {
         if (browse != null) browse.release();       // no picture work in the background
         // Round 11 (T15): the creator whose chat was read last is saved once here, not on every live swiped past.
         if (!lastChatUser.isEmpty()) prefs.setLastCreator(lastChatUser);
+        saveTaste();                                // round 12 F29: what "For you" learned, once per stop
         Updater.activityStopped();
         super.onStop();
     }
@@ -826,7 +827,10 @@ public final class PlayerActivity extends Activity {
                     main.postDelayed(() -> { if (g == playGen && started && !browseOpen) skip(w); }, 3000);
                 }
             }
-            @Override public void onIsPlayingChanged(boolean p) { keepAwake(p); }
+            @Override public void onIsPlayingChanged(boolean p) {
+                keepAwake(p);
+                if (p) watchStart(room); else watchStop();      // round 12 F29: watch time for "For you"
+            }
             @Override public void onPlayWhenReadyChanged(boolean play, int reason) {
                 // Headphones pulled out, or another app took the sound for good: say so, and a tap on the video plays
                 // on (never by itself: the owner may have walked away).
@@ -916,6 +920,7 @@ public final class PlayerActivity extends Activity {
      * none can cover a profile's post video). Main thread.
      */
     private void dropPlayer(boolean afterFrame) {
+        watchStop();                    // round 12 F29: a released player reports no "stopped playing" of its own
         finishRelease();
         ExoPlayer p = player;
         if (p == null) return;
@@ -1341,7 +1346,9 @@ public final class PlayerActivity extends Activity {
         if (!endOfList && list.size() - pos <= 3) {
             // The next page is fetched on the phone's one TikTok page, which the chat of this live is about to use:
             // with chat on and another live still queued, let the chat start first (12 s), then fetch.
-            long delay = prefs.showChat() && list.size() - pos > 1 ? 12_000 : 0;
+            // Round 12 F8: on the last live too (it used to fetch at once there and take the page the 💬 send needs).
+            // A swipe past the end still fetches at once (above); with chat off nothing changes.
+            long delay = prefs.showChat() ? 12_000 : 0;
             if (delay == 0) fetchMore(listGen, false);
             else {
                 final int g = listGen;
@@ -1401,7 +1408,10 @@ public final class PlayerActivity extends Activity {
                     // All: the phone orders its whole kept list, so ask again; a topic is sorted here (its list is small).
                     if (Topics.ALL.equals(prefs.browseTopic())) browseTopicChanged();
                 }
+                @Override public void onSearch() { askSearch(true); }       // round 12 F21
+                @Override public void onFavorites() { showFavorites(); }
             });
+            browse.setTaste(taste());
             root.addView(browse, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         browseOpen = true;
@@ -1487,9 +1497,10 @@ public final class PlayerActivity extends Activity {
             long at;
             try {
                 if (!f.isFile() || f.length() > 2_000_000) return;
-                byte[] b;
-                try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { b = Net.readAll(in, 2_000_000).getBytes(java.nio.charset.StandardCharsets.UTF_8); }
-                JSONObject o = new JSONObject(new String(b, java.nio.charset.StandardCharsets.UTF_8));
+                // Round 12 F20: read once (it was String -> bytes -> String: two more 2 MB copies at a cold start).
+                String text;
+                try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { text = Net.readAll(in, 2_000_000); }
+                JSONObject o = new JSONObject(text);
                 at = o.optLong("at");
                 if (!topic.equals(o.optString("topic")) || !savedListUsable(at, System.currentTimeMillis())) return;
                 org.json.JSONArray a = o.optJSONArray("rooms");
@@ -1558,6 +1569,9 @@ public final class PlayerActivity extends Activity {
      */
     private void loadBrowse(boolean fresh, int attempt, String how) {
         if (browseLoading || destroyed || browse == null) return;
+        // Round 12 F11: a profile over the grid uses the phone's one page: no grid load (the 8 s fresh list, a kept reload)
+        // takes it from the profile. closeProfile reloads a stale grid.
+        if (profileOpen()) { gridWaits = true; return; }
         browseLoading = true;
         if (fresh && !"kept".equals(how)) keptReloadDone = false;
         if (!Topics.ALL.equals(prefs.browseTopic()) && phoneLooking) {     // "still looking" is about All only
@@ -1571,10 +1585,12 @@ public final class PlayerActivity extends Activity {
         browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
         // The phone's reason for an empty list, where a topic's lives came from, then (All) its count, still looking, kept.
-        final String[] meta = {"", "", "", "", ""};
+        final String[] meta = {"", "", "", "", "", ""};
         final String extra = !all || !fresh ? "" : "kept".equals(how) ? "&kept=1" : "quick".equals(how) ? "&quick=1" : "";
         if (showSavedFirst(fresh, attempt, browse.isEmpty(), how)) paintSavedList(topic, gen);
-        final int sort = prefs.browseFewest() ? 2 : 1;
+        // Round 12 F23: TikTok's order and "For you" ask the phone for TikTok's own order (sort 0, no re-ranking there).
+        final int order = prefs.browseOrder();
+        final int sort = phoneSort(order);
         final boolean force = fresh && forceSearch;
         forceSearch = false;
         final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> handle = new java.util.concurrent.atomic.AtomicReference<>();
@@ -1637,9 +1653,11 @@ public final class PlayerActivity extends Activity {
                     }, 8000);
                 }
                 if (fresh && !all) prefs.setTopicWorked(!g.isEmpty());
+                // Round 12 F11: one apply path. A fresh load that was empty or "kept" used to be applied twice (replaceAll,
+                // then addAll of the same rooms, which counted as an empty page and asked up to 3 pages for nothing).
                 if (fresh) { browseFetched = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
-                if (fresh && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
                 else browse.addAll(g);
+                if (fresh && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
                 browseFetched += g.size();
                 browseAt = SystemClock.elapsedRealtime();
                 if (g.isEmpty()) browse.setEnd(true);
@@ -1649,7 +1667,93 @@ public final class PlayerActivity extends Activity {
                 if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + "." + reason + " Tap All for every live.";
                 if (fresh && all) none = "No lives right now." + reason;
                 if (fresh || !g.isEmpty()) browse.setNote(g.isEmpty() ? "" : viaNote(meta[1], Topics.label(topic)));
+                // Round 12 F27: say whether these are the account's own LIVE feed or TikTok's general one.
+                if (all && fresh && !g.isEmpty()) {
+                    String sn = signedNote(meta[5], order);
+                    if (!sn.isEmpty()) browse.setNote(sn);
+                }
                 browse.setLoading(false, g.isEmpty() ? none : "");
+                // Round 12 F26: live favorites the feed may lack, after a fresh "All" list (at most once a minute).
+                if (all && fresh && !g.isEmpty()) loadFavoriteLives();
+                // Round 12 F30: the end of a dry list: one fresh look at the LIVE feed (at most every 4 minutes).
+                if (all && !fresh && g.isEmpty() && shouldLookAgain(phoneLooking, started, browseOpen, profileOpen(),
+                        SystemClock.elapsedRealtime() - dryLookAt)) {
+                    dryLookAt = SystemClock.elapsedRealtime();
+                    Diag.log("dry feed: fresh look");
+                    browse.setNote("Looking again for fresh lives…");
+                    main.post(() -> { if (gen == browseGen && !browseLoading && browseOpen && started) loadBrowse(true); });
+                }
+            });
+        });
+    }
+
+    /** Round 12 F23: the phone's order for a Browse order (1 most, 2 fewest, 0 as TikTok served them). Pure. */
+    static int phoneSort(int order) {
+        return order == Prefs.ORDER_FEWEST ? 2 : order == Prefs.ORDER_TIKTOK || order == Prefs.ORDER_FORYOU ? 0 : 1;
+    }
+
+    /** Round 12 F27: the line about the phone's sign-in ("0" not signed in, "1" signed in, "" an older phone). Pure. */
+    static String signedNote(String signed, int order) {
+        if ("0".equals(signed)) return "The phone is not signed in to TikTok, so these are TikTok's general lives. Sign in on the phone "
+                + "(TikLive › Sign in to TikTok) for your account's LIVE feed.";
+        if ("1".equals(signed) && order == Prefs.ORDER_TIKTOK) return "Signed in on the phone: TikTok's LIVE feed for your account, in TikTok's order.";
+        return "";
+    }
+
+    private long dryLookAt = -10 * 60_000L;
+    static final long DRY_LOOK_MS = 4 * 60_000L;
+
+    /**
+     * Round 12 F30: whether a dry "All" list (a later page came back empty) gets one fresh look at the LIVE feed by itself:
+     * not while the phone is still looking, only on screen with the grid up and no profile over it, at most every 4 minutes. Pure.
+     */
+    static boolean shouldLookAgain(boolean phoneLooking, boolean started, boolean browseOpen, boolean profileOpen, long sinceLastLook) {
+        return !phoneLooking && started && browseOpen && !profileOpen && sinceLastLook >= DRY_LOOK_MS;
+    }
+
+    // ---------------------------------------------------------------- round 12 F26: live favorites in Browse "All"
+
+    private long favLivesAt = -10 * 60_000L;
+    private int favCursor;                      // where the next window of 40 favorites starts (rotates through all)
+    private boolean favLivesBusy;
+
+    /** The next {@code n} favorites from {@code cursor}, wrapping round (every favorite gets its turn). Pure. */
+    static List<String> favWindow(List<String> favs, int cursor, int n) {
+        List<String> out = new ArrayList<>();
+        if (favs.isEmpty()) return out;
+        int start = Math.floorMod(cursor, favs.size());
+        for (int i = 0; i < Math.min(n, favs.size()); i++) out.add(favs.get((start + i) % favs.size()));
+        return out;
+    }
+
+    /**
+     * Asks the phone which of (up to 40 of) the favorites are live, with plain lookups only (favonly=1: no page load on the
+     * phone), and puts the live ones at the top of "All" with their ★. At most once a minute; a window of 40 rotates
+     * through all favorites. An older phone ignores favonly and answers its Following list, which merges the same way.
+     */
+    private void loadFavoriteLives() {
+        List<String> favs = prefs.favorites();
+        long now = SystemClock.elapsedRealtime();
+        if (favs.isEmpty() || favLivesBusy || now - favLivesAt < 60_000 || browse == null) return;
+        favLivesAt = now;
+        favLivesBusy = true;
+        final List<String> win = favWindow(favs, favCursor, 40);
+        favCursor = (favCursor + win.size()) % Math.max(1, favs.size());
+        final int gen = browseGen;
+        bg.execute(() -> {
+            List<Room> got = null;
+            try { got = link.rooms("/following?favonly=1&fav=" + Uri.encode(TextUtils.join(",", win)), 40000); }
+            catch (Exception e) { Diag.log("favorites live: " + e.getMessage()); }
+            final List<Room> g = got;
+            main.post(() -> {
+                favLivesBusy = false;
+                if (g == null || destroyed || browse == null || !browseOpen || profileOpen()) return;
+                List<String> checked = new ArrayList<>();
+                for (String u : win) checked.add(u.toLowerCase(Locale.ROOT));
+                browse.mergeFavorites(g, checked, SystemClock.elapsedRealtime());
+                int live = 0;
+                for (Room r : g) if (r.isLive()) live++;
+                Diag.log("favorites live: " + live + " of " + win.size() + " checked" + (gen != browseGen ? " (grid reloaded meanwhile)" : ""));
             });
         });
     }
@@ -1995,10 +2099,53 @@ public final class PlayerActivity extends Activity {
         return Math.min(20_000L, 6000L << Math.max(0, Math.min(fails - 1, 2)));
     }
 
+    // ---------------------------------------------------------------- round 12 F29: "For you" learns watch time
+
+    private Taste tasteObj;
+    private boolean tasteDirty;
+    private long watchSince;                    // elapsedRealtime when the counted live started playing (0: not playing)
+    private Room watchRoom;                     // the live being counted (room may already be the next one)
+    private long watchLiveSecs;                 // seconds on watchRoom so far (its words are learned after 20 s)
+    private long tasteSavedAt;
+
+    /** Read from the settings once, on first use. */
+    Taste taste() {
+        if (tasteObj == null) tasteObj = Taste.parse(prefs.taste());
+        return tasteObj;
+    }
+
+    private void watchStart(Room r) {
+        if (r == null || r.user.isEmpty()) return;
+        if (watchRoom == null || !keyOf(watchRoom).equals(keyOf(r))) { watchStop(); watchRoom = r; watchLiveSecs = 0; }
+        if (watchSince == 0) watchSince = SystemClock.elapsedRealtime();
+    }
+
+    /** Adds the seconds since the live started playing (main thread; nothing is written here unless 5 minutes passed). */
+    private void watchStop() {
+        if (watchSince == 0 || watchRoom == null) return;
+        long now = SystemClock.elapsedRealtime();
+        long secs = (now - watchSince) / 1000;
+        watchSince = 0;
+        if (secs <= 0) return;
+        watchLiveSecs += secs;
+        taste().add(watchRoom.user, secs, watchLiveSecs, watchRoom.title + " " + watchRoom.nick);
+        tasteDirty = true;
+        if (now - tasteSavedAt > 5 * 60_000L) saveTaste();
+    }
+
+    private void saveTaste() {
+        watchStop();
+        if (!tasteDirty || tasteObj == null) return;
+        tasteDirty = false;
+        tasteSavedAt = SystemClock.elapsedRealtime();
+        prefs.setTaste(tasteObj.save());
+    }
+
     /** The creator whose chat was read last (round 11, T15): saved to the settings once, when TikLive leaves the screen. */
     private String lastChatUser = "";
 
     private String chatDraft = "";             // a message that did not go out is kept for the next try
+    private String chatDraftUser = "";         // round 12 F24: whose live that draft was for (another creator starts empty)
     /** A message is on its way (the phone may take up to a minute): 💬 waits for its answer (review M2). Main thread. */
     private boolean chatSending;
 
@@ -2008,21 +2155,26 @@ public final class PlayerActivity extends Activity {
         if (chatSending) { toast("Still sending your last message (the phone waits up to a minute for TikTok)…"); return; }
         final String user = room.user;
         final String roomId = room.roomId;
+        if (!user.equalsIgnoreCase(chatDraftUser)) chatDraft = "";      // round 12 F24: a draft belongs to its creator
         EditText in = new EditText(this);
         in.setSingleLine(true);
         in.setHint("Message");
         in.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(150)});    // TikTok's limit
         if (!chatDraft.isEmpty()) { in.setText(chatDraft); in.setSelection(chatDraft.length()); }
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        final String base = "Sent by the phone's TikTok page: the phone must be signed in to TikTok and locked to this tablet.";
+        AlertDialog cd = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Chat to @" + user)
-                .setMessage("Sent by the phone's TikTok page, so it works only when you signed in on the phone.")
+                .setMessage(base)
                 .setView(in)
+                // Round 12 F24: when the tablet cannot send, the TikTok app on the phone can (opened on this live there).
+                .setNeutralButton("On the phone", (d, w) -> openOnPhone(user))
                 .setPositiveButton("Send", (d, w) -> {
                     final String text = in.getText().toString().trim();
                     if (text.isEmpty()) { chatDraft = ""; return; }
                     if (chatSending) { toast("Still sending your last message…"); return; }     // a second dialog
                     chatSending = true;
                     chatDraft = text;                  // kept until the phone says it was sent
+                    chatDraftUser = user;
                     // This press's own id: the phone acts on it once, even if the request reaches it twice.
                     final String press = java.util.UUID.randomUUID().toString();
                     toast("Sending…");
@@ -2045,7 +2197,28 @@ public final class PlayerActivity extends Activity {
                         }
                     }, "chat-send").start();
                 })
-                .setNegativeButton("Cancel", null).show();
+                .setNegativeButton("Cancel", null).create();
+        cd.show();
+        // Round 12 F24: what the phone says now (one small /ping, after the dialog is open: it never waits for it). A
+        // failed ping adds nothing; Send always stays possible.
+        bg.execute(() -> {
+            String hint = "";
+            try {
+                JSONObject o = link.get("/ping", 2500);
+                hint = chatHint(o.optBoolean("signedIn", true), o.optBoolean("locked", true), o.optBoolean("you", true), o.optBoolean("check"));
+            } catch (Exception ignored) { }
+            final String h = hint;
+            if (!h.isEmpty()) main.post(() -> { if (cd.isShowing()) cd.setMessage(h); });
+        });
+    }
+
+    /** Round 12 F24: why sending would fail now, with what to do ("" when nothing stands in the way). Pure. */
+    static String chatHint(boolean signedIn, boolean locked, boolean lockedToYou, boolean check) {
+        if (!signedIn) return "The phone is not signed in to TikTok. On the phone: TikLive › Sign in to TikTok. (Or tap On the phone.)";
+        if (!locked) return "Sending needs the helper locked to this tablet: on the phone press “Lock the helper to my tablet”.";
+        if (!lockedToYou) return "The phone is locked to another tablet: unlock it on the phone, then lock it to this one.";
+        if (check) return "TikTok shows a check on the phone: pass it there (Show TikTok page), then send.";
+        return "";
     }
 
     // ---------------------------------------------------------------- shares from the phone
@@ -2140,9 +2313,15 @@ public final class PlayerActivity extends Activity {
 
     // ---------------------------------------------------------------- search, favorites, settings
 
-    private void askSearch() {
+    private void askSearch() { askSearch(false); }
+
+    /**
+     * Round 12 F21: from the Browse grid the first choice is Accounts (find a viewer or creator, open their profile, their
+     * pictures and videos, save them as a favorite); "Lives" searches lives. From the player it stays lives first.
+     */
+    private void askSearch(boolean fromGrid) {
         EditText e = new EditText(this);
-        e.setHint("Words, a topic or a @name");
+        e.setHint(fromGrid ? "A name, a @name or words" : "Words, a topic or a @name");
         e.setSingleLine(true);
         e.setInputType(InputType.TYPE_CLASS_TEXT);
         e.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
@@ -2150,12 +2329,22 @@ public final class PlayerActivity extends Activity {
         FrameLayout box = new FrameLayout(this);
         box.setPadding(p, p / 2, p, 0);
         box.addView(e);
-        AlertDialog d = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Search lives").setView(box)
-                .setPositiveButton("Search", (di, w) -> doSearch(e.getText().toString()))
-                .setNeutralButton("Accounts", (di, w) -> openAccounts(e.getText().toString()))
-                .setNegativeButton("Cancel", null).create();
-        e.setOnEditorActionListener((v, a, ev) -> { doSearch(e.getText().toString()); d.dismiss(); return true; });
+        java.util.function.Consumer<String> lives = q -> { if (q.trim().isEmpty()) toast("Type a name or words."); else doSearch(q); };
+        java.util.function.Consumer<String> accounts = q -> { if (q.trim().isEmpty()) toast("Type a name or words."); else openAccounts(q); };
+        AlertDialog.Builder b = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setView(box);
+        if (fromGrid) {
+            b.setTitle("Search").setPositiveButton("Accounts", (di, w) -> accounts.accept(e.getText().toString()))
+                    .setNeutralButton("Lives", (di, w) -> lives.accept(e.getText().toString()));
+        } else {
+            b.setTitle("Search lives").setPositiveButton("Search", (di, w) -> lives.accept(e.getText().toString()))
+                    .setNeutralButton("Accounts", (di, w) -> accounts.accept(e.getText().toString()));
+        }
+        AlertDialog d = b.setNegativeButton("Cancel", null).create();
+        e.setOnEditorActionListener((v, a, ev) -> {
+            (fromGrid ? accounts : lives).accept(e.getText().toString());
+            d.dismiss();
+            return true;
+        });
         d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         d.show();
     }
@@ -2163,6 +2352,8 @@ public final class PlayerActivity extends Activity {
     private void doSearch(String q) {
         q = q.trim();
         if (q.isEmpty()) return;
+        // Round 12 F21: from the grid, the grid steps aside first (nothing plays behind it, so the search would do nothing).
+        if (browseOpen) closeBrowse(false);
         if (q.startsWith("@")) {
             String name = Prefs.cleanUser(q);
             if (name.isEmpty()) return;
@@ -2185,7 +2376,9 @@ public final class PlayerActivity extends Activity {
     }
 
     private void toggleFavorite() {
-        if (room == null || room.user.isEmpty()) return;
+        if (room == null) return;
+        // Round 12 F12: say why nothing happens (it used to return silently).
+        if (room.user.isEmpty()) { toast("This live gave no creator name to save."); return; }
         String u = room.user.toLowerCase(Locale.ROOT);
         if (prefs.isFavorite(u)) {
             prefs.removeFavorite(u);
@@ -2197,6 +2390,7 @@ public final class PlayerActivity extends Activity {
             favoriteChanged(room.user, true);
         }
         showInfo();
+        if (browse != null) browse.rebuild();        // round 12 F12: the ★ and the favorites-first order follow at once
     }
 
     private void showFavorites() {
@@ -2208,7 +2402,11 @@ public final class PlayerActivity extends Activity {
         AlertDialog fd = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Favorites (hold a name to remove it)")
                 .setItems(items, (d, w) -> {
-                    if (w == 0) { loadList("favorites", ""); return; }
+                    if (w == 0) {
+                        if (browseOpen) closeBrowse(false);      // round 12 F21: from the grid's ★ the swipe list plays
+                        loadList("favorites", "");
+                        return;
+                    }
                     openProfile(favs.get(w - 1));           // round 10: their profile (Watch live is there when live)
                 })
                 .setNegativeButton("Close", null).create();
@@ -2223,6 +2421,7 @@ public final class PlayerActivity extends Activity {
                         favoriteChanged(u, false);
                         fd.dismiss();
                         showInfo();
+                        if (browse != null) browse.rebuild();
                         showFavorites();      // the shorter list (or a note when it is now empty)
                     })
                     .setNegativeButton("Cancel", null).show();
@@ -2338,10 +2537,21 @@ public final class PlayerActivity extends Activity {
         }));
         col.addView(check("Also follow on TikTok when I add a favorite (and unfollow when I remove one TikLive followed). "
                 + "Needs the phone signed in and locked to this tablet.", prefs.followOnFavorite(), prefs::setFollowOnFavorite));
-        col.addView(check("Let me send chat (only works if you signed in to TikTok on the phone)", prefs.sendChat(), on -> {
+        col.addView(check("Let me send chat (needs the phone signed in to TikTok and locked to this tablet)", prefs.sendChat(), on -> {
             prefs.setSendChat(on);
             chatBtn.setVisibility(on ? View.VISIBLE : View.GONE);
         }));
+        // Round 12 F29: what the "For you" order learned (watch time per creator, a few words), kept on this tablet only.
+        Button forget = Ui.button(this, "Clear what TikLive learned for “For you” (" + taste().size() + " creators)", false);
+        forget.setOnClickListener(v -> {
+            taste().clear();
+            prefs.setTaste("");
+            tasteDirty = false;
+            forget.setText("Clear what TikLive learned for “For you” (0 creators)");
+            if (browse != null) browse.rebuild();
+            toast("Forgotten.");
+        });
+        col.addView(forget, topGap(8));
 
         col.addView(heading("UPDATE AND LOG", true));
         TextView updText = Ui.text(this, "", 13, 0xFFBBBBBB);
@@ -2498,7 +2708,7 @@ public final class PlayerActivity extends Activity {
                         Diag.log("signed in on the phone with the TikTok app (QR)");
                         main.post(() -> {
                             if (!open[0]) return;
-                            text.setText("Signed in on the phone. Chat can be sent (switch on 'Let me send chat').");
+                            text.setText("Signed in on the phone. To send chat, also lock the helper to this tablet on the phone and switch on 'Let me send chat'.");
                             img.setVisibility(View.GONE);
                         });
                         try { link.get("/loginqr?done=1", 8000); } catch (Exception ignored) { }

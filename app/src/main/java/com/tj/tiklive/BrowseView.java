@@ -45,6 +45,10 @@ final class BrowseView extends LinearLayout {
         default void onHoldTopic(String id) { }
         /** Most / fewest was switched: the phone sorts its whole list, so All asks again. */
         default void onSort() { }
+        /** Round 12 F21: the 🔍 pill (search accounts or lives). */
+        default void onSearch() { }
+        /** Round 12 F21: the ★ pill (the saved favorites). */
+        default void onFavorites() { }
     }
 
     private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first (♂ hidden)"};
@@ -63,7 +67,16 @@ final class BrowseView extends LinearLayout {
     private final java.util.HashMap<String, Long> topicScore = new java.util.HashMap<>();
     // Each shown room's mark, looked up once per rebuild instead of on every bind while scrolling.
     private final java.util.HashMap<String, Integer> marks = new java.util.HashMap<>();
-    private int seen;                             // lives the phone sent for this topic (live or not)
+    // Round 12 F26: live favorites the phone checked one by one (not from the feed), shown in "All" when the feed lacks
+    // them; kept apart from the feed's list and its paging, each for 10 minutes after it was last seen live.
+    private final LinkedHashMap<String, Room> favRooms = new LinkedHashMap<>();
+    private final java.util.HashMap<String, Long> favSeenAt = new java.util.HashMap<>();
+    static final long FAV_KEEP_MS = 10 * 60_000L;
+    private int favLive;                          // live favorites at the top of the grid now (set by rebuild)
+    private Taste taste;                          // round 12 F29: "For you" (set by the activity)
+    /** Round 12 F19: card colours made once (no float array and colour maths on every bind). */
+    private static final int[] PALETTE = new int[12];
+    static { for (int i = 0; i < 12; i++) PALETTE[i] = Color.HSVToColor(new float[]{i * 30f, 0.45f, 0.35f}); }
     private LinearLayout chips;
     private boolean end;                          // the phone had nothing more: no automatic asking until a reload
     // Pages in a row that added no card the filter shows: up to three more are asked by themselves (a short grid has
@@ -92,8 +105,9 @@ final class BrowseView extends LinearLayout {
 
         LinearLayout bar = new LinearLayout(c);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = Ui.text(c, "Browse", 16, Color.WHITE);     // 16: the five buttons fit beside it at 600 px, font 1.2
+        TextView title = Ui.text(c, "Browse", 16, Color.WHITE);     // 16: the seven buttons fit beside it at 600 px, font 1.2
         title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         filterBtn = Ui.pill(c, "", true);
         refreshBtn = Ui.pill(c, "⟳", true);
@@ -105,7 +119,14 @@ final class BrowseView extends LinearLayout {
         filterBtn.setContentDescription("Which creators to show");
         sortBtn = Ui.pill(c, "", true);
         sortBtn.setContentDescription("Order of the lives");
-        for (Button b : new Button[]{sortBtn, filterBtn, refreshBtn, settings, close}) {
+        // Round 12 F21 (wish 1): search and favorites from the home screen (they were only on the player's bar).
+        Button searchBtn = Ui.pill(c, "🔍", true);
+        Button favBtn = Ui.pill(c, "★", true);
+        searchBtn.setContentDescription("Search accounts or lives");
+        favBtn.setContentDescription("Favorites");
+        searchBtn.setOnClickListener(v -> listener.onSearch());
+        favBtn.setOnClickListener(v -> listener.onFavorites());
+        for (Button b : new Button[]{searchBtn, favBtn, sortBtn, filterBtn, refreshBtn, settings, close}) {
             b.setPadding(Ui.dp(c, 11), 0, Ui.dp(c, 11), 0);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.setMarginStart(Ui.dp(c, 6));
@@ -172,7 +193,7 @@ final class BrowseView extends LinearLayout {
         filterBtn.setOnClickListener(v -> filterMenu());
         refreshBtn.setOnClickListener(v -> listener.onRefresh());
         moreBtn.setOnClickListener(v -> { end = false; listener.onMore(); });
-        sortBtn.setOnClickListener(v -> { prefs.setBrowseFewest(!prefs.browseFewest()); rebuild(); listener.onSort(); });
+        sortBtn.setOnClickListener(v -> orderMenu());
         settings.setOnClickListener(v -> listener.onSettings());
         close.setOnClickListener(v -> listener.onClose());
         rebuild();
@@ -205,6 +226,29 @@ final class BrowseView extends LinearLayout {
                         if (covers != null) covers.clearMemory();
                         adapter.notifyDataSetChanged();
                     }
+                })
+                .setNegativeButton("Close", null).show();
+    }
+
+    /** Round 12 F23: the order menu (was a most / fewest toggle). */
+    static final String[] ORDER_SHORT = {"▼ Most", "▲ Fewest", "◎ TikTok", "✦ For you"};
+    private static final String[] ORDER_TEXT = {
+            "▼ Most viewers first",
+            "▲ Fewest viewers first (smaller streamers)",
+            "◎ TikTok's own order (a signed-in phone gives your account's LIVE feed)",
+            "✦ For you: creators you watch most, and lives like theirs, first (learned on this tablet)"};
+
+    private void orderMenu() {
+        int o = prefs.browseOrder();
+        String[] items = new String[ORDER_TEXT.length];
+        for (int i = 0; i < items.length; i++) items[i] = (i == o ? "● " : "○ ") + ORDER_TEXT[i];
+        new android.app.AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Order")
+                .setItems(items, (d, w) -> {
+                    if (w == prefs.browseOrder()) return;
+                    prefs.setBrowseOrder(w);
+                    rebuild();
+                    listener.onSort();
                 })
                 .setNegativeButton("Close", null).show();
     }
@@ -269,7 +313,7 @@ final class BrowseView extends LinearLayout {
     }
 
     /** Records how busy a topic was: viewers × 1000 + lives (people watching count first, the number of lives breaks ties). */
-    static long scoreOf(List<Room> rooms) {
+    static long scoreOf(java.util.Collection<Room> rooms) {     // round 12 F18: any collection, so no copy per page
         long views = 0;
         for (Room r : rooms) if (r.viewers > 0) views += r.viewers;
         return Math.min(views, 999_999_999_999L) * 1000L + Math.min(rooms.size(), 999);
@@ -310,7 +354,42 @@ final class BrowseView extends LinearLayout {
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
 
-    void clear() { all.clear(); end = false; seen = 0; emptyPages = 0; rebuild(); }
+    void clear() { all.clear(); end = false; emptyPages = 0; rebuild(); }
+
+    void setTaste(Taste t) { taste = t; }
+
+    /**
+     * Round 12 F26: live favorites the phone checked one by one. They show in "All" when the feed has not brought them
+     * (with the ★ and at the top), and are kept 10 minutes after they were last seen live. Never part of the paging.
+     */
+    void mergeFavorites(List<Room> rooms, java.util.Collection<String> checked, long now) {
+        // A favorite checked just now and not live any more leaves at once (not after the 10 minutes).
+        java.util.HashSet<String> liveNow = new java.util.HashSet<>();
+        for (Room r : rooms) if (r != null && r.isLive()) liveNow.add(r.user.toLowerCase(Locale.ROOT));
+        if (checked != null) {
+            java.util.Iterator<java.util.Map.Entry<String, Room>> ri = favRooms.entrySet().iterator();
+            while (ri.hasNext()) {
+                java.util.Map.Entry<String, Room> e = ri.next();
+                String u = e.getValue().user.toLowerCase(Locale.ROOT);
+                if (checked.contains(u) && !liveNow.contains(u)) { favSeenAt.remove(e.getKey()); ri.remove(); }
+            }
+        }
+        for (Room r : rooms) {
+            if (r == null || r.user.isEmpty() || !r.isLive()) continue;
+            String k = PlayerActivity.keyOf(r);
+            favRooms.put(k, r);
+            favSeenAt.put(k, now);
+        }
+        java.util.Iterator<java.util.Map.Entry<String, Long>> it = favSeenAt.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<String, Long> e = it.next();
+            if (now - e.getValue() > FAV_KEEP_MS || !prefs.isFavorite(favRooms.get(e.getKey()).user.toLowerCase(Locale.ROOT))) {
+                favRooms.remove(e.getKey());
+                it.remove();
+            }
+        }
+        rebuild();
+    }
 
     /** The phone had no more lives for this topic: stop asking by itself (the More button still asks). */
     void setEnd(boolean e) { end = e; }
@@ -322,7 +401,6 @@ final class BrowseView extends LinearLayout {
         all.clear();
         end = false;
         emptyPages = 0;
-        seen = 0;
         rebuild();
         listener.onTopic(id);
     }
@@ -334,7 +412,6 @@ final class BrowseView extends LinearLayout {
         all.clear();
         end = false;
         emptyPages = 0;
-        seen = rooms.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);
         topicScore.put(prefs.browseTopic(), scoreOf(rooms));
         rebuild();
@@ -343,17 +420,22 @@ final class BrowseView extends LinearLayout {
                 if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
             }
         }
+        // Round 12 F11: a first page the filter hides completely left a grid with nothing to scroll, so nothing asked
+        // for more; it now asks by itself, as a later empty page does (three at most, then the More button).
+        if (shouldAskAgain(!shown.isEmpty(), !rooms.isEmpty(), end, 0)) {
+            emptyPages = 1;
+            post(() -> { if (!loading && !end) listener.onMore(); });
+        }
     }
 
     void addAll(List<Room> rooms) {
         // New lives sort in among the old ones: keep the card at the top of the screen where it is, not its row number.
         int first = grid.getFirstVisiblePosition();
         String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
-        seen += rooms.size();
         int before = shown.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
         String topic = prefs.browseTopic();
-        topicScore.put(topic, Math.max(score(topic), scoreOf(new ArrayList<>(all.values()))));
+        topicScore.put(topic, Math.max(score(topic), scoreOf(all.values())));
         rebuild();
         if (shouldAskAgain(shown.size() > before, !rooms.isEmpty(), end, emptyPages)) {
             emptyPages++;
@@ -382,21 +464,38 @@ final class BrowseView extends LinearLayout {
         if (f < 0 || f >= FILTERS.length) f = 0;
         hidden = 0;
         marks.clear();
-        for (Room r : all.values()) {
+        // Round 12 F19: settings read once per rebuild, each creator's own mark looked up once (it was three lookups).
+        boolean autoOn = prefs.autoFemale();
+        java.util.HashMap<String, Integer> own = new java.util.HashMap<>();
+        // Round 12 F22 (wish 1): live favorites go first, with a ★, whatever the filter (the owner chose them).
+        List<Room> favTop = new ArrayList<>();
+        java.util.HashSet<String> favUsers = new java.util.HashSet<>();
+        List<Room> rooms = new ArrayList<>(all.values());
+        if (Topics.ALL.equals(prefs.browseTopic())) {                   // F26: checked favorites the feed lacks
+            for (java.util.Map.Entry<String, Room> e : favRooms.entrySet()) if (!all.containsKey(e.getKey())) rooms.add(e.getValue());
+        }
+        for (Room r : rooms) {
             if (!r.isLive()) continue;                       // ended lives are not "hidden by the filter"
-            int m = prefs.effectiveMark(r);
-            if (!r.user.isEmpty()) marks.put(r.user, m);
+            int o = r.user.isEmpty() ? Prefs.NONE : prefs.markOf(r.user);
+            int m = prefs.effectiveMark(r, o, autoOn);
+            if (!r.user.isEmpty()) { marks.put(r.user, m); own.put(r.user, o); }
+            if (isFav(r)) {
+                if (favUsers.add(r.user.toLowerCase(Locale.ROOT))) favTop.add(r);    // one card per favorite
+                continue;
+            }
             if (Prefs.visible(f, m)) shown.add(r); else hidden++;
         }
-        boolean fewest = prefs.browseFewest();
-        Collections.sort(shown, fewest ? Room.BY_FEWEST : Room.BY_VIEWERS);     // stable: equal counts keep TikTok's order
+        int order = prefs.browseOrder();
+        sortFor(shown, order);
+        sortFor(favTop, order);
         guessOn = prefs.guessFemale();
         guessAgree = guessMarked = 0;
         if (guessOn) {
             // How often the guess agrees with the owner's own marks, over the lives in the grid (shown in Settings).
             for (Room r : all.values()) {
                 Integer m = r.user.isEmpty() ? null : marks.get(r.user);
-                if (m == null || m == Prefs.NONE || prefs.markOf(r.user) == Prefs.NONE) continue;    // auto ♀ is not the owner's
+                Integer o = r.user.isEmpty() ? null : own.get(r.user);
+                if (m == null || m == Prefs.NONE || o == null || o == Prefs.NONE) continue;    // auto ♀ is not the owner's
                 guessMarked++;
                 if ((m == Prefs.FEMALE) == r.femaleGuess()) guessAgree++;
             }
@@ -412,8 +511,10 @@ final class BrowseView extends LinearLayout {
             shown.addAll(guessed);
             shown.addAll(rest);
         }
+        shown.addAll(0, favTop);
+        favLive = favTop.size();
         filterBtn.setText(FILTERS[f]);
-        sortBtn.setText(fewest ? "▲ Fewest" : "▼ Most");
+        sortBtn.setText(ORDER_SHORT[order]);
         String topic = prefs.browseTopic();
         if (!topic.equals(styledTopic)) {
             styledTopic = topic;
@@ -421,6 +522,24 @@ final class BrowseView extends LinearLayout {
         }
         adapter.notifyDataSetChanged();
         updateInfo();
+    }
+
+    private boolean isFav(Room r) { return !r.user.isEmpty() && prefs.isFavorite(r.user.toLowerCase(Locale.ROOT)); }
+
+    /** Round 12 F23: the grid's order (stable sorts: equal ones keep TikTok's order). */
+    private void sortFor(List<Room> l, int order) {
+        switch (order) {
+            case Prefs.ORDER_FEWEST: Collections.sort(l, Room.BY_FEWEST); break;
+            case Prefs.ORDER_TIKTOK: break;                              // as the phone handed them over
+            case Prefs.ORDER_FORYOU:
+                if (taste != null && !taste.isEmpty()) {
+                    List<String> favTitles = new ArrayList<>();
+                    for (Room r : favRooms.values()) favTitles.add(r.title);
+                    taste.sort(l, taste.topWords(5, favTitles));
+                }
+                break;
+            default: Collections.sort(l, Room.BY_VIEWERS);
+        }
     }
 
     /** A line under the count: for example that the lives came from the LIVE feed. Cleared by the next topic. */
@@ -432,7 +551,7 @@ final class BrowseView extends LinearLayout {
      */
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
-        info.setText(infoText(shown.size(), hidden, prefs.browseFewest(), Topics.label(prefs.browseTopic()), loading, note, looking));
+        info.setText(infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive));
     }
 
     /** The phone is still looking for lives (Browse "All"): the count line says so. */
@@ -462,10 +581,25 @@ final class BrowseView extends LinearLayout {
     }
 
     static String infoText(int shownN, int hiddenN, boolean fewest, String topic, boolean loading, String note, boolean looking) {
+        return infoText(shownN, hiddenN, orderLabel(fewest ? Prefs.ORDER_FEWEST : Prefs.ORDER_MOST), topic, loading, note, looking, 0);
+    }
+
+    static String orderLabel(int order) {
+        switch (order) {
+            case Prefs.ORDER_FEWEST: return "Fewest viewers (of those seen)";
+            case Prefs.ORDER_TIKTOK: return "TikTok's order";
+            case Prefs.ORDER_FORYOU: return "For you";
+            default: return "Most viewers (of those seen)";
+        }
+    }
+
+    /** Round 12 F22: "· ★ N live" when live favorites are at the top. */
+    static String infoText(int shownN, int hiddenN, String order, String topic, boolean loading, String note, boolean looking, int favLiveN) {
         if (shownN == 0 && !loading) return hiddenN > 0 ? "No lives to show · " + hiddenN + " hidden by the filter." : "No lives to show.";
         String t = shownN + " found" + (looking ? " · still looking" : " so far") + " · " + topic;
+        if (favLiveN > 0) t += " · ★ " + favLiveN + " live";
         if (hiddenN > 0) t += " · " + hiddenN + " hidden";
-        t += " · " + (fewest ? "Fewest viewers" : "Most viewers") + " (of those seen)";
+        t += " · " + order;
         if (note != null && !note.isEmpty() && shownN > 0) t += "\n" + note;
         return t;
     }
@@ -475,7 +609,7 @@ final class BrowseView extends LinearLayout {
     private final class Cell extends LinearLayout {
         private final FrameLayout art;
         private final ImageView img;
-        private final TextView letter, name, sub, badge;
+        private final TextView letter, name, sub, badge, star;
         private Room current;
         // Made once per card (a drawable has its own pressed state, so cards don't share one) and swapped on bind.
         private final android.graphics.drawable.Drawable badgeOn, badgeOff;
@@ -505,6 +639,15 @@ final class BrowseView extends LinearLayout {
             FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(Ui.dp(c, 44), Ui.dp(c, 44), Gravity.TOP | Gravity.END);   // a finger-sized target
             blp.setMargins(0, Ui.dp(c, 4), Ui.dp(c, 4), 0);
             art.addView(badge, blp);
+            // Round 12 F22: ★ top-left on a favorite's card (not a button: the card's menu and the profile change favorites).
+            star = Ui.text(c, "★", 18, 0xFFFFD54F);
+            star.setShadowLayer(4f, 0f, 1f, 0xFF000000);
+            star.setFocusable(false);
+            star.setClickable(false);
+            star.setContentDescription("Favorite");
+            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
+            slp.setMargins(Ui.dp(c, 4), Ui.dp(c, 4), 0, 0);
+            art.addView(star, slp);
             addView(art, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, artH));
             name = Ui.text(c, "", 13, Color.WHITE);
             name.setSingleLine(true);
@@ -518,8 +661,8 @@ final class BrowseView extends LinearLayout {
 
         void bind(Room r) {
             String who = !r.user.isEmpty() ? r.user : r.nick;
-            float hue = Math.abs(who.hashCode() % 360);
-            art.setBackgroundColor(Color.HSVToColor(new float[]{hue, 0.45f, 0.35f}));
+            art.setBackgroundColor(PALETTE[(who.hashCode() & 0x7fffffff) % PALETTE.length]);
+            star.setVisibility(isFav(r) ? View.VISIBLE : View.GONE);     // set on every bind: cards are reused
             letter.setText(who.isEmpty() ? "?" : who.substring(0, 1).toUpperCase(Locale.ROOT));
             name.setText(r.nick.isEmpty() ? "@" + r.user : r.nick);
             int mark = markFor(r);

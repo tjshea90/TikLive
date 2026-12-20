@@ -98,7 +98,9 @@ public final class Prefs {
             for (String u : s.split(",")) if (!u.trim().isEmpty()) out.add(u.trim());
             favsRaw = s;
             favsCache = java.util.Collections.unmodifiableList(out);
-            favsSet = new java.util.HashSet<>(out);
+            // Round 12 F12: looked up lower-case (a name saved with capitals by an older build still counts).
+            favsSet = new java.util.HashSet<>();
+            for (String u : out) favsSet.add(u.toLowerCase(Locale.ROOT));
         }
     }
 
@@ -108,19 +110,27 @@ public final class Prefs {
         return favsSet.contains(userLower);
     }
 
+    /** Round 12 F12: saved lower-case (TikTok names are not case-sensitive; isFavorite looks them up lower-case). */
     public void addFavorite(String user) {
-        user = cleanUser(user);
+        user = cleanUser(user).toLowerCase(Locale.ROOT);
         if (user.isEmpty()) return;
         LinkedHashSet<String> set = new LinkedHashSet<>(favorites());
+        for (String u : favorites()) if (u.equalsIgnoreCase(user)) return;       // already saved (maybe with capitals)
         set.add(user);
         p.edit().putString("favs", String.join(",", set)).apply();
     }
 
+    /** Removes {@code user} whatever its case (an older build saved some names with capitals). */
     public void removeFavorite(String user) {
-        LinkedHashSet<String> set = new LinkedHashSet<>(favorites());
-        set.remove(user);
+        String u0 = cleanUser(user);
+        LinkedHashSet<String> set = new LinkedHashSet<>();
+        for (String u : favorites()) if (!u.equalsIgnoreCase(u0)) set.add(u);
         p.edit().putString("favs", String.join(",", set)).apply();
     }
+
+    /** Round 12 F10 (phone): hide "X-Requested-With: com.tj.tiklive" on the helper's TikTok page (on by default). */
+    public boolean hideAppName() { return p.getBoolean("hideAppName", true); }
+    public void setHideAppName(boolean on) { p.edit().putBoolean("hideAppName", on).apply(); }
 
     // ---------------------------------------------------------------- marks (the owner's own labels; nothing leaves the tablet)
 
@@ -176,10 +186,12 @@ public final class Prefs {
      * The mark Browse uses for a live: the owner's own mark always wins; with "auto ♀" on, a creator TikTok itself
      * calls female (gender 2) counts as female when unmarked. Nothing is written.
      */
-    public int effectiveMark(Room r) {
-        int m = markOf(r.user);
-        if (m == NONE && r.gender == 2 && autoFemale() && !clearedByOwner(r.user)) return FEMALE;
-        return m;
+    public int effectiveMark(Room r) { return effectiveMark(r, markOf(r.user), autoFemale()); }
+
+    /** Round 12 F19: the same with the owner's own mark and the auto ♀ setting already read (Browse reads them once). */
+    public int effectiveMark(Room r, int own, boolean autoOn) {
+        if (own == NONE && r.gender == 2 && autoOn && !clearedByOwner(r.user)) return FEMALE;
+        return own;
     }
 
     /** The owner cleared this creator's mark: TikTok's "female" no longer marks them by itself. */
@@ -252,8 +264,25 @@ public final class Prefs {
     public void setTopicWorked(boolean ok) { if (ok != topicWorked()) p.edit().putBoolean("topicWorked", ok).apply(); }
 
     /** Browse order: false = most viewers first, true = fewest viewers first (smaller streamers). */
-    public boolean browseFewest() { return p.getBoolean("browseFewest", false); }
-    public void setBrowseFewest(boolean on) { p.edit().putBoolean("browseFewest", on).apply(); }
+    public boolean browseFewest() { return browseOrder() == ORDER_FEWEST; }
+    public void setBrowseFewest(boolean on) { setBrowseOrder(on ? ORDER_FEWEST : ORDER_MOST); }
+
+    /** Round 12 F23: Browse orders. Most viewers (default), fewest, TikTok's own order, TikLive's "For you" (Taste). */
+    public static final int ORDER_MOST = 0, ORDER_FEWEST = 1, ORDER_TIKTOK = 2, ORDER_FORYOU = 3;
+
+    /** An older install that only knew most / fewest keeps what it had. */
+    public int browseOrder() {
+        if (p.contains("browseOrder")) { int o = p.getInt("browseOrder", 0); return o < 0 || o > 3 ? ORDER_MOST : o; }
+        return p.getBoolean("browseFewest", false) ? ORDER_FEWEST : ORDER_MOST;
+    }
+    public void setBrowseOrder(int o) {
+        if (o < 0 || o > 3) o = ORDER_MOST;
+        p.edit().putInt("browseOrder", o).putBoolean("browseFewest", o == ORDER_FEWEST).apply();
+    }
+
+    /** Round 12 F29: what TikLive learned for "For you" (Taste.save), "" when nothing. */
+    public String taste() { return p.getString("taste", ""); }
+    public void setTaste(String s) { p.edit().putString("taste", s == null ? "" : s).apply(); }
 
     /** Whether a creator with this mark shows under that Browse filter. */
     static boolean visible(int filter, int mark) {

@@ -605,26 +605,41 @@ final class TikTokWeb {
         static final long BASE_MS = 10 * 60_000L, MAX_MS = 60 * 60_000L, SOON_MS = 30 * 60_000L;
         private long until, length;
         private String why = "";
+        /** Round 12 F3: a check showed while this pause lasts (passing it then ends a "too many" pause too). */
+        private boolean checkSeen;
 
         void refuse(long now, String reason) {
             String r = reason == null ? "" : reason;
             if (now < until) {                                         // already pausing: at least as long again from now
                 until = Math.max(until, now + length);
                 if (why.isEmpty()) why = r;
+                if ("check".equals(r)) checkSeen = true;
                 return;
             }
             boolean soon = length > 0 && now - until < SOON_MS;       // refused again soon after the last pause ended
             length = soon ? Math.min(MAX_MS, length * 2) : BASE_MS;
             until = now + length;
             why = r;
+            checkSeen = "check".equals(r);
         }
+
+        boolean checkSeen() { return checkSeen; }
+
+        /**
+         * Round 12 F6: the owner's own first profile page (or first accounts page) may still open during a "too many"
+         * pause, at most once per 20 s, never when a check is part of the pause. Pure.
+         */
+        static boolean mayOpenPage(String why, boolean checkSeen, long now, long lastOwnPageAt) {
+            return why != null && why.startsWith("http:") && !checkSeen && now - lastOwnPageAt >= OWN_PAGE_GAP_MS;
+        }
+        static final long OWN_PAGE_GAP_MS = 20_000;
 
         boolean active(long now) { return now < until; }
         long leftMs(long now) { return Math.max(0, until - now); }
         String why() { return why; }
 
         /** The owner passed TikTok's check by hand on the phone: go on now (a refusal soon after still doubles). */
-        void clear(long now) { until = Math.min(until, now); why = ""; }
+        void clear(long now) { until = Math.min(until, now); why = ""; checkSeen = false; }
     }
 
     /** What the tablet is told while the pause lasts ({@code why}: "check" or "http:403" / "http:429"). Pure. */

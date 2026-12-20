@@ -395,7 +395,13 @@ public final class HelperService extends Service {
                     }
                     if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
                     JSONObject fo = new JSONObject(rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q));
-                    if (keep) fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh);
+                    if (keep) {
+                        // Round 12 F27: whether these are the account's LIVE feed (signed in) or TikTok's general one.
+                        boolean signed = TikTokBridge.signedIn();
+                        fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed);
+                        // Round 12 F31: one summary line per fresh Browse "All" list (how TikTok answered the replays).
+                        if (fresh && from(u) == 0) Diag.log("browse All: " + bridge.replayStats(true) + ", total " + bridge.liveCount() + ", signed in " + signed);
+                    }
                     body = fo.toString();
                     break;
                 }
@@ -403,7 +409,9 @@ public final class HelperService extends Service {
                     // The tablet still shows Browse "All" (it asks this only then): keep looking for another minute.
                     if (harvesting) harvestUntil = SystemClock.elapsedRealtime() + HARVEST_ASK_MS;
                     // Cheap: what the phone has found for Browse "All" and whether it is still looking (no page work).
-                    body = new JSONObject().put("ok", true).put("total", bridge.liveCount()).put("busy", harvesting).toString();
+                    // Round 12 F30: "more" says whether TikTok's feed still has more for this look (false: only ⟳ finds new ones).
+                    body = new JSONObject().put("ok", true).put("total", bridge.liveCount()).put("busy", harvesting)
+                            .put("more", bridge.feedHasMore()).toString();
                     break;
                 case "/topic": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : topic(u); break;
                 case "/search": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : search(u); break;
@@ -466,6 +474,9 @@ public final class HelperService extends Service {
                 if (asleep && !stopping && running == this && bridge.pageOpen() && !bridge.shown() && !bridge.manualBusy()) {
                     Diag.log("a request ended after the helper went to rest: its page is closed");
                     bridge.destroy();
+                    // Round 12 F15: and the lists it kept are trimmed, as goToSleep does when nothing is working (up to
+                    // 4000 lives, about 32 MB, stayed until the next wake).
+                    bridge.sleepTrim();
                 }
             }
         }
@@ -916,7 +927,17 @@ public final class HelperService extends Service {
         String again = bridge.chatRepeat(nonce, user, text);
         if (again != null) return sayAnswer(again, false);
         if (!TikTokBridge.signedIn()) return sayAnswer("not-signed-in", false);
-        if (!bridge.liveReady(user, 8000)) return err("the phone's page is not on this live yet (try again in a moment)");
+        // Round 12 F8: the page may be busy with a list for a while (Browse, its warm-up): keep waiting for it while there
+        // is time for the send itself (about 32 s) afterwards. An older tablet (18.5 s) keeps the single 8 s wait.
+        long readyBy = Math.min(SystemClock.elapsedRealtime() + 24_000, deadline - 32_000);
+        boolean ready = bridge.liveReady(user, 8000);
+        int tries = 1;
+        while (!ready && SystemClock.elapsedRealtime() < readyBy && !stopped()) { ready = bridge.liveReady(user, 4000); tries++; }
+        if (!ready) {
+            Diag.log("chat send: the live page was not ready after " + tries + " waits" + (bridge.captcha() ? " (check shown)" : ""));
+            return err(bridge.captcha() ? "TikTok is asking the phone for a check: pass it on the phone, then send again."
+                    : "the phone's page is not on this live yet (the phone was loading lives; try again in a moment)");
+        }
         // One send per press: sendChat never posts the message twice (see TikTokBridge.sendChat).
         String result = bridge.sendChat(user, u.getQueryParameter("r"), text, nonce, deadline);
         return sayAnswer(result, bridge.lastSendSeen());
@@ -1204,7 +1225,7 @@ public final class HelperService extends Service {
     // 60 at most, each with its room's 4 first streams only, dropped once 3 minutes old (review L9: it is static).
     private static final java.util.LinkedHashMap<String, Object[]> favChecked = new java.util.LinkedHashMap<>();
     static final long FAV_CHECK_MS = 3 * 60_000;
-    static final int FAV_CHECK_MAX = 60;
+    static final int FAV_CHECK_MAX = 200;       // round 12 F26: the tablet now rotates through every favorite, 40 at a time
 
     /**
      * /following?fav=a,b,c: Browse "Following". The lives of accounts the signed-in owner follows that the LIVE page
@@ -1217,7 +1238,9 @@ public final class HelperService extends Service {
         String f = u.getQueryParameter("fav");
         if (f != null) for (String x : f.split(",")) { String c = Prefs.cleanUser(x); if (!c.isEmpty() && !favs.contains(c) && favs.size() < 40) favs.add(c); }
         java.util.LinkedHashMap<String, Room> out = new java.util.LinkedHashMap<>();
-        for (Room r : bridge.followingLives(TikTokBridge.signedIn() ? 12000 : 0)) out.put("@" + r.user.toLowerCase(java.util.Locale.ROOT), r);
+        // Round 12 F26: favonly=1 (Browse "All" asking which favorites are live): only the plain lookups, no page on the phone.
+        boolean favOnly = "1".equals(u.getQueryParameter("favonly"));
+        if (!favOnly) for (Room r : bridge.followingLives(TikTokBridge.signedIn() ? 12000 : 0)) out.put("@" + r.user.toLowerCase(java.util.Locale.ROOT), r);
         int tiktokOnes = out.size();
         List<Room> favLive = checkFavorites(favs, t0 + 30000);
         for (Room r : favLive) { String k = "@" + r.user.toLowerCase(java.util.Locale.ROOT); if (!out.containsKey(k)) out.put(k, r); }
@@ -1251,9 +1274,13 @@ public final class HelperService extends Service {
                 String n;
                 while ((n = todo.poll()) != null && SystemClock.elapsedRealtime() < deadline - 2000 && !stopping) {
                     Room r = null;
-                    try { r = TikTokApi.byUser(n, deadline); } catch (Exception ignored) { }
+                    boolean known = true;
+                    try { r = TikTokApi.byUser(n, deadline); }
+                    catch (TikTokApi.NotFound e) { /* no such live: a real answer */ }
+                    catch (Exception e) { known = false; }       // round 12 F26: a failed lookup is unknown, not "offline"
                     Room liveOne = r != null && r.isLive() ? r : null;
                     if (liveOne != null) { liveOne.trimStreams(); live.add(liveOne); }     // the tablet's first choices
+                    if (!known) continue;                        // asked again next time (not kept for 3 minutes)
                     synchronized (favChecked) {
                         favChecked.put(n.toLowerCase(java.util.Locale.ROOT), new Object[]{SystemClock.elapsedRealtime(), liveOne});
                         while (favChecked.size() > FAV_CHECK_MAX) favChecked.remove(favChecked.keySet().iterator().next());

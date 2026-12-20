@@ -254,7 +254,7 @@ public class Round10Test {
         assertTrue(Pairing.needsKey("/follow"));
         assertTrue(Pairing.needsLock("/follow"));
         assertFalse(Pairing.needsLock("/media"));
-        assertFalse(Pairing.needsKey("/profile"));
+        assertTrue(Pairing.needsKey("/profile"));          // round 12 F13: owner-session reads need the key too
         for (String p : new String[]{"/profile", "/videos", "/users", "/follow", "/following", "/media"}) assertTrue(p, HelperService.isWork(p));
     }
 

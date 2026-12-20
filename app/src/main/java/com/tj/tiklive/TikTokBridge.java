@@ -87,6 +87,12 @@ public final class TikTokBridge {
     private volatile boolean onScreen;
     /** When the owner last hid the page on the phone (the page is looked at again then, as the owner left it). */
     private volatile long ownerSawAt = -60_000;
+    /** Round 12 F3: the address the owner was looking at when they hid the page (a later "ok" there counts as passed). */
+    private volatile String ownerSawUrl = "";
+    /** Round 12 F6: when the owner's own profile / accounts page last opened during a pause (hold {@code lock}). */
+    private long ownPageAt = -60_000;
+    /** Round 12 F3: how long after the owner hid the page an "ok" scan of that same page still counts as passed by them. */
+    static final long OWNER_PASS_MS = 60_000;
     /** Sign-in mode ends by itself after this long, so a forgotten sign-in never blocks the tablet for good. */
     static final long MANUAL_MS = 10 * 60 * 1000L;
     /** A topic whose searches loaded and came back empty is not searched again for this long (that topic only). */
@@ -161,6 +167,26 @@ public final class TikTokBridge {
     }
 
     public boolean captcha() { return captcha; }
+
+    /** Round 12 F30: TikTok's last feed answer said it has more (false: this look at the LIVE feed is used up). */
+    public boolean feedHasMore() { synchronized (lock) { return feedHasMore; } }
+
+    // Round 12 F31: how TikTok answered the feed replays since the last summary (status -> count). Hold lock.
+    private final java.util.TreeMap<Integer, Integer> replayCounts = new java.util.TreeMap<>();
+
+    /** "R replays (200:x 403:y)" since the last call with {@code reset}. */
+    public String replayStats(boolean reset) {
+        synchronized (lock) {
+            int n = 0;
+            StringBuilder b = new StringBuilder();
+            for (Map.Entry<Integer, Integer> e : replayCounts.entrySet()) {
+                n += e.getValue();
+                b.append(b.length() == 0 ? "" : " ").append(e.getKey()).append(':').append(e.getValue());
+            }
+            if (reset) replayCounts.clear();
+            return n + " replays" + (n == 0 ? "" : " (" + b + ")");
+        }
+    }
     public String state() { return state; }
     public int feedSize() { synchronized (lock) { return feed.size(); } }
 
@@ -183,6 +209,12 @@ public final class TikTokBridge {
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
         s.setSupportMultipleWindows(false);           // windows only in sign-in mode (signInSettings)
+        // Round 12 F10: no "X-Requested-With: com.tj.tiklive" on the helper's own requests either (switch on the phone screen;
+        // signInSettings keeps and puts back whatever this leaves). Not tested against TikTok: compare the check rate in the log.
+        if (new Prefs(app).hideAppName()) {
+            noRequestedWith(s);
+            Diag.log("helper browser: X-Requested-With off");
+        }
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.addJavascriptInterface(new Js(), "TLBridge");
@@ -420,6 +452,7 @@ public final class TikTokBridge {
             // The owner hides the page they looked at (maybe after passing TikTok's check by hand): it is looked at
             // once more now, and what that finds counts as seen by them (see Js.state).
             ownerSawAt = SystemClock.elapsedRealtime();
+            ownerSawUrl = curUrl;
             web.evaluateJavascript("window.__tlScanPage && window.__tlScanPage()", null);
         }
         onScreen = false;
@@ -431,11 +464,17 @@ public final class TikTokBridge {
     }
 
     private void load(String kind, String url) {
+        // Round 12 F1: cleared here (the caller's thread) too, so a wait loop that starts right after never reads the old
+        // page's flag before the main thread gets to the load.
+        captcha = false;
         runOnMain(() -> {
             ensureWeb();
             synchronized (lock) { page = kind; srcLogged.clear(); feedAtLastMore = -1; }
             mediaBlocked.set(0);
             state = "loading " + kind;
+            // Round 12 F1: the check belongs to the page being left; the new page's own scan (onPageFinished, +3 s) sets
+            // it again if TikTok still shows one. Without this a request on the next page failed at once on a stale flag.
+            captcha = false;
             Diag.log("helper opens " + TikTokBridge.shortUrl(url));
             web.loadUrl(url);
         });
@@ -881,19 +920,30 @@ public final class TikTokBridge {
         int my = onPage ? jobNow() : loadOwned("live", LIVE_URL);
         boolean waitFresh = keep && from == 0 && reset;
         long end = start + waitMs, lastAsk = 0;
-        int asked = 0;
+        int asked = 0, still = 0, sizeAtAsk = -1;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             long now = SystemClock.elapsedRealtime();
-            boolean ready;
+            boolean ready, cap;
+            int size;
             synchronized (lock) {
                 if (job != my) { why.set("taken"); break; }                 // another request took the page
                 if (state.startsWith("error")) { why.set("failed"); break; }
                 int have = waitFresh ? countSeenSince(feed, start) : feed.size() - from;
                 if (have >= n) break;
                 if (have > 0 && now - start > 6000) break;                  // some now beats more later
+                // Round 12 F7: three asks in a row that brought nothing new: TikTok has nothing more now; go with what is here.
+                if (have > 0 && still >= MORE_STILL) break;
                 ready = "live".equals(page) && !state.startsWith("loading");
+                cap = captcha;
+                size = feed.size();
             }
-            if (ready && asked < 8 && now - lastAsk > 2000) { more(); asked++; lastAsk = now; }
+            // Round 12 F7: a 3 s gap (was 2 s: about 20 replays in 26 s on a cold Browse invited "too many"), and never
+            // while TikTok shows a check (asking then only makes it angrier).
+            if (ready && !cap && asked < MORE_ASKS && now - lastAsk > MORE_GAP_MS) {
+                if (sizeAtAsk >= 0) still = size > sizeAtAsk ? 0 : still + 1;
+                sizeAtAsk = size;
+                more(); asked++; lastAsk = now;
+            }
             sleepWait(1000);
         }
         synchronized (lock) { return slice(feed, from, n); }
@@ -962,6 +1012,10 @@ public final class TikTokBridge {
         }
         return null;
     }
+
+    /** Round 12 F7: the feed's own "more" asks while a request waits: at most this many, this far apart, stop after this many still. */
+    static final int MORE_ASKS = 8, MORE_STILL = 3;
+    static final long MORE_GAP_MS = 3000;
 
     // The feed's size at the last "more" ask on this page (-1: none yet since the page loaded). Hold lock.
     private int feedAtLastMore = -1;
@@ -1374,9 +1428,10 @@ public final class TikTokBridge {
             // Another creator: the old lines go at once (even while the page is busy), and the numbers start over.
             if (!user.equals(chatUser)) { chatLines.clear(); chatUser = user; chatEpoch++; chatPage = ""; }
             open = ("user:" + user).equals(page);
-            if (!open && (activeLists > 0 || manualBusy())) {
+            // Round 12 F5: nor a page that shows TikTok's check (the owner has to pass it there; a chat poll used to replace it).
+            if (!open && (activeLists > 0 || manualBusy() || captcha)) {
                 out.seq = chatSeq; out.epoch = chatEpoch; out.open = false;
-                out.state = manualBusy() ? "signin" : "busy";
+                out.state = manualBusy() ? "signin" : captcha ? "check" : "busy";
                 return new ArrayList<>();
             }
             if (!open) { chatLines.clear(); chatEpoch++; chatPage = ""; }   // a fresh page: fresh numbers
@@ -1507,6 +1562,8 @@ public final class TikTokBridge {
     // The page's last www.tiktok.com/api and webcast requests: their common parameters are used for the phone's own.
     private String apiTemplate = "", webcastTemplate = "";
     private final LinkedHashMap<String, String[]> apiReplies = new LinkedHashMap<>();   // id -> {http, text, how}
+    /** Round 12 F16: the ids an apiCall still waits for; a late answer (up to 3 million characters) is dropped, not kept. */
+    private final HashSet<String> apiPending = new HashSet<>();
     // The page's own chat and follow requests (seen by bridge.js's hooks): their last answers, and counters of those
     // answers and of the requests that started, so a step knows whether one came after it.
     private String chatSendAnswer, followAnswer;
@@ -1544,7 +1601,12 @@ public final class TikTokBridge {
                 if (u == null || u.user.isEmpty()) return;
                 synchronized (lock) {
                     Profile p = profiles.get(u.user.toLowerCase(java.util.Locale.ROOT));
+                    // Round 12 F9: TikTok answered the profile page under another name (a renamed account, a case or dot
+                    // difference): it is still the page this request opened, so it answers that request.
+                    if (p == null) p = askedProfile(page, profiles);
                     if (p == null) return;                      // a profile nobody asked for
+                    if (!page.equals("profile:" + u.user.toLowerCase(java.util.Locale.ROOT)))
+                        Diag.log("profile @" + page.substring(Math.min(8, page.length())) + " answered as @" + u.user);
                     p.user = u;
                     p.userAt = SystemClock.elapsedRealtime();
                     lock.notifyAll();
@@ -1601,6 +1663,20 @@ public final class TikTokBridge {
     }
 
     /** Which profile a posts answer belongs to: the one with this secUid, else the profile page that is open. Hold lock. */
+    /**
+     * Round 12 F9: the profile the open profile page was opened for, while its account is still unread (null otherwise).
+     * Pure on what it is given, so it is unit-tested. Hold {@code lock}.
+     */
+    static <P> P askedProfile(String page, Map<String, P> profiles, java.util.function.Predicate<P> unread) {
+        if (page == null || !page.startsWith("profile:")) return null;
+        P p = profiles.get(page.substring(8));
+        return p != null && unread.test(p) ? p : null;
+    }
+
+    private static Profile askedProfile(String page, Map<String, Profile> profiles) {
+        return askedProfile(page, profiles, p -> p.user == null);
+    }
+
     private Profile profileForItems(String secUid) {
         if (!secUid.isEmpty()) {
             for (Profile p : profiles.values()) if (p.user != null && secUid.equals(p.user.secUid)) return p;
@@ -1674,7 +1750,15 @@ public final class TikTokBridge {
                     for (TikTokWeb.Post p : kept.posts.values()) keepPost(p);
                     return answerOf(kept, out);
                 }
-                if (backoff.active(now)) { out.why = TikTokWeb.backoffWords(backoff.why(), backoff.leftMs(now)); out.backoff = true; return out; }
+                if (backoff.active(now)) {
+                    // Round 12 F6: a "too many" pause (no check in it) still lets the owner's own profile page open, at most
+                    // once per 20 s. Follows (fresh), more posts and the harvest stay paused.
+                    if (fresh || captcha || !TikTokWeb.Backoff.mayOpenPage(backoff.why(), backoff.checkSeen(), now, ownPageAt)) {
+                        out.why = TikTokWeb.backoffWords(backoff.why(), backoff.leftMs(now)); out.backoff = true; return out;
+                    }
+                    ownPageAt = now;
+                    Diag.log("profile page opened during a feed pause (" + backoff.why() + ")");
+                }
                 while (profiles.size() >= MAX_PROFILES) profiles.remove(profiles.keySet().iterator().next());
                 profiles.put(key, new Profile());
             }
@@ -1791,7 +1875,15 @@ public final class TikTokBridge {
                 boolean same = q.equalsIgnoreCase(usersQ);
                 if (from > 0 && same && usersFound.size() > from) return usersSlice(from, out);
                 long now = SystemClock.elapsedRealtime();
-                if (backoff.active(now)) { out.why = TikTokWeb.backoffWords(backoff.why(), backoff.leftMs(now)); return out; }
+                if (backoff.active(now)) {
+                    // Round 12 F6: the first accounts page (a page the owner asked for) may open during a "too many" pause
+                    // with no check in it, at most once per 20 s; later pages (TikTok's API) stay paused.
+                    if (from > 0 || captcha || !TikTokWeb.Backoff.mayOpenPage(backoff.why(), backoff.checkSeen(), now, ownPageAt)) {
+                        out.why = TikTokWeb.backoffWords(backoff.why(), backoff.leftMs(now)); return out;
+                    }
+                    ownPageAt = now;
+                    Diag.log("accounts page opened during a feed pause (" + backoff.why() + ")");
+                }
                 if (from == 0 || !same) {
                     usersQ = q;
                     usersFound.clear();
@@ -2100,7 +2192,9 @@ public final class TikTokBridge {
             long left = deadline - SystemClock.elapsedRealtime() - 3500;        // 3 s after it to look for it in the chat
             if (left < 2500) return "slow";
             String body = "room_id=" + Net.enc(room) + "&content=" + TikTokWeb.enc(text);
-            String[] a = apiCall("POST", TikTokWeb.chatUrl(common(true), room, text), body, false, Math.min(9000, left));
+            // Round 12 F8: signed (X-Bogus from TikTok's own signer on the page, when it has one; unsigned as before when
+            // not). Every other request the phone makes through the page is signed; the log's "token/signed" says which.
+            String[] a = apiCall("POST", TikTokWeb.chatUrl(common(true), room, text), body, true, Math.min(9000, left));
             res = a == null ? "unknown" : TikTokWeb.chatResult(parseInt(a[0]), a[1]);
             if (a != null && parseInt(a[0]) == 429) noteRefused("http:429", "chat");
             Diag.log("chat send (TikTok's chat request): " + res + (a == null ? " (no answer)" : " http " + a[0] + " " + a[2]));
@@ -2368,10 +2462,12 @@ public final class TikTokBridge {
      */
     private String[] apiCall(String method, String url, String body, boolean sign, long ms) {
         String id = "a" + ids.incrementAndGet();
+        synchronized (lock) { apiPending.add(id); }       // round 12 F16: only a waited-for answer is kept
         js("window.__tlApi && window.__tlApi(" + JSONObject.quote(id) + "," + JSONObject.quote(method) + "," + JSONObject.quote(url)
                 + "," + JSONObject.quote(body == null ? "" : body) + "," + sign + ")");
-        String[] a = waitFor(() -> apiReplies.get(id), ms);
-        synchronized (lock) { apiReplies.remove(id); }
+        String[] a;
+        try { a = waitFor(() -> apiReplies.get(id), ms); }
+        finally { synchronized (lock) { apiReplies.remove(id); apiPending.remove(id); } }
         return a;
     }
 
@@ -2399,6 +2495,32 @@ public final class TikTokBridge {
     // ---------------------------------------------------------------- the shared pause (see TikTokWeb.Backoff)
 
     private boolean backoffActive() { synchronized (lock) { return backoff.active(SystemClock.elapsedRealtime()); } }
+
+    /** Round 12: whether TikLive pauses its own asks now (the phone screen shows the "I passed the check" button then). */
+    public boolean pauseActive() { return backoffActive(); }
+
+    /** Round 12 F2: a check arms the pause once, when it first shows (a later scan of the same check does not). Pure. */
+    static boolean armCheck(boolean was, boolean cap) { return cap && !was; }
+
+    /**
+     * Round 12 F3: an "ok" scan counts as the owner having passed the check when the page is on the phone's screen, or
+     * when it is the same page the owner hid less than a minute ago (a plain change to another page does not). Pure.
+     */
+    static boolean ownerPassed(boolean onScreen, long sinceHidMs, String sawUrl, String url) {
+        if (onScreen) return true;
+        return sinceHidMs >= 0 && sinceHidMs < OWNER_PASS_MS && sawUrl != null && !sawUrl.isEmpty() && sawUrl.equals(url);
+    }
+
+    /**
+     * Round 12 F3: the owner pressed "I passed the check" on the phone: the pause ends now, the check flag is cleared and
+     * the page is looked at again (a check still there sets both again). A refusal soon after still doubles the pause.
+     */
+    public void passedCheck() {
+        synchronized (lock) { backoff.clear(SystemClock.elapsedRealtime()); lock.notifyAll(); }
+        captcha = false;
+        js("window.__tlScanPage && window.__tlScanPage()");
+        Diag.log("the owner said the check is passed: TikLive goes on");
+    }
 
     /** What the tablet is told while TikLive pauses its own asks; null when it does not. */
     String backoffText() {
@@ -2433,7 +2555,8 @@ public final class TikTokBridge {
         boolean lifted;
         synchronized (lock) {
             long now = SystemClock.elapsedRealtime();
-            lifted = backoff.active(now) && "check".equals(backoff.why());
+            // Round 12 F3: also a "too many" pause that a check came with (TikTok often answers 403 and shows a check).
+            lifted = backoff.active(now) && ("check".equals(backoff.why()) || backoff.checkSeen());
             if (lifted) backoff.clear(now);
         }
         if (lifted) Diag.log("TikTok's check was passed on the phone: TikLive goes on");
@@ -2623,12 +2746,14 @@ public final class TikTokBridge {
         public void state(String s, String url) {
             if (!trusted()) return;
             boolean cap = "captcha".equals(s);
-            if (cap != captcha) Diag.log(cap ? "TikTok is showing a check on " + shortUrl(url) : "page ok: " + shortUrl(url));
+            boolean was = captcha;
+            if (cap != was) Diag.log(cap ? "TikTok is showing a check on " + shortUrl(url) : "page ok: " + shortUrl(url));
             captcha = cap;
-            // A check: TikLive's own asks pause (so the account is not flagged). Passed by hand on the phone's screen:
-            // the owner is there and the page is fine, so they go on.
-            if (cap) noteRefused("check", "a page");
-            else if (onScreen || SystemClock.elapsedRealtime() - ownerSawAt < 5000) liftCheck();
+            // A check: TikLive's own asks pause (so the account is not flagged). Round 12 F2: once per check (each scan of
+            // the same check page used to make the pause longer again). Passed by hand on the phone's screen: the owner
+            // is there and the page is fine, so they go on (F3: within a minute of hiding that same page, not 5 s).
+            if (armCheck(was, cap)) noteRefused("check", "a page");
+            else if (!cap && ownerPassed(onScreen, SystemClock.elapsedRealtime() - ownerSawAt, ownerSawUrl, url)) liftCheck();
             synchronized (lock) {
                 if (state.startsWith("loading")) state = cap ? "check" : "ready";
                 else if (cap) state = "check";
@@ -2670,6 +2795,7 @@ public final class TikTokBridge {
         public void apiReply(String id, int status, String text, String how) {
             if (!trusted() || id == null) return;
             synchronized (lock) {
+                if (!apiPending.contains(id)) return;                  // round 12 F16: nobody waits for it any more
                 while (apiReplies.size() >= 8) apiReplies.remove(apiReplies.keySet().iterator().next());
                 apiReplies.put(id, new String[]{Integer.toString(status), text == null ? "" : text, how == null ? "" : how});
                 lock.notifyAll();
@@ -2703,6 +2829,7 @@ public final class TikTokBridge {
         @JavascriptInterface
         public void reply(String id, int status, String body) {
             if (!trusted()) return;
+            synchronized (lock) { replayCounts.merge(status, 1, Integer::sum); }
             if (status != 200) Diag.log("feed repeat answered " + status);
             // TikTok says "too many" or "forbidden": TikLive's own asks pause (the page itself still works).
             if (status == 403 || status == 429) noteRefused("http:" + status, "the feed repeat");

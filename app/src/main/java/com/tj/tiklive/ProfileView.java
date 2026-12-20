@@ -669,6 +669,10 @@ final class ProfileView extends FrameLayout {
             ExoPlayer.Builder b = new ExoPlayer.Builder(getContext());
             if (back > 0) b.setLoadControl(new DefaultLoadControl.Builder().setBackBuffer(back, true).build());
             player = b.build();
+            // Round 12 F14: as the live player does: a call or another app's sound pauses it, and so do unplugged headphones.
+            player.setHandleAudioBecomingNoisy(true);
+            player.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder().setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                    .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_MOVIE).build(), true);
             player.setVideoSurfaceView(surface);
             player.setVolume(prefs.muted() ? 0f : 1f);
             player.addListener(new Player.Listener() {
@@ -764,7 +768,8 @@ final class ProfileView extends FrameLayout {
             final String fe = err;
             main.post(() -> {
                 if (g != viewGen) { if (fb != null) fb.recycle(); return; }
-                if (fb == null) { vCount.setText((n + 1) + " / " + p.images.size() + "   (the phone could not fetch this picture" + (fe == null || fe.isEmpty() ? "" : ": " + fe) + ")"); return; }
+                // Round 12 F17: the previous picture goes too, so the failed one is never mistaken for it.
+                if (fb == null) { clearPhoto(); vCount.setText((n + 1) + " / " + p.images.size() + "   (the phone could not fetch this picture" + (fe == null || fe.isEmpty() ? "" : ": " + fe) + ")"); return; }
                 clearPhoto();
                 shownBitmap = fb;
                 photo.setImageBitmap(fb);

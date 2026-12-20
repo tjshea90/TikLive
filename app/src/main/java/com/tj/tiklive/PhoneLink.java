@@ -271,6 +271,8 @@ public final class PhoneLink {
             meta[3] = o.optBoolean("busy") ? "1" : "";
             meta[4] = o.optBoolean("fresh", true) ? "" : "kept";
         }
+        // Round 12 F27: "1" / "0" when the phone says whether it is signed in to TikTok ("" from an older phone).
+        if (meta != null && meta.length >= 6) meta[5] = o.has("signedIn") ? (o.optBoolean("signedIn") ? "1" : "0") : "";
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         JSONArray a = o.optJSONArray("rooms");
         List<Room> out = new ArrayList<>();

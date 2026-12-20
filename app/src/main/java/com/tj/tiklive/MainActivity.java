@@ -29,7 +29,7 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button toggle;
     private FrameLayout pageBox;
-    private Button pageBtn, battBtn, lockBtn, loginBtn, reloadBtn;
+    private Button pageBtn, battBtn, lockBtn, loginBtn, reloadBtn, passBtn;
     private TextView signText;                // under the sign-in button: what the sign-in page said (a block, a refusal)
     private String shownSignNote = "";
     private TextView helpText;
@@ -175,6 +175,18 @@ public final class MainActivity extends Activity {
         rlp.topMargin = Ui.dp(this, 6);
         col.addView(reloadBtn, rlp);
 
+        // Round 12 F3: shown while TikTok's check (or a pause it began) holds TikLive back: the owner passed it, go on now.
+        passBtn = Ui.button(this, "I passed the check: go on now", true);
+        passBtn.setVisibility(View.GONE);
+        passBtn.setOnClickListener(v -> {
+            TikTokBridge.get(this).passedCheck();
+            Toast.makeText(this, "TikLive goes on. If TikTok still shows the check, it pauses again.", Toast.LENGTH_LONG).show();
+            refresh();
+        });
+        LinearLayout.LayoutParams plp = wide();
+        plp.topMargin = Ui.dp(this, 6);
+        col.addView(passBtn, plp);
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         Button page = Ui.button(this, "Show TikTok page", false);
@@ -203,6 +215,14 @@ public final class MainActivity extends Activity {
         help.setPadding(0, Ui.dp(this, 14), 0, 0);
         col.addView(help);
         helpText = help;
+
+        // Round 12 F10: the switch for hiding this app's name from TikTok's page (applies when the helper page is next made).
+        android.widget.CheckBox hide = new android.widget.CheckBox(this);
+        hide.setText("Hide this app's name from TikTok's page (untested; applies when the helper page is next opened)");
+        hide.setTextColor(0xFF999999);
+        hide.setChecked(prefs.hideAppName());
+        hide.setOnCheckedChangeListener((b, on) -> prefs.setHideAppName(on));
+        col.addView(hide);
 
         controls = new ScrollView(this);
         controls.addView(col);
@@ -311,7 +331,8 @@ public final class MainActivity extends Activity {
     /** Every 5 s while the screen shows: texts are set only when they changed (no relayout otherwise). */
     private void refresh() {
         if (status == null) return;
-        setIfChanged(lockBtn, prefs.lockedKey().isEmpty() ? "Lock the helper to my tablet (optional)" : "Locked to your tablet: Unlock");
+        // Round 12 F24: the lock is what sending chat from the tablet needs (Pairing.needsLock), so it says so.
+        setIfChanged(lockBtn, prefs.lockedKey().isEmpty() ? "Lock the helper to my tablet (needed to send chat)" : "Locked to your tablet: Unlock");
         boolean on = HelperService.isRunning();
         TikTokBridge br = TikTokBridge.get(this);
         boolean signing = br.manualBusy();
@@ -324,12 +345,17 @@ public final class MainActivity extends Activity {
             signText.setVisibility(note.isEmpty() ? View.GONE : View.VISIBLE);
         }
         if (reloadBtn != null) reloadBtn.setVisibility(signing && !br.qrMode() ? View.VISIBLE : View.GONE);
+        if (passBtn != null) {
+            int vis = on && !signing && (br.captcha() || br.pauseActive()) ? View.VISIBLE : View.GONE;
+            if (passBtn.getVisibility() != vis) passBtn.setVisibility(vis);
+        }
         String s = on ? "On · " + HelperService.served.get() + " requests from the tablet"
                 + (HelperService.lastClient.isEmpty() ? "" : " (" + HelperService.lastClient + ")")
                 : "Off. The tablet can't find lives while this is off.";
         if (on && HelperService.isAsleep()) s += "\nAsleep: it wakes by itself when you open TikLive on the tablet.";
         if (on && HelperService.portBusy()) s += "\nPort " + HelperService.PORT + " is busy, so the tablet can't connect. Restart the phone.";
         if (on && br.captcha()) s += "\nTikTok wants a check: tap Show TikTok page.";
+        else if (on && br.pauseActive()) s += "\n" + br.backoffWords();
         if (signing) s += br.qrMode() ? "\nThe tablet shows a sign-in code: scan it with the TikTok app on this phone."
                 : "\nSign-in mode: the tablet waits until you press Done signing in.";
         s += signedIn ? "\nSigned in to TikTok on this phone." : "\nNot signed in to TikTok (only needed to send chat).";
@@ -349,7 +375,7 @@ public final class MainActivity extends Activity {
         prefs.setLockOffered();
         new AlertDialog.Builder(this)
                 .setTitle("Lock to your tablet?")
-                .setMessage("A tablet just used this phone. Lock the helper so only that tablet gets answers? (You can change this any time.)")
+                .setMessage("A tablet just used this phone. Lock the helper so only that tablet gets answers? Sending chat from the tablet needs this. (You can change this any time.)")
                 .setPositiveButton("Lock", (d, w) -> toggleLock())
                 .setNegativeButton("Not now", null).show();
     }
