@@ -171,6 +171,151 @@ final class Reco {
                 + (why == null || why.isEmpty() ? "the account could not be used" : why) + ".";
     }
 
+    // ---------------------------------------------------------------- round 15: is TikTok's own recommendation coming through?
+
+    /**
+     * Round 15 (study S1 R2 with supplement N3/C3): how well TikTok personalises the phone's feed, 0-100, with the reasons.
+     * Inputs (all from the phone's own measurements; "" / -1 / empty when not known, which costs nothing):
+     * {@code acct} account state; {@code nonPersonalized} / {@code userIsLogin} the page's own feed parameter values;
+     * {@code totalFollowed} / {@code mainFollowed} / {@code mainRooms} followed rooms seen in all channels and in the page's;
+     * {@code fypReads} live creators each For You page reading found (newest last); {@code popularity} the fresh pages'
+     * popularity-order values (newest last); {@code refused} a 403/429 pause or a check now.
+     * Returns {score, reasons} (reasons "" when healthy). Pure, unit-tested.
+     */
+    static Object[] health(String acct, String nonPersonalized, String userIsLogin, int totalFollowed, int mainFollowed, int mainRooms,
+                           List<Integer> fypReads, List<Double> popularity, boolean refused) {
+        List<String> why = new ArrayList<>();
+        if (OUT.equals(acct) || EXPIRED.equals(acct)) return new Object[]{0, OUT.equals(acct) ? "not signed in" : "the sign-in expired"};
+        int s = 100;
+        if ("true".equals(nonPersonalized) || "1".equals(nonPersonalized)) { s -= 40; why.add("TikTok marks the feed non-personalized"); }
+        if ("false".equals(userIsLogin) || "0".equals(userIsLogin)) { s -= 40; why.add("TikTok's feed says nobody is signed in"); }
+        if (totalFollowed > 0 && mainFollowed == 0 && mainRooms >= 50) { s -= 10; why.add("followed lives show only outside the main feed"); }
+        if (fypReads != null && fypReads.size() >= 3) {
+            int n = fypReads.size(), zeros = 0;
+            for (int i = n - 3; i < n; i++) if (fypReads.get(i) == 0) zeros++;
+            if (zeros == 3) { s -= 15; why.add("the For You page found no live creators 3 times"); }
+        }
+        if (popularity != null && popularity.size() >= 3) {
+            int n = popularity.size(), high = 0;
+            for (int i = n - 3; i < n; i++) if (popularity.get(i) > 0.7) high++;
+            if (high == 3) { s -= 20; why.add("the feed is just the most watched lives"); }
+        }
+        if (refused) { s -= 20; why.add("TikTok asked the phone to slow down or check"); }
+        return new Object[]{Math.max(0, s), String.join("; ", why)};
+    }
+
+    /** Browse modes (supplement N9): TikTok's picks lead; TikTok's and TikLive's are mixed; TikLive's own (backup). */
+    static final int MODE_ACCOUNT = 0, MODE_BLENDED = 1, MODE_BACKUP = 2;
+    static final String[] MODE_NAME = {"account", "blended", "backup"};
+    /** Health at or above this is "healthy"; below the second, backup-worthy. */
+    static final int HEALTHY = 60, POOR = 30;
+
+    /**
+     * Round 15 (N9): the next mode, with memory. {@code st} = {mode, downStreak, upStreak, modeBeforeGate (-1 none)}; it is
+     * updated in place and the new mode returned. A hard gate (not signed in, expired, a check, an empty list) goes to
+     * BACKUP at once and remembers the mode before it, which comes back at once when the gate clears. Otherwise a worse
+     * mode only after 2 sessions in a row below its threshold, a better one only after 3 healthy sessions in a row, one
+     * step at a time. Health -1 (an older phone): no change. Pure, unit-tested.
+     */
+    static int nextMode(int[] st, int health, boolean gate) {
+        if (gate) {
+            if (st[3] < 0 && st[0] != MODE_BACKUP) st[3] = st[0];
+            st[0] = MODE_BACKUP;
+            st[1] = 0; st[2] = 0;
+            return st[0];
+        }
+        if (st[3] >= 0) { st[0] = st[3]; st[3] = -1; st[1] = 0; st[2] = 0; }
+        if (health < 0) return st[0];
+        int want = health >= HEALTHY ? MODE_ACCOUNT : health >= POOR ? MODE_BLENDED : MODE_BACKUP;
+        if (want > st[0]) {                      // worse
+            st[2] = 0;
+            if (++st[1] >= 2) { st[0] = Math.min(MODE_BACKUP, st[0] + 1); st[1] = 0; }
+        } else if (want < st[0]) {               // better
+            st[1] = 0;
+            if (++st[2] >= 3) { st[0] = Math.max(MODE_ACCOUNT, st[0] - 1); st[2] = 0; }
+        } else { st[1] = 0; st[2] = 0; }
+        return st[0];
+    }
+
+    /**
+     * Round 15 (S1 R3 with C1/C2): Tj's own verdict. When TikLive's picks (✧) lead to good watches clearly more often than
+     * TikTok's (◉ ✦ ⟡ and the feed), with enough looks at both, TikTok's picks are not what he likes: a health penalty with
+     * its reason; else {0, ""}. Pure.
+     */
+    static Object[] outcomePenalty(double[] seen, double[] good) {
+        double accS = 0, accG = 0;
+        for (int i : new int[]{Events.SRC_FEED, Events.SRC_FOLLOW, Events.SRC_FYP, Events.SRC_RELATED}) { accS += seen[i]; accG += good[i]; }
+        double bakS = seen[Events.SRC_BACKUP], bakG = good[Events.SRC_BACKUP];
+        if (accS < 20 || bakS < 20) return new Object[]{0, ""};
+        double acc = (accG + 1) / (accS + 5), bak = (bakG + 1) / (bakS + 5);
+        if (bak - acc > 0.10) return new Object[]{15, String.format(java.util.Locale.US, "you like TikLive's picks more (%.0f%% vs %.0f%% good)", 100 * bak, 100 * acc)};
+        return new Object[]{0, ""};
+    }
+
+    /**
+     * Round 15 (S1 R3): fills the slots from groups by weight (each slot picks a non-empty group with chance ∝ its weight),
+     * keeping each group's own order. Deterministic for a given generator (the grid uses one seed per Browse session, so a
+     * redraw never reshuffles it). Pure.
+     */
+    static List<Room> interleave(List<List<Room>> groups, double[] weights, java.util.Random rng) {
+        List<Room> out = new ArrayList<>();
+        int[] at = new int[groups.size()];
+        while (true) {
+            double tot = 0;
+            for (int g = 0; g < groups.size(); g++) if (at[g] < groups.get(g).size()) tot += Math.max(1e-6, weights[g]);
+            if (tot <= 0) break;
+            double x = rng.nextDouble() * tot;
+            int pick = -1;
+            for (int g = 0; g < groups.size(); g++) {
+                if (at[g] >= groups.get(g).size()) continue;
+                x -= Math.max(1e-6, weights[g]);
+                pick = g;
+                if (x <= 0) break;
+            }
+            out.add(groups.get(pick).get(at[pick]++));
+        }
+        return out;
+    }
+
+    /**
+     * Round 15: the groups' weights for a mode, from Thompson samples of each source's good rate ({@code sample}: per group).
+     * ACCOUNT: TikTok's groups get at least 70 %, TikLive's (the last group) 10-30 %; BLENDED: every group at least 10 %.
+     * Normalised to 1. Pure.
+     */
+    static double[] blendWeights(int mode, double[] sample) {
+        int n = sample.length;
+        double[] w = sample.clone();
+        double tot = 0;
+        for (double x : w) tot += Math.max(1e-6, x);
+        for (int i = 0; i < n; i++) w[i] = Math.max(1e-6, w[i]) / tot;
+        if (mode == MODE_ACCOUNT && n >= 2) {
+            double bak = Math.max(0.10, Math.min(0.30, w[n - 1]));
+            double acc = 1 - w[n - 1];
+            for (int i = 0; i < n - 1; i++) w[i] = acc <= 0 ? (1 - bak) / (n - 1) : w[i] / acc * (1 - bak);
+            w[n - 1] = bak;
+        } else if (mode == MODE_BLENDED) {
+            for (int i = 0; i < n; i++) w[i] = Math.max(0.10, w[i]);
+            double t = 0;
+            for (double x : w) t += x;
+            for (int i = 0; i < n; i++) w[i] /= t;
+        }
+        return w;
+    }
+
+    /** Round 15: the line at the top of Browse for each mode, with the reason when TikTok's picks are not fully used. */
+    static String modeLine(int mode, String name, String why, boolean tuned) {
+        String n = cleanName(name).isEmpty() ? "" : " @" + cleanName(name);
+        if (mode == MODE_ACCOUNT) {
+            return "Source: your TikTok account" + n + " (◉ you follow · ✦ your For You page · ⟡ like what you watched · then TikTok's LIVE feed"
+                    + (tuned ? " ordered by what you watch; ✧ TikLive's own picks mixed in a little)" : " in TikTok's order)");
+        }
+        if (mode == MODE_BLENDED) {
+            return "Source: your TikTok account" + n + " mixed with TikLive's own picks (✧), because "
+                    + (why == null || why.isEmpty() ? "TikTok's picks look less personal lately" : why) + ".";
+        }
+        return sourceLine(SRC_BACKUP, name, why);
+    }
+
     // ---------------------------------------------------------------- the backup's searches
 
     /** Topic id prefix for the backup's searches: "p:" and up to {@link #MAX_PICK_WORDS} words, comma separated. */
@@ -190,6 +335,25 @@ final class Reco {
         return ok.isEmpty() ? null : PICKS + String.join(",", ok);
     }
 
+    /**
+     * Round 15: the terms /picks searches: the learned words (as {@link #picksTopic} keeps them) then TikTok's tags Tj
+     * watched well (N11; letters, digits and spaces, 2-30 long), at most 8, comma separated ("" when none).
+     */
+    static String pickTerms(List<String> words, List<String> tags) {
+        List<String> out = new ArrayList<>();
+        if (words != null) for (String w : words) {
+            String t = w == null ? "" : w.toLowerCase(Locale.ROOT).trim();
+            if (t.matches("[a-z0-9]{3,20}") && !out.contains(t)) out.add(t);
+            if (out.size() >= 5) break;
+        }
+        if (tags != null) for (String w : tags) {
+            String t = w == null ? "" : w.toLowerCase(Locale.ROOT).trim().replaceAll("\\s+", " ");
+            if (t.matches("[\\p{L}\\p{N} ]{2,30}") && !out.contains(t)) out.add(t);
+            if (out.size() >= 8) break;
+        }
+        return String.join(",", out);
+    }
+
     /** Whether an id is a backup search topic (safe to put in an address). */
     static boolean isPicks(String id) {
         return id != null && id.matches("p:[a-z0-9]{3,20}(,[a-z0-9]{3,20}){0," + (MAX_PICK_WORDS - 1) + "}");
@@ -205,13 +369,20 @@ final class Reco {
 
     // ---------------------------------------------------------------- the grid's "For you" order
 
-    /** Where a live goes in "For you": accounts Tj follows, then his For You page's lives, then the backup's picks, then the rest. */
+    /**
+     * Where a live goes in "For you": accounts Tj follows, his For You page's lives, round 15: lives TikTok showed beside
+     * what he watched (⟡), then the backup's picks, then the rest.
+     */
     static int rank(int pick, int follow) {
         if (pick == Room.PICK_FOLLOWING || follow > 0) return 0;
         if (pick == Room.PICK_FYP) return 1;
-        if (pick == Room.PICK_BACKUP) return 2;
-        return 3;
+        if (pick == Room.PICK_RELATED) return 2;
+        if (pick == Room.PICK_BACKUP) return 3;
+        return 4;
     }
+
+    /** The rank of TikLive's own picks (✧) and of the rest (Round 15: 3 and 4; they were 2 and 3). */
+    static final int RANK_BACKUP = 3, RANK_REST = 4;
 
     /** Keeps the first {@code max} entries of a user -> room map (the For You page's order), dropping the rest. */
     static <V> void keepFirst(LinkedHashMap<String, V> m, int max) {

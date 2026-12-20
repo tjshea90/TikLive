@@ -304,10 +304,42 @@ public final class PhoneLink {
             if (ca == null) meta[9] = null;
             else { StringBuilder b = new StringBuilder(); for (int i = 0; i < ca.length(); i++) b.append(i > 0 ? "," : "").append(ca.optString(i)); meta[9] = b.toString(); }
         }
+        // Round 15 (S1 R2): the phone's feed health 0-100 and why ("" from an older phone).
+        if (meta != null && meta.length >= 12) {
+            meta[10] = o.has("ph") ? Integer.toString(o.optInt("ph")) : "";
+            meta[11] = o.optString("phWhy", "");
+        }
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
+        return parseRooms(o);
+    }
+
+    /** The rooms of a phone answer ({"rooms": [...]}); damaged entries are skipped. */
+    static List<Room> parseRooms(JSONObject o) {
         JSONArray a = o.optJSONArray("rooms");
         List<Room> out = new ArrayList<>();
-        if (a != null) for (int i = 0; i < a.length(); i++) out.add(Room.fromJson(a.getJSONObject(i)));
+        if (a != null) for (int i = 0; i < a.length(); i++) { JSONObject j = a.optJSONObject(i); if (j != null) out.add(Room.fromJson(j)); }
         return out;
+    }
+
+    /** Round 15: a small POST (the taste profile for /taste); the answer's text. */
+    public String postText(String path, String body, int timeoutMs) throws Exception {
+        path = withOpen(path, openId);
+        String h = hostForRequest();
+        HttpURLConnection c = (HttpURLConnection) new URL(baseFor(h) + path).openConnection();
+        c.setConnectTimeout(3000);
+        c.setReadTimeout(timeoutMs);
+        c.setUseCaches(false);
+        c.setDoOutput(true);
+        c.setRequestMethod("POST");
+        c.setRequestProperty("X-TL-Key", prefs.tabletKey());
+        c.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+        byte[] b = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        c.setFixedLengthStreamingMode(b.length);
+        try {
+            try (java.io.OutputStream out = c.getOutputStream()) { out.write(b); }
+            try (InputStream in = c.getInputStream()) { return Net.readAll(in, 1 << 20); }
+        } finally {
+            c.disconnect();
+        }
     }
 }

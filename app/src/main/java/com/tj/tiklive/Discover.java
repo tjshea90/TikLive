@@ -194,6 +194,98 @@ final class Discover {
         return v == null || !("false".equals(v) || "0".equals(v));
     }
 
+    // ---------------------------------------------------------------- N2: several LIVE feed chains, one per channel
+
+    /**
+     * One LIVE feed "chain": the address TikTok's page used for a channel, where its next page starts, and how it went.
+     * The page's own channel is the main chain; other channels are started by the phone from the main chain's address with
+     * only channel_id changed (supplement N2; the channel numbers are UNPROVEN). Hold the bridge's lock.
+     */
+    static final class Chain {
+        final String ch;
+        String template = "";
+        final LinkedHashMap<String, String> cursor = new LinkedHashMap<>();
+        boolean hasMore = true, ours, stopped, main;
+        String lastSent = "", stopWhy = "";
+        long lastAskAt = -1_000_000, sentAt;
+        int asks, answers, rooms, added, emptyRun, staleRun, refused;
+        Chain(String ch, boolean ours) { this.ch = ch; this.ours = ours; }
+
+        /** A feed answer of this channel came in (its paging already taken). Stops a chain of ours that keeps giving nothing. */
+        void answered(int roomsIn) {
+            answers++;
+            rooms += Math.max(0, roomsIn);
+            emptyRun = roomsIn == 0 ? emptyRun + 1 : 0;
+            if (!main && asks > 0 && !stopped && emptyRun >= CHAIN_EMPTY_STOP) stop(emptyRun + " empty answers in a row");
+        }
+
+        /** How many of an answer's rooms were new to the list (0 of some: a "stale" answer). */
+        void fresh(int newRooms, int roomsIn) {
+            added += Math.max(0, newRooms);
+            if (roomsIn > 0) staleRun = newRooms > 0 ? 0 : staleRun + 1;
+            if (!main && asks > 0 && !stopped && staleRun >= CHAIN_STALE_STOP) stop(staleRun + " answers with nothing new");
+        }
+
+        /** TikTok answered one of this chain's asks with an HTTP error. */
+        void refusedBy(int http) {
+            if (http == 200 || http <= 0) return;
+            refused++;
+            if (!main && !stopped && refused >= CHAIN_REFUSED_STOP) stop("http " + http);
+        }
+
+        void stop(String why) { stopped = true; stopWhy = why; }
+
+        String text() {
+            return ch + (main ? " (the page's main)" : ours ? " (started by TikLive)" : " (the page's)") + ": " + asks + " asks, " + answers + " answers, " + rooms
+                    + " rooms, " + added + " new" + (hasMore ? "" : ", no more") + (stopped ? ", stopped: " + stopWhy : "");
+        }
+    }
+
+    static final int CHAIN_EMPTY_STOP = 3, CHAIN_STALE_STOP = 4, CHAIN_REFUSED_STOP = 2, MAX_EXTRA_CHAINS = 3;
+    /** An extra chain is asked at most this often (the page's own chain keeps its own pace). */
+    static final long CHAIN_GAP_MS = 6000;
+    /** Channels the phone tries beside the page's own: 87 recommended, 42 following, 1111006 gaming, 86 suggested (UNPROVEN). */
+    static final String[] EXTRA_CHANNELS = {"87", "42", "1111006", "86"};
+
+    private static final java.util.regex.Pattern CURSOR_KEY = java.util.regex.Pattern.compile("^(max_time|min_time|cursor|offset|next_cursor|next_offset)$");
+    private static final java.util.regex.Pattern SIGN_KEY = java.util.regex.Pattern.compile("^(X-Bogus|X-Gnarly|_signature|msToken|a_bogus)$");
+
+    /**
+     * The first address of another channel's chain: {@code template} (a feed address of the page) with channel_id set to
+     * {@code ch} and its cursor and signature taken out. Null when the template names no channel (nothing to change). Pure.
+     */
+    static String chainStart(String template, String ch) {
+        if (template == null || ch == null || !ch.matches("[0-9]{1,12}")) return null;
+        int q = template.indexOf('?');
+        if (q < 0) return null;
+        String base = template.substring(0, q), query = template.substring(q + 1);
+        int h = query.indexOf('#');
+        if (h >= 0) query = query.substring(0, h);
+        StringBuilder b = new StringBuilder(base);
+        boolean had = false;
+        char sep = '?';
+        for (String p : query.split("&")) {
+            if (p.isEmpty()) continue;
+            int e = p.indexOf('=');
+            String k = e >= 0 ? p.substring(0, e) : p;
+            if (k.isEmpty() || CURSOR_KEY.matcher(k).matches() || SIGN_KEY.matcher(k).matches()) continue;
+            if ("channel_id".equals(k)) { p = "channel_id=" + ch; had = true; }
+            b.append(sep).append(p);
+            sep = '&';
+        }
+        return had ? b.toString() : null;
+    }
+
+    /** The extra channels to start beside {@code have} (the ones known already), at most {@link #MAX_EXTRA_CHAINS} in all. Pure. */
+    static List<String> extraChannels(java.util.Collection<String> have, int oursAlready) {
+        List<String> out = new ArrayList<>();
+        for (String c : EXTRA_CHANNELS) {
+            if (oursAlready + out.size() >= MAX_EXTRA_CHAINS) break;
+            if (!have.contains(c)) out.add(c);
+        }
+        return out;
+    }
+
     // ---------------------------------------------------------------- the summary kept for /diag
 
     /** Keeps the newest {@code max} lines of a deque. */
@@ -204,7 +296,7 @@ final class Discover {
 
     /** What one feed channel did since the helper started (hold the Stats lock). */
     static final class Channel {
-        int requests, answers, rooms, fresh, followed, emptyAnswers;
+        int requests, replays, answers, rooms, fresh, followed, emptyAnswers;
         String params = "", hasMore = "?";
     }
 
@@ -221,10 +313,14 @@ final class Discover {
         private int channelSwitches;
 
         /** A feed request the page made. Returns the params line when it is new for its channel (log it), else null. */
-        synchronized String feedRequest(String url) {
+        synchronized String feedRequest(String url) { return feedRequest(url, false); }
+
+        /** {@code ours}: one of the phone's own replays (counted, but not as the page switching channel). */
+        synchronized String feedRequest(String url, boolean ours) {
             String ch = channelOf(url);
             Channel c = channels.computeIfAbsent(ch, k -> new Channel());
             c.requests++;
+            if (ours) { c.replays++; return null; }
             if (!lastReqChannel.isEmpty() && !lastReqChannel.equals(ch)) channelSwitches++;
             lastReqChannel = ch;
             String p = paramValues(url);
@@ -250,6 +346,26 @@ final class Discover {
             c.fresh += fresh;
             c.followed += followed;
         }
+
+        /** A parameter's value in the page's last own feed address ("" when not seen). For the health score. */
+        synchronized String pageParam(String name) {
+            Channel c = channels.get(lastReqChannel);
+            if (c == null) return "";
+            for (String kv : c.params.split(" ")) if (kv.startsWith(name + "=")) return kv.substring(name.length() + 1);
+            return "";
+        }
+
+        /** Rooms and followed rooms of the page's own (main) channel. */
+        synchronized int[] mainRoomsFollowed() {
+            Channel c = channels.get(lastReqChannel);
+            return c == null ? new int[]{0, 0} : new int[]{c.rooms, c.followed};
+        }
+
+        private final ArrayDeque<Integer> fypCreators = new ArrayDeque<>();
+
+        /** The For You page's last readings: how many live creators each found (newest last, at most 5). */
+        synchronized void fypRead(int creators) { fypCreators.addLast(creators); while (fypCreators.size() > 5) fypCreators.removeFirst(); }
+        synchronized List<Integer> fypReads() { return new ArrayList<>(fypCreators); }
 
         /** Followed rooms seen in the LIVE feed so far (all channels): for the health score. */
         synchronized int followedSeen() {
@@ -287,7 +403,7 @@ final class Discover {
                 b.append("  feed channels").append(channelSwitches > 0 ? " (the page switched channel " + channelSwitches + " times)" : "").append(":\n");
                 for (Map.Entry<String, Channel> e : channels.entrySet()) {
                     Channel c = e.getValue();
-                    b.append("    ").append(e.getKey()).append(": ").append(c.requests).append(" asks, ").append(c.answers)
+                    b.append("    ").append(e.getKey()).append(": ").append(c.requests).append(" asks (").append(c.replays).append(" by TikLive), ").append(c.answers)
                             .append(" answers, ").append(c.rooms).append(" rooms (")
                             .append(c.answers == 0 ? "-" : String.format(Locale.US, "%.1f", c.rooms / (double) c.answers)).append(" a page, ")
                             .append(c.fresh).append(" new, ").append(c.followed).append(" followed, ").append(c.emptyAnswers)

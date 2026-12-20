@@ -447,6 +447,9 @@ final class BrowseView extends LinearLayout {
 
     void setTaste(Taste t) { taste = t; }
 
+    private Model model;                          // round 15: the learned model (set by the activity)
+    void setModel(Model m) { model = m; }
+
     /** Round 13: which source "For you" uses ({@code account}: the account leads in TikTok's order) and the line saying so. */
     void setSource(boolean account, String line) {
         String l = line == null ? "" : line;
@@ -457,6 +460,21 @@ final class BrowseView extends LinearLayout {
     }
 
     boolean accountSource() { return accountSource; }
+
+    // Round 15 (S1 R3, N9): the mode and the blend of TikTok's picks with TikLive's (✧), fixed for one Browse session.
+    private int mode = Reco.MODE_ACCOUNT;
+    private double[] blend;                       // weights of ✦ For You page, ⟡ like this, ✧ TikLive (null: no blending)
+    private long blendSeed;
+
+    /** The mode and this session's blend weights (from the sources' Thompson samples); redraws keep one order. */
+    void setBlend(int mode, double[] weights, long seed) {
+        this.mode = mode;
+        blend = weights;
+        blendSeed = seed;
+        rebuild();
+    }
+
+    int mode() { return mode; }
     String sourceLine() { return sourceLine; }
 
     /**
@@ -725,7 +743,12 @@ final class BrowseView extends LinearLayout {
                 // Round 14 F24 (Tj: lists that "fill with live feed types that I am interested in"): with the account too,
                 // when "tune" is on (default): the stable sort only re-orders lives among equals of the account's bands
                 // below; ◉ follows and ✦ For You page stay on top.
-                if (taste != null && !taste.isEmpty() && (!accountSource || prefs.tuneForYou())) {
+                // Round 15 (N8): the learned model, once it has a few examples (with variety and a little exploration);
+                // until then the round-12 order by watched creators and their words.
+                // Nothing watched yet (Taste empty): the model's day-one seeds (GTA 6, cats, women, smaller streamers) order it.
+                if (model != null && (model.trained() || taste == null || taste.isEmpty()) && (!accountSource || prefs.tuneForYou())) {
+                    model.sort(l, this::markFor, Model.hourNow(), android.os.SystemClock.elapsedRealtime(), Model.today());
+                } else if (taste != null && !taste.isEmpty() && (!accountSource || prefs.tuneForYou())) {
                     List<String> favTitles = new ArrayList<>();
                     for (Room r : favRooms.values()) favTitles.add(r.title);
                     taste.sort(l, taste.topWords(5, favTitles));
@@ -734,8 +757,25 @@ final class BrowseView extends LinearLayout {
                     java.util.IdentityHashMap<Room, Integer> rk = new java.util.IdentityHashMap<>();
                     // The backup's own picks (✧) are not a group of their own: they mix with the rest by what was learned
                     // (review: a search hit must not go above the creators Tj watched most).
-                    for (Room r : l) { int k = Reco.rank(pickOf(r), r.follow); rk.put(r, !accountSource && k == 2 ? 3 : k); }
+                    for (Room r : l) { int k = Reco.rank(pickOf(r), r.follow); rk.put(r, !accountSource && k == Reco.RANK_BACKUP ? Reco.RANK_REST : k); }
                     Collections.sort(l, (a, b) -> Integer.compare(rk.get(a), rk.get(b)));
+                    // Round 15 (S1 R3): with the account (or blended), the lives below ◉ come from ✦, ⟡ and ✧ in turn, by
+                    // weights learned from what Tj watched well from each (one draw per Browse session: no reshuffle).
+                    if (accountSource && blend != null) {
+                        List<Room> fol = new ArrayList<>(), rest = new ArrayList<>();
+                        List<List<Room>> groups = new ArrayList<>();
+                        for (int g = 0; g < 3; g++) groups.add(new ArrayList<>());
+                        for (Room r : l) {
+                            int k = rk.get(r);
+                            if (k == 0) fol.add(r);
+                            else if (k >= 1 && k <= Reco.RANK_BACKUP) groups.get(k - 1).add(r);
+                            else rest.add(r);
+                        }
+                        l.clear();
+                        l.addAll(fol);
+                        l.addAll(Reco.interleave(groups, blend, new java.util.Random(blendSeed)));
+                        l.addAll(rest);
+                    }
                 }
                 break;
             }
@@ -814,9 +854,9 @@ final class BrowseView extends LinearLayout {
     }
 
     /** Round 13: the corner mark of a pick, by {@link Reco#rank}. */
-    static final String[] PICK_GLYPH = {"◉", "✦", "✧"};
-    private static final int[] PICK_COLOR = {0xFF4FC3F7, 0xFFCE93D8, 0xFFB0BEC5};
-    private static final String[] PICK_SAYS = {"An account you follow", "From your For You page", "Picked by TikLive"};
+    static final String[] PICK_GLYPH = {"◉", "✦", "⟡", "✧"};
+    private static final int[] PICK_COLOR = {0xFF4FC3F7, 0xFFCE93D8, 0xFF80CBC4, 0xFFB0BEC5};
+    private static final String[] PICK_SAYS = {"An account you follow", "From your For You page", "Like what you watched", "Picked by TikLive"};
 
     // ---------------------------------------------------------------- one card
 
@@ -882,7 +922,7 @@ final class BrowseView extends LinearLayout {
                 star.setText("★"); star.setTextColor(0xFFFFD54F); star.setContentDescription("Favorite"); star.setVisibility(View.VISIBLE);
             } else {
                 int rank = Reco.rank(pickOf(r), r.follow);
-                if (rank < 3) {
+                if (rank < PICK_GLYPH.length) {
                     star.setText(PICK_GLYPH[rank]); star.setTextColor(PICK_COLOR[rank]); star.setContentDescription(PICK_SAYS[rank]);
                     star.setVisibility(View.VISIBLE);
                 } else star.setVisibility(View.GONE);

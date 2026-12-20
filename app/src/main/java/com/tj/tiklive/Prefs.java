@@ -345,6 +345,24 @@ public final class Prefs {
     public boolean learnOnTikTok() { return p.getBoolean("learnOnTikTok", true); }
     public void setLearnOnTikTok(boolean on) { p.edit().putBoolean("learnOnTikTok", on).apply(); }
 
+    /** Round 15: TikLive's learned model (Model.save) and its named tags/words (Model.saveNamed), "" when none yet. */
+    public String model() { return p.getString("model", ""); }
+    public String modelNamed() { return p.getString("modelNamed", ""); }
+    /** Round 15 (N9): Browse's mode memory {mode, downStreak, upStreak, modeBeforeGate}; {0,0,0,-1} when none. */
+    public int[] modeState() {
+        int[] st = {Reco.MODE_ACCOUNT, 0, 0, -1};
+        String[] f = p.getString("modeState", "").split(",");
+        if (f.length == 4) try { for (int i = 0; i < 4; i++) st[i] = Integer.parseInt(f[i].trim()); } catch (NumberFormatException e) { return new int[]{0, 0, 0, -1}; }
+        if (st[0] < 0 || st[0] > 2 || st[3] < -1 || st[3] > 2) return new int[]{0, 0, 0, -1};
+        return st;
+    }
+    public void setModeState(int[] st) { p.edit().putString("modeState", st[0] + "," + st[1] + "," + st[2] + "," + st[3]).apply(); }
+
+    /** Round 15, phone helper: the model the tablet last sent (/taste), kept apart from a player's own. */
+    public String phoneModel() { return p.getString("phoneModel", ""); }
+    public void setPhoneModel(String m) { p.edit().putString("phoneModel", m == null ? "" : m).apply(); }
+    public void setModel(String m, String named) { p.edit().putString("model", m == null ? "" : m).putString("modelNamed", named == null ? "" : named).apply(); }
+
     /** Round 15: per-source looks and good watches (Events.Sources.save), "" when nothing yet. */
     public String srcStats() { return p.getString("srcStats", ""); }
     public void setSrcStats(String s) { p.edit().putString("srcStats", s == null ? "" : s).apply(); }

@@ -115,6 +115,10 @@ final class Taste {
         return 3 * k;
     }
 
+    /** Round 15: each creator's seconds and words (the new model's head start). */
+    interface Each { void take(String user, long seconds, java.util.Set<String> words); }
+    void each(Each e) { for (Map.Entry<String, Entry> m : map.entrySet()) e.take(m.getKey(), m.getValue().seconds, m.getValue().words.keySet()); }
+
     long seconds(String user) {
         Entry e = user == null ? null : map.get(user.toLowerCase(Locale.ROOT));
         return e == null ? 0 : e.seconds;

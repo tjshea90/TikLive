@@ -101,6 +101,16 @@ public final class TikTokBridge {
 
     /** Browse "All" orders: as TikTok served them, most viewers first, fewest viewers first. */
     static final int SORT_NONE = 0, SORT_MOST = 1, SORT_FEWEST = 2;
+    /** Round 15 (supplement N1): "For you" ranked on the phone over every live it holds, with Tj's model (/taste). */
+    static final int SORT_FORYOU = 3;
+
+    /** Round 15 (N1): Tj's model as the tablet last sent it (null: none yet; SORT_FORYOU keeps TikTok's order then). */
+    private static volatile Model phoneModel;
+    private static volatile int phoneModelHour = -1;
+
+    /** Round 15: a new model from the tablet (/taste); null clears it. */
+    static void setPhoneModel(Model m) { phoneModel = m; }
+    static boolean hasPhoneModel() { return phoneModel != null; }
 
     private static TikTokBridge instance;
 
@@ -122,11 +132,16 @@ public final class TikTokBridge {
     private long lastUse;
     private volatile String state = "idle";
     private volatile boolean captcha;
-    private String lastFeedUrl = "";
-    // Where the LIVE feed's next page starts, from TikTok's own last feed answer (bridge.js feedPage).
-    private final LinkedHashMap<String, String> feedCursor = new LinkedHashMap<>();
-    private boolean feedHasMore = true;
-    private String lastReplay = "";
+    /**
+     * Round 15 (supplement N2, fixes C4): the LIVE feed's chains, one per channel_id. Each keeps the address TikTok's page
+     * used for that channel and where its next page starts (from that channel's own answers), so a cursor of one channel
+     * never goes into another channel's address. The page's first channel is the main chain (replayed as before); up to
+     * three other channels are replayed beside it, one ask at a time. Hold {@code lock}.
+     */
+    private final LinkedHashMap<String, Discover.Chain> chains = new LinkedHashMap<>();
+    private String mainCh = "";
+    private boolean extrasMade;
+    private final LinkedHashMap<String, String> replayCh = new LinkedHashMap<>();     // replay id -> its channel
     private String lastNote = "";
     private int job;                   // bumped by every request that opens a page: an older request sees it and ends
     private int activeLists;           // list requests running now (chat never takes the page from them)
@@ -169,7 +184,31 @@ public final class TikTokBridge {
     public boolean captcha() { return captcha; }
 
     /** Round 12 F30: TikTok's last feed answer said it has more (false: this look at the LIVE feed is used up). */
-    public boolean feedHasMore() { synchronized (lock) { return feedHasMore; } }
+    public boolean feedHasMore() { synchronized (lock) { return anyMore(); } }
+
+    /** Round 15: a chain for a channel (made when new). Hold {@code lock}. */
+    private Discover.Chain chain(String ch, boolean ours) {
+        Discover.Chain c = chains.get(ch);
+        if (c == null) { c = new Discover.Chain(ch, ours); chains.put(ch, c); }
+        return c;
+    }
+
+    /** Round 15: whether the LIVE feed may have more: the main chain says so, or a running extra chain does. Hold {@code lock}. */
+    private boolean anyMore() {
+        Discover.Chain m = mainCh.isEmpty() ? null : chains.get(mainCh);
+        if (m == null || m.hasMore) return true;
+        for (Discover.Chain c : chains.values()) if (c != m && !c.stopped && c.hasMore && !c.template.isEmpty()) return true;
+        return false;
+    }
+
+    /** Round 15: the chains in words (for /diag and the discovery summary). */
+    public String chainsText() {
+        synchronized (lock) {
+            StringBuilder b = new StringBuilder();
+            for (Discover.Chain c : chains.values()) b.append(b.length() == 0 ? "" : "; ").append(c.text());
+            return b.length() == 0 ? "none yet" : b.toString();
+        }
+    }
 
     // Round 12 F31: how TikTok answered the feed replays since the last summary (status -> count). Hold lock.
     private final java.util.TreeMap<Integer, Integer> replayCounts = new java.util.TreeMap<>();
@@ -828,6 +867,7 @@ public final class TikTokBridge {
                     // Round 13 (review M5): TikTok's own order is the order of the FRESH page (its algorithm's for the account);
                     // lives only kept from earlier looks follow it (they kept their old places in the map).
                     if (sort == SORT_NONE) freshFirst(snap, t0);
+                    if (sort == SORT_FORYOU) Diag.log("for you ranked: " + snap.size() + " lives with the model (" + (phoneModel == null ? "none: TikTok's order" : phoneModel.examples + " examples") + ")");
                     if (lastWhy().isEmpty() && !snap.isEmpty()) { firstSort = sort; firstAt = t0; }
                     // Round 15 (supplement N3): how closely TikTok's own order of this fresh page follows viewer counts.
                     List<Long> v = new ArrayList<>();
@@ -903,7 +943,7 @@ public final class TikTokBridge {
             if (!"live".equals(page)) return "taken";
             if (captcha) return "check";
             if (feed.size() >= MAX_FEED) return "full";
-            if (!feedHasMore) return "end";
+            if (!anyMore()) return "end";
             if (activeLists > 0 || state.startsWith("loading")) return "wait";
             lastUse = SystemClock.elapsedRealtime();      // the page is in use: it must not idle out meanwhile
         }
@@ -926,6 +966,21 @@ public final class TikTokBridge {
     static void sortRooms(List<Room> l, int sort) {
         if (sort == SORT_MOST) Collections.sort(l, Room.BY_VIEWERS);           // stable: ties keep the order seen
         else if (sort == SORT_FEWEST) Collections.sort(l, Room.BY_FEWEST);
+        else if (sort == SORT_FORYOU) sortForYou(l, phoneModel, Model.hourNow());
+    }
+
+    /**
+     * Round 15 (N1): followed lives first (TikTok's order among them), then the rest by Tj's model (variety and a little
+     * exploration included). No model: as TikTok gave them. Callers hold the bridge's lock (the model is used by one thread).
+     */
+    static void sortForYou(List<Room> l, Model m, int hourOfDay) {
+        if (m == null || l.size() < 2) return;
+        List<Room> fol = new ArrayList<>(), rest = new ArrayList<>();
+        for (Room r : l) (r.follow > 0 || r.pick == Room.PICK_FOLLOWING ? fol : rest).add(r);
+        synchronized (m) { m.sort(rest, null, hourOfDay, SystemClock.elapsedRealtime(), Model.today()); }
+        l.clear();
+        l.addAll(fol);
+        l.addAll(rest);
     }
 
     private static List<Room> liveOnly(Iterable<Room> rooms) {
@@ -950,9 +1005,11 @@ public final class TikTokBridge {
                 // and open the LIVE page again, so the list is today's and does not grow for as long as the helper runs.
                 if (keep) prune(feed, start); else feed.clear();
                 page = "";
-                feedCursor.clear();
-                feedHasMore = true;
-                lastReplay = "";
+                if (!chains.isEmpty()) Discover.STATS.set("feed chains (last look)", chainsTextLocked());
+                chains.clear();                       // round 15: a new look: every channel starts again from the page
+                mainCh = "";
+                extrasMade = false;
+                replayCh.clear();
             } else if (feed.size() >= from + n) {
                 return slice(feed, from, n);            // already kept: no page load just to hand them out
             }
@@ -976,7 +1033,7 @@ public final class TikTokBridge {
                 if (have > 0 && still >= MORE_STILL) break;
                 // Round 14 F13: TikTok said its feed has no more for this look, and two asks brought nothing: stop waiting
                 // (about 6-9 s instead of the full 26 s for an empty page; the tablet's dry-end look takes over).
-                if (feedDone(feedHasMore, still)) break;
+                if (feedDone(anyMore(), still)) break;
                 ready = "live".equals(page) && !state.startsWith("loading");
                 cap = captcha;
                 size = feed.size();
@@ -1085,7 +1142,6 @@ public final class TikTokBridge {
 
     /** Review F7: a replay sent this recently whose answer (with the next cursor) has not come back is still on its way. */
     static final long REPLAY_IN_FLIGHT_MS = 6000;
-    private long lastReplayAt;       // when lastReplay was sent (elapsedRealtime). Hold lock.
 
     /** Whether the "more" ask moves the LIVE page: never while a replay is still on its way (review F7). Pure, unit-tested. */
     static boolean moreSwitches(boolean replay, boolean grew, boolean replayInFlight) {
@@ -1093,25 +1149,84 @@ public final class TikTokBridge {
     }
 
     private void more() {
-        String next = null;
+        String next = null, extra = null, extraCh = null, nextCh = null;
         boolean grew, inFlight = false;
+        List<String> started = null;
         synchronized (lock) {
             long now = SystemClock.elapsedRealtime();
             int size = feed.size();
             grew = size > feedAtLastMore;
             feedAtLastMore = size;
+            Discover.Chain m = mainCh.isEmpty() ? null : chains.get(mainCh);
             // TikTok said no a moment ago: no replay (the page may still scroll).
-            if (!backoff.active(now) && !lastFeedUrl.isEmpty() && feedHasMore) {
-                String nx = nextFeedUrl(lastFeedUrl, feedCursor);
+            if (!backoff.active(now) && m != null && !m.template.isEmpty() && m.hasMore) {
+                String nx = nextFeedUrl(m.template, m.cursor);
                 // The same address again would only bring the same lives back: wait for a new cursor from TikTok.
-                if (!nx.equals(lastReplay)) { next = nx; lastReplay = nx; lastReplayAt = now; }
-                else inFlight = now - lastReplayAt < REPLAY_IN_FLIGHT_MS;
+                if (!nx.equals(m.lastSent)) { next = nx; nextCh = m.ch; m.lastSent = nx; m.sentAt = now; m.asks++; m.lastAskAt = now; }
+                else inFlight = now - m.sentAt < REPLAY_IN_FLIGHT_MS;
+            }
+            // Round 15 (supplement N2): beside the page's own channel, the other LIVE channels (recommended, following,
+            // gaming, suggested: UNPROVEN numbers), started from the page's own address with only channel_id changed.
+            // One of them per ask, each at most every 6 s; one that keeps answering empty, stale or refused stops.
+            if (!backoff.active(now) && m != null && !m.template.isEmpty()) {
+                if (!extrasMade) {
+                    extrasMade = true;
+                    int ours = 0;
+                    for (Discover.Chain c : chains.values()) if (c.ours) ours++;
+                    for (String ch : Discover.extraChannels(chains.keySet(), ours)) {
+                        String st = Discover.chainStart(m.template, ch);
+                        if (st == null) break;                       // the page's address names no channel: nothing to change
+                        Discover.Chain c = chain(ch, true);
+                        c.template = st;
+                        if (started == null) started = new ArrayList<>();
+                        started.add(ch);
+                    }
+                }
+                Discover.Chain pick = null;
+                for (Discover.Chain c : chains.values()) {
+                    if (c == m || c.stopped || !c.hasMore || c.template.isEmpty() || now - c.lastAskAt < Discover.CHAIN_GAP_MS) continue;
+                    if (pick == null || c.lastAskAt < pick.lastAskAt) pick = c;
+                }
+                if (pick != null) {
+                    pick.lastAskAt = now;
+                    String nx = nextFeedUrl(pick.template, pick.cursor);
+                    if (!nx.equals(pick.lastSent) || now - pick.sentAt > 30_000) {     // an answer that never came: once more after 30 s
+                        extra = nx; extraCh = pick.ch; pick.lastSent = nx; pick.sentAt = now; pick.asks++;
+                    }
+                }
             }
         }
+        if (started != null) Diag.log("feed chains started beside the page's channel " + mainCh + ": " + started);
         js("window.__tlMore && window.__tlMore(" + (moreSwitches(next != null, grew, inFlight) ? "1" : "0") + ")");
-        if (next == null) return;
+        if (next != null) replay(next, nextCh);
+        if (extra != null) replay(extra, extraCh);
+    }
+
+    /** One feed replay through the page's own XMLHttpRequest (the page adds what it adds); its answer comes back as page data. */
+    private void replay(String url, String ch) {
         String id = Integer.toString(ids.incrementAndGet());
-        js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(next) + ")");
+        synchronized (lock) {
+            replayCh.put(id, ch);
+            while (replayCh.size() > 32) evictFirst(replayCh);
+        }
+        js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(url) + ")");
+    }
+
+    private static <V> void evictFirst(LinkedHashMap<String, V> m) {
+        java.util.Iterator<String> it = m.keySet().iterator();
+        if (it.hasNext()) { it.next(); it.remove(); }
+    }
+
+    /** Whether an address is one of the phone's own replays (the last one sent on any chain). Hold {@code lock}. */
+    private boolean isOurReplay(String abs) {
+        for (Discover.Chain c : chains.values()) if (abs.equals(c.lastSent)) return true;
+        return false;
+    }
+
+    private String chainsTextLocked() {
+        StringBuilder b = new StringBuilder();
+        for (Discover.Chain c : chains.values()) b.append(b.length() == 0 ? "" : "; ").append(c.text());
+        return b.toString();
     }
 
     private static final Pattern SIGNATURE = Pattern.compile("^(X-Bogus|X-Gnarly|_signature|msToken)$");
@@ -1242,6 +1357,25 @@ public final class TikTokBridge {
                 return sub(pool.snap, from, n);
             } else if (pool.rooms.size() >= from + n) {
                 return slice(pool.rooms, from, n);
+            }
+        }
+        // Round 15 (study R5): a first page tries TikTok's live search as calls in the open page first (signed, several
+        // words at once, about a second each, no search page loads). Enough lives from them: no page is walked this time.
+        if (from == 0 && searchApiUsable()) {
+            long apiMs = Math.min(waitMs - 6000, 14_000);
+            List<Room> api = apiMs >= 4000 ? searchApi(Topics.words(id), apiMs) : new ArrayList<>();
+            synchronized (lock) {
+                long now = SystemClock.elapsedRealtime();
+                for (Room r : api) {
+                    Room old = pool.rooms.get(r.key());
+                    if (old == null) { if (pool.rooms.size() >= MAX_LIST) evictOldest(pool.rooms); pool.rooms.put(r.key(), r); }
+                    else pool.rooms.put(r.key(), merge(old, r));
+                }
+                if (!api.isEmpty()) { pool.lastAdd = now; searchDeadUntil.remove(id); }
+                if (pool.rooms.size() >= Math.min(n, 12)) {
+                    Diag.log("topic " + id + ": " + pool.rooms.size() + " lives from search calls, no search pages opened");
+                    return slice(pool.rooms, from, n);
+                }
             }
         }
         int my = jobNow();
@@ -1381,6 +1515,7 @@ public final class TikTokBridge {
      * Browse is not empty right after waking), everything else is dropped; the next request fills it again.
      */
     public void sleepTrim() {
+        saveCatalog(true);                       // round 15: what the catalog learned goes to disk before the rest
         synchronized (lock) {
             found.clear();
             searchFound.clear();
@@ -1396,6 +1531,7 @@ public final class TikTokBridge {
             usersQ = "";
             apiReplies.clear();
             fypFound.clear();                    // round 13 (fypRooms stays: a list asked again within 10 minutes answers from it)
+            related.clear();                     // round 15
             fypCand.clear();
             firstAt = -1;               // round 11: a new browsing session starts with a fresh list (no re-sort of old ones)
             int extra = feed.size() - 200;
@@ -1575,7 +1711,7 @@ public final class TikTokBridge {
             }
             b.append("search empty for: ").append(searchDeadUntil.keySet()).append(", state ").append(state).append(", check ").append(captcha)
                     .append(", sign-in mode ").append(manualBusy()).append('\n');
-            b.append("feed paging: ").append(feedCursor).append(feedHasMore ? "" : " (no more)").append('\n');
+            b.append("feed chains: ").append(chainsTextLocked()).append(anyMore() ? "" : " (no more)").append('\n');
             b.append("feed address names: ").append(feedParams);
             return b.toString();
         }
@@ -2707,6 +2843,28 @@ public final class TikTokBridge {
     static final long ACCOUNT_FRESH_MS = 15 * 60_000L, ACCOUNT_ASK_GAP_MS = 60_000L;
     /** The For You page is read at most this often; a list asked again sooner answers from the last reading. */
     static final long FYP_FRESH_MS = 10 * 60_000L;
+    /** Round 15 (N10): the For You page's slow pace, when it keeps finding (almost) no live creators. */
+    static final long FYP_SLOW_MS = 45 * 60_000L;
+    private volatile boolean fypSlow;
+
+    /** Round 15 (N10): 4 of the last 5 readings found at most one live creator. Pure, unit-tested. */
+    static boolean fypLow(List<Integer> reads) {
+        if (reads == null || reads.size() < 5) return false;
+        int low = 0;
+        for (int i = reads.size() - 5; i < reads.size(); i++) if (reads.get(i) <= 1) low++;
+        return low >= 4;
+    }
+
+    /**
+     * Round 15 (S1 R2 + supplement N3): how well TikTok personalises the phone's feed, 0-100, and why (Reco.health).
+     */
+    public Object[] health() {
+        int[] mf = Discover.STATS.mainRoomsFollowed();
+        return Reco.health(accountState(), Discover.STATS.pageParam("is_non_personalized"), Discover.STATS.pageParam("user_is_login"),
+                Discover.STATS.followedSeen(), mf[1], mf[0], Discover.STATS.fypReads(), Discover.STATS.popularityValues(),
+                backoffActive() || captcha);
+    }
+
     /** At most this many For You lives are looked up per reading (each is one plain room lookup). */
     static final int FYP_MAX = 20;
     static final int FYP_ASKS = 6;
@@ -2820,6 +2978,8 @@ public final class TikTokBridge {
         long t0 = SystemClock.elapsedRealtime();
         synchronized (lock) {
             if (!force && fypAt >= 0 && t0 - fypAt < FYP_FRESH_MS) return new ArrayList<>(fypRooms);
+            // Round 15 (N10): even when asked again (force), a page that finds almost nothing is read at most every 45 min.
+            if (fypSlow && fypAt >= 0 && t0 - fypAt < FYP_SLOW_MS) return new ArrayList<>(fypRooms);
         }
         if (!signedIn()) { fypWhy = "the phone is not signed in to TikTok"; return new ArrayList<>(); }
         if (manualBusy()) { fypWhy = "the phone's TikTok page is open for sign-in"; return new ArrayList<>(); }
@@ -2916,6 +3076,14 @@ public final class TikTokBridge {
         }
         Diag.log("for you page: " + items + " videos read, " + cand.size() + " creators said live, " + out.size() + " lives found in "
                 + (SystemClock.elapsedRealtime() - t0) + " ms" + (why.isEmpty() ? "" : " (" + why + ")"));
+        if (!check && !taken) {
+            Discover.STATS.fypRead(cand.size());
+            // Round 15 (supplement N10): a For You page that finds (almost) no live creators most times is read less often:
+            // it takes the phone's only page for half a minute. It comes back to every 10 minutes when it finds them again.
+            boolean low = fypLow(Discover.STATS.fypReads());
+            if (low != fypSlow) { fypSlow = low; Diag.log(low ? "for you page: it found almost no live creators in 4 of the last 5 readings: read every 45 minutes now"
+                    : "for you page: it finds live creators again: read every 10 minutes"); }
+        }
         Discover.STATS.fyp(items + " videos, " + cand.size() + " live creators, " + out.size() + " lives, "
                 + (SystemClock.elapsedRealtime() - t0) / 1000 + " s" + (why.isEmpty() ? "" : " (" + why + ")"));
         return out;
@@ -3014,6 +3182,336 @@ public final class TikTokBridge {
         }
     }
 
+    // ---------------------------------------------------------------- round 15: finding more (study R4, R5, N5, N6)
+
+    /** Lives TikTok showed beside the creator Tj watched (related, ⟡): at most this many, for this long. */
+    static final int MAX_RELATED = 200;
+    static final long RELATED_KEEP_MS = 15 * 60_000L;
+    private final LinkedHashMap<String, Room> related = new LinkedHashMap<>();     // hold lock
+
+    /** Round 15 (R4): the related lives (⟡) seen in the last 15 minutes, newest first, at most {@code n}. */
+    public List<Room> relatedLives(int n) {
+        synchronized (lock) {
+            long now = SystemClock.elapsedRealtime();
+            related.values().removeIf(r -> now - r.seenAt > RELATED_KEEP_MS);
+            List<Room> l = liveOnly(related.values());
+            Collections.reverse(l);
+            return sub(l, 0, n);
+        }
+    }
+
+    // ---- the creator catalog (N5)
+
+    private final Catalog catalog = new Catalog();
+    private volatile boolean catalogLoaded;
+    private volatile long catalogSavedAt;
+    static final long CATALOG_SAVE_MS = 10 * 60_000L;
+
+    private void ensureCatalog() {
+        if (catalogLoaded) return;
+        synchronized (catalog) {
+            if (catalogLoaded) return;
+            catalog.load(app.getFilesDir());
+            catalogLoaded = true;
+        }
+        Diag.log("catalog: " + catalog.size() + " creators known");
+    }
+
+    /** Lives just seen (page data, the phone's own calls): each creator's hour of the week goes into the catalog. */
+    private void catalogSee(List<Room> l) {
+        try {
+            ensureCatalog();
+            long wall = System.currentTimeMillis();
+            int how = Catalog.hourOfWeek(wall, java.util.TimeZone.getDefault());
+            for (Room r : l) catalog.see(r, wall, how);
+            saveCatalog(false);
+        } catch (Exception e) { Diag.log("catalog: " + e.getClass().getSimpleName()); }
+    }
+
+    /** Writes the catalog (on its own short thread) when it changed: at most every 10 minutes, or {@code now}. */
+    void saveCatalog(boolean now) {
+        if (!catalogLoaded || !catalog.dirty()) return;
+        long t = SystemClock.elapsedRealtime();
+        if (!now && t - catalogSavedAt < CATALOG_SAVE_MS) return;
+        catalogSavedAt = t;
+        new Thread(() -> catalog.store(app.getFilesDir()), "catalog-save").start();
+    }
+
+    // ---- live search as a call in the page (R5)
+
+    // The page's own live-search address, when the phone saw one (its exact shape is then copied); "" until then.
+    private String searchTemplate = "";              // hold lock
+    private int searchApiBad;                        // calls in a row that TikTok refused or answered with no list
+    private long searchApiDeadUntil = -1;            // elapsedRealtime: no search calls until then (-1: never stopped)
+    static final int SEARCH_API_BAD_STOP = 3, SEARCH_API_WORDS = 8, SEARCH_API_PARALLEL = 3;
+    static final long SEARCH_API_DEAD_MS = 30 * 60_000L, SEARCH_API_STAGGER_MS = 400;
+
+    /** Whether TikLive tries TikTok's live search as a direct call now (signed in only; not stopped for failing). */
+    public boolean searchApiUsable() {
+        if (!signedIn() || manualBusy() || backoffActive() || captcha) return false;
+        synchronized (lock) { return searchApiDeadUntil < 0 || SystemClock.elapsedRealtime() >= searchApiDeadUntil; }
+    }
+
+    /**
+     * Pure: the live-search address for {@code word}. From the page's own search address when one was seen ({@code template}:
+     * its keyword, offset and count replaced, its signature and cursor dropped), else TikTok's web search API (UNPROVEN shape)
+     * with the page's common parameters. Null for an empty word.
+     */
+    static String searchApiUrl(String template, String word, Map<String, String> common) {
+        if (word == null || word.trim().isEmpty()) return null;
+        String w = Net.enc(word.trim());
+        if (template != null && template.contains("/api/search/") && template.indexOf('?') > 0) {
+            int q = template.indexOf('?');
+            StringBuilder b = new StringBuilder(template.substring(0, q));
+            char sep = '?';
+            for (String p : template.substring(q + 1).split("&")) {
+                int e = p.indexOf('=');
+                String k = e >= 0 ? p.substring(0, e) : p;
+                if (k.isEmpty() || SIGNATURE.matcher(k).matches() || "a_bogus".equals(k) || "keyword".equals(k) || "offset".equals(k)
+                        || "count".equals(k) || "cursor".equals(k) || "search_id".equals(k) || "web_search_code".equals(k)) continue;
+                b.append(sep).append(p);
+                sep = '&';
+            }
+            return b.append(sep).append("keyword=").append(w).append("&offset=0&count=20").toString();
+        }
+        StringBuilder b = new StringBuilder("https://www.tiktok.com/api/search/live/full/?");
+        if (common != null) for (Map.Entry<String, String> e : common.entrySet()) b.append(e.getKey()).append('=').append(e.getValue()).append('&');
+        return b.append("keyword=").append(w).append("&offset=0&count=20&from_page=search").toString();
+    }
+
+    /** Pure: whether a search call's answer counts against the API (refused, not JSON, or an error with no list). */
+    static boolean searchAnswerBad(int http, String text, int rooms) {
+        if (http != 200) return true;
+        if (text == null || text.isEmpty() || text.charAt(0) != '{') return true;
+        int sc = Discover.statusCode(text);
+        return rooms == 0 && sc > 0;
+    }
+
+    /**
+     * Round 15 (study R5): TikTok's live search for each word as a call made IN the open page (signed, its cookies; no page
+     * load), up to {@link #SEARCH_API_PARALLEL} at a time, {@link #SEARCH_API_STAGGER_MS} apart, at most
+     * {@link #SEARCH_API_WORDS} words. Rooms count as live (search lists lives). Stops for 30 minutes after
+     * {@link #SEARCH_API_BAD_STOP} bad answers in a row (the topic's search pages are used then, as before). Worker thread.
+     */
+    public List<Room> searchApi(List<String> words, long ms) {
+        final List<Room> out = java.util.Collections.synchronizedList(new ArrayList<>());
+        if (words == null || words.isEmpty() || ms < 3000 || !searchApiUsable()) return out;
+        final long t0 = SystemClock.elapsedRealtime(), deadline = t0 + ms;
+        touch();
+        if (!ensurePage(Math.min(ms - 2000, 8000))) return out;
+        final Map<String, String> common = common(false);
+        final String tpl;
+        synchronized (lock) { tpl = searchTemplate; }
+        final java.util.concurrent.ConcurrentLinkedQueue<String> todo = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        for (String w : words) { if (todo.size() >= SEARCH_API_WORDS) break; if (w != null && !w.trim().isEmpty() && !todo.contains(w.trim())) todo.add(w.trim()); }
+        final java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < Math.min(SEARCH_API_PARALLEL, todo.size()); i++) {
+            final long delay = i * SEARCH_API_STAGGER_MS;
+            Thread t = new Thread(() -> {
+                try { Thread.sleep(delay); } catch (InterruptedException e) { return; }
+                String w;
+                while ((w = todo.poll()) != null) {
+                    long left = deadline - SystemClock.elapsedRealtime();
+                    if (left < 2500 || !searchApiUsable()) break;
+                    String url = searchApiUrl(tpl, w, common);
+                    if (url == null) continue;
+                    long a0 = SystemClock.elapsedRealtime();
+                    String[] a = apiCall("GET", url, "", true, Math.min(left - 500, 9000));
+                    asked.incrementAndGet();
+                    int http = a == null ? 0 : parseInt(a[0]);
+                    String text = a == null ? "" : a[1];
+                    List<Room> rs = Discover.roomsOf(text, 80);
+                    for (Room r : rs) { liveBySearch(r); r.seenAt = SystemClock.elapsedRealtime(); }
+                    int live = 0;
+                    for (Room r : rs) if (r.isLive()) { out.add(r); live++; }
+                    boolean bad = a == null || searchAnswerBad(http, text, rs.size());
+                    String line = "api '" + w + "': " + (a == null ? "no answer" : "http " + http + ", " + live + " lives, status_code "
+                            + Discover.statusCode(text) + (a[2].isEmpty() ? "" : " (" + a[2] + ")")) + " in " + (SystemClock.elapsedRealtime() - a0) + " ms";
+                    Discover.STATS.search(line);
+                    Diag.log("search " + line);
+                    if (http == 403 || http == 429) refusedBy(http, "a live search");
+                    boolean dead = false;
+                    synchronized (lock) {
+                        if (bad) { if (++searchApiBad >= SEARCH_API_BAD_STOP && searchApiDeadUntil < SystemClock.elapsedRealtime()) {
+                            searchApiDeadUntil = SystemClock.elapsedRealtime() + SEARCH_API_DEAD_MS; dead = true; } }
+                        else searchApiBad = 0;
+                    }
+                    if (dead) Diag.log("search calls stopped for 30 minutes (" + SEARCH_API_BAD_STOP + " bad answers): topics use TikTok's search pages");
+                }
+            }, "search-api");
+            t.start();
+            ts.add(t);
+        }
+        for (Thread t : ts) {
+            try { t.join(Math.max(1, deadline - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        List<Room> got;
+        synchronized (out) { got = new ArrayList<>(out); }
+        if (!got.isEmpty()) catalogSee(got);
+        Diag.log("search calls: " + asked.get() + " words, " + got.size() + " lives in " + (SystemClock.elapsedRealtime() - t0) + " ms");
+        return got;
+    }
+
+    // ---- co-hosts and battles on the watch page (N6)
+
+    private final java.util.ArrayDeque<String> cohostQueue = new java.util.ArrayDeque<>();     // hold lock
+    private final LinkedHashMap<String, Long> cohostTried = new LinkedHashMap<>();             // hold lock
+    private boolean cohostRunning;                                                           // hold lock
+    static final long COHOST_GAP_MS = 30_000, COHOST_RETRY_MS = 20 * 60_000L;
+
+    /**
+     * Round 15 (N6): handles the watch page's socket named in a battle / co-host message (bridge.js). Each is looked up once
+     * (signed, through the page already open: no page load), at most one every 30 s; a live one joins the related lives (⟡).
+     */
+    private void cohosts(String watched, List<String> names) {
+        if (!signedIn() || names.isEmpty()) return;
+        boolean start = false;
+        synchronized (lock) {
+            long now = SystemClock.elapsedRealtime();
+            for (String n : names) {
+                String k = n.toLowerCase(java.util.Locale.ROOT);
+                if (k.equalsIgnoreCase(watched)) continue;
+                Long t = cohostTried.get(k);
+                if (t != null && now - t < COHOST_RETRY_MS) continue;
+                if (cohostQueue.contains(k) || cohostQueue.size() >= 6) continue;
+                cohostQueue.add(k);
+            }
+            if (!cohostRunning && !cohostQueue.isEmpty()) { cohostRunning = true; start = true; }
+        }
+        if (start) new Thread(() -> cohostLoop(watched), "cohosts").start();
+    }
+
+    private void cohostLoop(String watched) {
+        try {
+            while (true) {
+                String n;
+                synchronized (lock) {
+                    n = cohostQueue.poll();
+                    if (n == null) return;
+                    cohostTried.put(n, SystemClock.elapsedRealtime());
+                    while (cohostTried.size() > 200) evictFirst(cohostTried);
+                }
+                if (backoffActive() || captcha || !signedIn()) return;
+                Room r = lookupSigned("@" + n, 9000, false);
+                if (r != null && r.isLive()) {
+                    r.seenAt = SystemClock.elapsedRealtime();
+                    r.trimStreams();
+                    if (r.pick == Room.PICK_NONE && r.follow == 0) r.pick = Room.PICK_RELATED;
+                    synchronized (lock) {
+                        if (related.size() >= MAX_RELATED) evictOldest(related);
+                        related.put(r.key(), r);
+                    }
+                    Diag.log("co-host while watching @" + watched + ": @" + n + " is live");
+                    Discover.STATS.misc("co-host of @" + watched + ": @" + n + " live");
+                }
+                Thread.sleep(COHOST_GAP_MS);
+            }
+        } catch (InterruptedException ignored) {
+        } finally {
+            synchronized (lock) { cohostRunning = false; cohostQueue.clear(); }
+        }
+    }
+
+    // ---- the backup's picks in one ask (S1 4.4)
+
+    /** Catalog creators looked up per /picks (a few: each is one signed call), and how soon one is looked up again. */
+    static final int PICKS_CATALOG = 8;
+    static final long CATALOG_RECHECK_MS = 10 * 60_000L;
+    private volatile Catalog.Scorer catalogScorer;
+
+    /** Round 15: a catalog scorer from Tj's model (reads the weights only: safe beside a sort on another thread). */
+    static Catalog.Scorer catalogScorerFor(Model m) {
+        if (m == null) return null;
+        return e -> {
+            Room r = new Room();
+            r.user = e.user; r.title = e.words; r.tag = e.tag; r.viewers = e.viewers; r.gender = e.gender; r.status = 2;
+            return m.score(Model.features(r, 0, -1));
+        };
+    }
+
+    /** Round 15 (C): how the catalog's creators are ranked (Tj's taste, sent by the tablet); null: by sightings only. */
+    void setCatalogScorer(Catalog.Scorer s) { catalogScorer = s; }
+
+    /**
+     * Round 15 (S1 4.4, N5, R4, R5): the backup's candidates in one ask: the related lives (⟡), catalog creators likely live
+     * at this hour (looked up, at most {@link #PICKS_CATALOG}), and TikTok's live search for {@code terms}. Marked: related
+     * ⟡, the rest ✧ (◉ when followed). {@code note} gets a one-line account. Worker thread; never loads a page except
+     * when none is open.
+     */
+    public List<Room> picks(List<String> terms, long ms, StringBuilder note) {
+        long t0 = SystemClock.elapsedRealtime(), deadline = t0 + ms;
+        LinkedHashMap<String, Room> out = new LinkedHashMap<>();
+        List<Room> rel = relatedLives(40);
+        for (Room r : rel) out.put(r.user.toLowerCase(java.util.Locale.ROOT), copyAs(r, Room.PICK_RELATED));
+        // Catalog: creators seen live at this hour on other days. One live in the phone's lists already needs no lookup.
+        ensureCatalog();
+        java.util.HashMap<String, Room> liveNow = new java.util.HashMap<>();
+        synchronized (lock) {
+            for (Room r : feed.values()) if (r.isLive() && !r.user.isEmpty()) liveNow.put(r.user.toLowerCase(java.util.Locale.ROOT), r);
+        }
+        int how = Catalog.hourOfWeek(System.currentTimeMillis(), java.util.TimeZone.getDefault());
+        List<String> likely = catalog.likelyNow(how, PICKS_CATALOG * 3, out.keySet(), catalogScorer, t0, CATALOG_RECHECK_MS);
+        int fromLists = 0, looked = 0;
+        final java.util.concurrent.ConcurrentLinkedQueue<String> todo = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        for (String u : likely) {
+            Room have = liveNow.get(u);
+            if (have != null) { if (!out.containsKey(u)) { out.put(u, copyAs(have, Room.PICK_BACKUP)); fromLists++; } }
+            else if (todo.size() < PICKS_CATALOG) todo.add(u);
+        }
+        final List<Room> found = java.util.Collections.synchronizedList(new ArrayList<>());
+        if (!todo.isEmpty() && signedIn() && !backoffActive()) {
+            looked = todo.size();
+            final long until = Math.min(deadline - 2000, t0 + ms / 2);
+            List<Thread> ts = new ArrayList<>();
+            for (int i = 0; i < Math.min(3, todo.size()); i++) {
+                Thread t = new Thread(() -> {
+                    String u;
+                    while ((u = todo.poll()) != null && SystemClock.elapsedRealtime() < until - 2500) {
+                        catalog.checked(u, SystemClock.elapsedRealtime());
+                        Room r = lookupSigned("@" + u, until - SystemClock.elapsedRealtime(), false);
+                        if (r != null && r.isLive()) { if (r.user.isEmpty()) r.user = u; r.seenAt = SystemClock.elapsedRealtime(); r.trimStreams(); found.add(r); }
+                    }
+                }, "picks-catalog");
+                t.start();
+                ts.add(t);
+            }
+            for (Thread t : ts) {
+                try { t.join(Math.max(1, until - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+        }
+        int catalogLive;
+        synchronized (found) {
+            catalogLive = found.size();
+            for (Room r : found) { String k = r.user.toLowerCase(java.util.Locale.ROOT); if (!out.containsKey(k)) out.put(k, copyAs(r, Room.PICK_BACKUP)); }
+        }
+        // Search calls for the learned words (when TikTok answers them; else the tablet asks the old search topic).
+        int searched = 0;
+        boolean searchOn = searchApiUsable();
+        long left = deadline - SystemClock.elapsedRealtime();
+        if (searchOn && terms != null && !terms.isEmpty() && left > 5000) {
+            for (Room r : searchApi(terms, left - 1000)) {
+                String k = r.user.toLowerCase(java.util.Locale.ROOT);
+                if (!k.isEmpty() && !out.containsKey(k)) { out.put(k, copyAs(r, Room.PICK_BACKUP)); searched++; }
+            }
+        }
+        String line = "picks: " + rel.size() + " related, catalog " + catalog.size() + " creators, " + likely.size() + " likely now, "
+                + fromLists + " live in the lists, " + catalogLive + " of " + looked + " looked up live, search "
+                + (searchOn ? searched + " lives" : "off") + " in " + (SystemClock.elapsedRealtime() - t0) + " ms";
+        Diag.log(line);
+        Discover.STATS.set("last picks", line.substring(7));
+        if (note != null) note.append(searchOn ? "searched" : "nosearch");
+        return new ArrayList<>(out.values());
+    }
+
+    /** A copy of a room marked as a pick (the lists' own rooms keep their marks). Followed lives stay ◉. */
+    private static Room copyAs(Room r, int pick) {
+        Room c = Room.fromJson(r.toJson());
+        c.seenAt = r.seenAt;
+        c.pick = r.follow > 0 || r.pick == Room.PICK_FOLLOWING ? Room.PICK_FOLLOWING : pick;
+        return c;
+    }
+
     // ---------------------------------------------------------------- called from the page's JavaScript
 
     /**
@@ -3026,7 +3524,9 @@ public final class TikTokBridge {
         @JavascriptInterface
         public void rooms(String json, String src) {
             if (!trusted() || json == null) return;
-            int added = 0, total;
+            int added = 0, total, relatedAdded = 0;
+            String chainStopped = null, relatedFrom = null;
+            List<Room> seenLive = new ArrayList<>();
             try {
                 JSONArray a = new JSONArray(json);
                 boolean firstFromSrc;
@@ -3040,16 +3540,21 @@ public final class TikTokBridge {
                     boolean toFeed = "live".equals(page) && (src == null || !src.contains("search"));
                     LinkedHashMap<String, Room> target = pool != null ? pool.rooms : toFeed ? feed
                             : page.startsWith("search:") ? searchFound : "fyp".equals(page) ? fypFound : found;
-                    int cap = target == feed ? MAX_FEED : MAX_LIST;
+                    // Round 15 (study R4): on a creator's live page (chat, /watch, a live lookup) the lives TikTok shows beside
+                    // that creator are its own "more like this" picks for the signed-in account: kept apart (related), marked ⟡.
+                    String pageUser = page.startsWith("user:") ? page.substring(5) : null;
                     for (int i = 0; i < a.length(); i++) {
                         Room r = Room.parseAny(a.optJSONObject(i));
                         if (r == null) continue;
+                        LinkedHashMap<String, Room> tg = target;
+                        if (pageUser != null && target == found && !r.user.isEmpty() && !r.user.equalsIgnoreCase(pageUser)) tg = related;
+                        int cap = tg == feed ? MAX_FEED : tg == related ? MAX_RELATED : MAX_LIST;
                         if (r.status == 4) {
                             // Ended. The profile map drops it; the paged lists keep the entry, marked ended and without
                             // streams, so later pages do not shift (the tablet drops status 4; prune removes it later).
-                            Room old = target.get(r.key());
+                            Room old = tg.get(r.key());
                             if (old != null) {
-                                if (target == found) target.remove(r.key());
+                                if (tg == found || tg == related) tg.remove(r.key());
                                 else { old.status = 4; old.streams.clear(); }
                             }
                             continue;
@@ -3059,19 +3564,25 @@ public final class TikTokBridge {
                         if (searchPage) liveBySearch(r);
                         if (!r.isLive()) continue;              // the tablet could not show it either (one rule: Room.isLive)
                         r.seenAt = now;
-                        if (target != found) r.trimStreams();   // the tablet's first choices only (memory; /room has them all)
-                        Room old = target.get(r.key());
+                        if (tg != found) r.trimStreams();       // the tablet's first choices only (memory; /room has them all)
+                        if (tg == related) {
+                            if (r.pick == Room.PICK_NONE && r.follow == 0) r.pick = Room.PICK_RELATED;
+                            if (!related.containsKey(r.key())) relatedAdded++;
+                            relatedFrom = pageUser;
+                        }
+                        if (seenLive.size() < 200) seenLive.add(r);
+                        Room old = tg.get(r.key());
                         if (old == null) {
                             // Full: the oldest entry makes room (it is the most likely to have ended), so new lives still come in.
-                            if (target.size() >= cap) evictOldest(target);
-                            target.put(r.key(), r);
-                            added++;
-                        } else if (r.hasStreams() || !old.hasStreams()) target.put(r.key(), merge(old, r));
+                            if (tg.size() >= cap) evictOldest(tg);
+                            tg.put(r.key(), r);
+                            if (tg == target) added++;
+                        } else if (r.hasStreams() || !old.hasStreams()) tg.put(r.key(), merge(old, r));
                         else { old.seenAt = now; if (r.status != 0) old.status = r.status; if (r.viewers >= 0) old.viewers = r.viewers; if (old.cover.isEmpty()) old.cover = r.cover; if (r.follow > 0) old.follow = r.follow; }   // keep its streams, take the new count
                         // Lives of accounts the signed-in owner follows (TikTok says so in the room, or the answer
                         // came from a "following" source): kept for Browse "Following".
                         if (r.follow > 0 || TikTokWeb.isFollowingSource(src)) {
-                            Room f = target.get(r.key());
+                            Room f = tg.get(r.key());
                             if (f != null) { f.pick = Room.PICK_FOLLOWING; following.remove(r.key()); following.put(r.key(), f); }
                             while (following.size() > MAX_FOLLOWING) evictOldest(following);
                         }
@@ -3085,6 +3596,12 @@ public final class TikTokBridge {
                             if (fi != null && fi.optInt("follow_status", 0) > 0) fol++;
                         }
                         Discover.STATS.feedFresh(absolute(src), added, fol);
+                        if ("live".equals(page)) {
+                            Discover.Chain ch = chain(Discover.channelOf(absolute(src)), false);
+                            boolean was = ch.stopped;
+                            ch.fresh(added, a.length());
+                            if (ch.stopped && !was) chainStopped = ch.ch + ": " + ch.stopWhy;
+                        }
                     }
                     total = target.size();
                     String name = shortUrl(src);
@@ -3092,7 +3609,10 @@ public final class TikTokBridge {
                     lock.notifyAll();
                 }
                 if (firstFromSrc) Diag.log("rooms on " + pageName() + " from source " + shortUrl(src));
+                if (chainStopped != null) Diag.log("feed chain " + chainStopped + ": stopped");
                 if (added > 0) Diag.log("+" + added + " lives from " + shortUrl(src) + " (" + total + " in list)");
+                if (relatedAdded > 0) Diag.log("related while watching @" + relatedFrom + ": +" + relatedAdded + " lives");
+                if (!seenLive.isEmpty()) catalogSee(seenLive);
             } catch (Exception e) {
                 Diag.log("could not read rooms from " + shortUrl(src) + ": " + e);
             }
@@ -3102,18 +3622,26 @@ public final class TikTokBridge {
         public void seen(String url) {
             if (!trusted() || url == null) return;
             List<String> newNames = null;
+            boolean oursSeen = false;
             synchronized (lock) {
                 seenUrls.addLast(shortUrl(url));
                 while (seenUrls.size() > 40) seenUrls.removeFirst();
                 // The page's own requests are the model for the phone's (their common parameters; kept, never logged).
                 String abs = absolute(url);
                 if (abs.startsWith("https://www.tiktok.com/api/") && abs.indexOf('?') > 0) apiTemplate = abs;
+                // Round 15 (R5): the page's own live-search address, copied for the phone's own search calls.
+                if (abs.startsWith("https://www.tiktok.com/api/search/") && abs.contains("live") && abs.indexOf('?') > 0 && !abs.contains("/user/")) searchTemplate = abs;
                 else if (abs.startsWith("https://webcast.tiktok.com/webcast/") && abs.indexOf('?') > 0 && !abs.contains("/room/chat")) webcastTemplate = abs;
                 // Round 13b: the webcast host the page really uses (webcast.us.tiktok.com in the US), for signed lookups.
                 if (abs.startsWith("https://webcast") && abs.contains(".tiktok.com/webcast/")) webcastHost = webcastBaseOf(abs);
                 // Only TikTok's LIVE feed itself is replayed for more, and only from the LIVE page.
                 if (url.contains("/webcast/feed") && "live".equals(page)) {
-                    lastFeedUrl = absolute(url);
+                    // Round 15 (C4): the address goes to its own channel's chain; the page's first channel is the main one.
+                    String ch = Discover.channelOf(abs);
+                    oursSeen = isOurReplay(abs);
+                    Discover.Chain c = chain(ch, false);
+                    if (mainCh.isEmpty() && !oursSeen) { mainCh = ch; c.main = true; }
+                    if (!oursSeen) c.template = abs;
                     for (String k : paramNames(url)) {
                         if (feedParams.size() < 80 && feedParams.add(k)) { if (newNames == null) newNames = new ArrayList<>(); newNames.add(k); }
                     }
@@ -3122,7 +3650,7 @@ public final class TikTokBridge {
             if (newNames != null) Diag.log("feed address names: " + newNames);
             // Round 15 (study S1 R1, supplement C4): the VALUES of a few harmless parameters, per channel, logged when they change.
             if (url.contains("/webcast/feed")) {
-                String p = Discover.STATS.feedRequest(absolute(url));
+                String p = Discover.STATS.feedRequest(absolute(url), oursSeen);
                 if (p != null) Diag.log("feed params " + p);
             }
         }
@@ -3133,27 +3661,36 @@ public final class TikTokBridge {
             if (!trusted() || json == null) return;
             try {
                 JSONObject o = new JSONObject(json);
-                // Round 15: how many rooms the answer carried (bridge.js), for the discovery summary; then the paging as before.
+                // Round 15: how many rooms the answer carried (bridge.js), for the discovery summary and its chain; then the
+                // paging, into that channel's own chain (C4: never into another channel's).
                 int roomsIn = o.optInt("__rooms", -1);
                 o.remove("__rooms");
                 Object hm = o.opt("has_more");
-                if (roomsIn >= 0 && url != null) Discover.STATS.feedAnswer(absolute(url), roomsIn, hm == null ? null : String.valueOf(hm));
-                if (o.length() == 0) return;          // no paging values: the cursor stays as it was
+                String abs = url == null ? "" : absolute(url);
+                if (roomsIn >= 0 && url != null) Discover.STATS.feedAnswer(abs, roomsIn, hm == null ? null : String.valueOf(hm));
+                String stopped = null;
                 synchronized (lock) {
-                    if (!"live".equals(page)) return;
-                    lastFeedUrl = absolute(url);
-                    feedCursor.clear();
-                    java.util.Iterator<String> it = o.keys();
-                    while (it.hasNext()) {
-                        String k = it.next();
-                        Object v = o.opt(k);
-                        if ("has_more".equals(k)) {
-                            feedHasMore = !(Boolean.FALSE.equals(v) || "false".equals(String.valueOf(v)) || "0".equals(String.valueOf(v)));
-                        } else if (v != null && v != JSONObject.NULL) {
-                            feedCursor.put(k, String.valueOf(v));
+                    if (!"live".equals(page) || url == null) return;
+                    Discover.Chain c = chain(Discover.channelOf(abs), false);
+                    boolean was = c.stopped;
+                    if (roomsIn >= 0) c.answered(roomsIn);
+                    if (c.stopped && !was) stopped = c.ch + ": " + c.stopWhy;
+                    if (o.length() > 0) {                     // no paging values: the cursor stays as it was
+                        if (!isOurReplay(abs) || c.template.isEmpty()) c.template = abs;
+                        c.cursor.clear();
+                        java.util.Iterator<String> it = o.keys();
+                        while (it.hasNext()) {
+                            String k = it.next();
+                            Object v = o.opt(k);
+                            if ("has_more".equals(k)) {
+                                c.hasMore = !(Boolean.FALSE.equals(v) || "false".equals(String.valueOf(v)) || "0".equals(String.valueOf(v)));
+                            } else if (v != null && v != JSONObject.NULL) {
+                                c.cursor.put(k, String.valueOf(v));
+                            }
                         }
                     }
                 }
+                if (stopped != null) Diag.log("feed chain " + stopped + ": stopped");
             } catch (Exception e) {
                 Diag.log("could not read feed paging: " + e);
             }
@@ -3198,6 +3735,18 @@ public final class TikTokBridge {
                     + ", " + rooms + " rooms, status_code " + code;
             Discover.STATS.search(line);
             Diag.log("search answer " + line);
+        }
+
+        /** Round 15 (N6): handles named in a battle / co-host message on the watch page (bridge.js), checked one by one. */
+        @JavascriptInterface
+        public void cohosts(String path, String csv) {
+            if (!trusted() || csv == null || path == null) return;
+            String watched;
+            synchronized (lock) { watched = page.startsWith("user:") ? page.substring(5) : ""; }
+            if (watched.isEmpty()) return;
+            List<String> names = new ArrayList<>();
+            for (String x : csv.split(",")) { String c = Reco.cleanName(x); if (c.length() >= 3 && c.matches(".*[A-Za-z].*") && names.size() < 6) names.add(c); }
+            if (!names.isEmpty()) TikTokBridge.this.cohosts(watched, names);
         }
 
         /** Round 15 (N6): the message kinds the live page's socket carried (names and counts only), at most once a minute. */
@@ -3324,8 +3873,19 @@ public final class TikTokBridge {
         @JavascriptInterface
         public void reply(String id, int status, String body) {
             if (!trusted()) return;
-            synchronized (lock) { replayCounts.merge(status, 1, Integer::sum); }
-            if (status != 200) Diag.log("feed repeat answered " + status);
+            String chStop = null, ch;
+            synchronized (lock) {
+                replayCounts.merge(status, 1, Integer::sum);
+                ch = id == null ? null : replayCh.remove(id);
+                Discover.Chain c = ch == null ? null : chains.get(ch);
+                if (c != null) {
+                    boolean was = c.stopped;
+                    c.refusedBy(status);
+                    if (c.stopped && !was) chStop = c.ch + ": " + c.stopWhy;
+                }
+            }
+            if (status != 200) Diag.log("feed repeat" + (ch == null ? "" : " (channel " + ch + ")") + " answered " + status);
+            if (chStop != null) Diag.log("feed chain " + chStop + ": stopped");
             // TikTok says "too many" or "forbidden": TikLive's own asks pause (the page itself still works).
             if (status == 403 || status == 429) noteRefused("http:" + status, "the feed repeat");
         }

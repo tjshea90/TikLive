@@ -310,6 +310,41 @@
       }
       if (method) wsCount(method);
       if (body && method === 'WebcastChatMessage') wsChat(body);
+      else if (body && /LinkMic|Battle|LinkLayer|Cohost/i.test(method)) wsCohosts(body);
+    }
+  }
+
+  // Round 15 (supplement N6): a battle / co-host message names the other hosts. Their user objects carry the handle in
+  // field 38 as a chat message's user does (UNPROVEN for these messages): every nested message with a handle-shaped field
+  // 38 is taken, at most 6 a message; Java looks each up once (signed, no page load) and keeps the live ones as related.
+  var cohostSaid = Object.create(null), cohostAt = 0, cohostBuf = [];
+  function wsCohosts(body) {
+    var found = [];
+    function scan(b, depth) {
+      if (depth > 5 || found.length >= 6 || !b || b.length < 4) return;
+      var f;
+      try { f = pb(b); } catch (e) { return; }
+      for (var i = 0; i < f.length && found.length < 6; i++) {
+        if (f[i][1] !== 2) continue;
+        if (f[i][0] === 38) {
+          var h = str(f[i][2]);
+          if (/^[A-Za-z0-9._]{3,24}$/.test(h) && /[A-Za-z]/.test(h) && found.indexOf(h) < 0) found.push(h);
+        } else if (f[i][2].length > 8) scan(f[i][2], depth + 1);
+      }
+    }
+    scan(body, 0);
+    var me = (/\/@([^/]+)\/live/.exec(location.pathname) || [])[1] || '';
+    for (var k = 0; k < found.length; k++) {
+      var h = found[k];
+      if (h.toLowerCase() === me.toLowerCase() || cohostSaid[h]) continue;
+      cohostSaid[h] = 1;
+      if (cohostBuf.length < 12) cohostBuf.push(h);
+    }
+    var now = Date.now();
+    if (cohostBuf.length && now - cohostAt > 30000) {
+      cohostAt = now;
+      var send = cohostBuf.splice(0, 6);
+      try { if (B.cohosts) B.cohosts(String(location.pathname).slice(0, 60), send.join(',')); } catch (e) {}
     }
   }
 

@@ -145,6 +145,15 @@ public final class HelperService extends Service {
     public void onCreate() {
         super.onCreate();
         bridge = TikTokBridge.get(this);
+        // Round 15 (N1): the model the tablet last sent (kept across restarts), for "For you" and the catalog.
+        try {
+            String raw = new Prefs(this).phoneModel();
+            if (raw.startsWith("m1;") && !TikTokBridge.hasPhoneModel()) {
+                Model m = Model.parse(raw, "");
+                TikTokBridge.setPhoneModel(m);
+                bridge.setCatalogScorer(TikTokBridge.catalogScorerFor(m));
+            }
+        } catch (Exception ignored) { }
         portBusy = false;
         // Round 11: started by a boot, an update, LinkMeter or the switch on the phone, the helper rests at once (the listener
         // only: no tick, no page). It used to start awake and rest only after the 3-minute fallback. TikLive on the tablet
@@ -295,6 +304,8 @@ public final class HelperService extends Service {
             case "/profile": case "/videos": case "/users": case "/follow": case "/following": case "/media": return true;
             // Round 13: the account's For You page, and keeping the playing creator's live page open (signed in).
             case "/foryoupage": case "/watch": return true;
+            // Round 15: the backup's picks in one ask (catalog lookups, search calls); /taste is cheap and not work.
+            case "/picks": return true;
             default: return false;
         }
     }
@@ -309,8 +320,10 @@ public final class HelperService extends Service {
             if (line == null) return;
             String h;
             String key = "", origin = "", fetchSite = "", range = "";
+            int contentLength = 0;
             while ((h = in.readLine()) != null && !h.isEmpty()) {
                 if (h.regionMatches(true, 0, "x-tl-key:", 0, 9)) key = h.substring(9).trim();
+                else if (h.regionMatches(true, 0, "content-length:", 0, 15)) { try { contentLength = Integer.parseInt(h.substring(15).trim()); } catch (NumberFormatException ignored) { } }
                 else if (h.regionMatches(true, 0, "range:", 0, 6)) range = h.substring(6).trim();     // /media (video seeking)
                 else if (h.regionMatches(true, 0, "origin:", 0, 7)) origin = h.substring(7).trim();
                 else if (h.regionMatches(true, 0, "sec-fetch-site:", 0, 15)) fetchSite = h.substring(15).trim();
@@ -371,6 +384,8 @@ public final class HelperService extends Service {
                             .put("acct", bridge.accountState()).put("account", bridge.accountName())
                             .put("locked", !locked.isEmpty()).put("you", !locked.isEmpty() && locked.equals(key))
                             .put("batteryExempt", batteryExempt());
+                    Object[] ph = bridge.health();
+                    o.put("ph", (int) ph[0]).put("phWhy", (String) ph[1]);
                     if (asleep) o.put("asleepSince", (SystemClock.elapsedRealtime() - asleepAt) / 1000);
                     // Memory only when Settings asks (full=1): reading it walks the process's memory map (some ms).
                     if ("1".equals(u.getQueryParameter("full"))) {
@@ -413,6 +428,15 @@ public final class HelperService extends Service {
                         if (signed && fresh && from(u) == 0) bridge.checkAccount(4000);
                         fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed)
                                 .put("acct", bridge.accountState()).put("account", bridge.accountName()).put("check", bridge.captcha());
+                        // Round 15 (S1 R2, N3): how well TikTok personalises this feed (the tablet's mode decides on it).
+                        Object[] ph = bridge.health();
+                        fo.put("ph", (int) ph[0]).put("phWhy", (String) ph[1]);
+                        if (fresh && from(u) == 0) {
+                            String hl = ph[0] + (((String) ph[1]).isEmpty() ? "" : " (" + ph[1] + ")");
+                            Discover.STATS.set("feed health (100 = personalised)", hl);
+                            Discover.STATS.set("feed chains", bridge.chainsText());
+                            Diag.log("feed health: " + hl);
+                        }
                         // Round 12 F31: one summary line per fresh Browse "All" list (how TikTok answered the replays).
                         if (fresh && from(u) == 0) Diag.log("browse All: " + bridge.replayStats(true) + ", total " + bridge.liveCount() + ", signed in " + signed);
                     }
@@ -441,6 +465,10 @@ public final class HelperService extends Service {
                 case "/follow": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : followUser(u); break;
                 case "/following": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : followingLives(u); break;
                 case "/foryoupage": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : forYouPage(u); break;
+                // Round 15 (study R4): TikTok's "more like this" lives seen while Tj watched (no page work, no lookup).
+                case "/taste": body = taste(in, contentLength); break;
+                case "/related": body = roomsJson(bridge.relatedLives(Math.max(1, Math.min(60, num(u, "n", 40)))), "", "related", num(u, "quality", -1)).toString(); break;
+                case "/picks": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : picks(u); break;
                 case "/watch": body = stopped() ? err("the helper is stopping") : restingChat ? new JSONObject().put("ok", true).put("state", "resting").toString()
                         : busyPage ? err(busyText) : watch(u); break;
                 case "/media":
@@ -1399,6 +1427,44 @@ public final class HelperService extends Service {
         TikTokBridge.ChatState st = new TikTokBridge.ChatState();
         bridge.chat(user, Integer.MAX_VALUE - 1, 0, st);        // opens the live page when needed, waits for nothing
         return new JSONObject().put("ok", true).put("state", st.open ? "watching" : st.state).toString();
+    }
+
+    /**
+     * Round 15 (supplement N1): POST /taste with the tablet's model (Model.save, at most ~12 KB): the phone ranks "For you"
+     * with it over every live it holds (sort=3) and orders the catalog's creators with it. Kept in the phone's settings.
+     */
+    private String taste(BufferedReader in, int len) throws Exception {
+        if (len <= 0 || len > 14_000) return err("no taste sent");
+        char[] buf = new char[len];
+        int got = 0, k;
+        while (got < len && (k = in.read(buf, got, len - got)) > 0) got += k;
+        String raw = new String(buf, 0, got);
+        if (!raw.startsWith("m1;")) return err("not a taste profile");
+        Model m = Model.parse(raw, "");
+        TikTokBridge.setPhoneModel(m);
+        bridge.setCatalogScorer(TikTokBridge.catalogScorerFor(m));
+        new Prefs(this).setPhoneModel(raw);
+        Diag.log("taste from the tablet: " + m.examples + " examples, " + raw.length() + " bytes");
+        return new JSONObject().put("ok", true).put("examples", m.examples).toString();
+    }
+
+    /**
+     * Round 15 (S1 4.4): /picks?terms=a,b,c&n=60. The backup's candidates in one ask (TikTokBridge.picks): related lives,
+     * catalog creators likely live now, and TikTok's live search for the learned terms (when its calls work; "search":
+     * false tells the tablet to ask the old search topic too).
+     */
+    private String picks(Uri u) throws Exception {
+        List<String> terms = new ArrayList<>();
+        String t = u.getQueryParameter("terms");
+        if (t != null) for (String w : t.split(",")) {
+            String c = w.trim().toLowerCase(java.util.Locale.ROOT);
+            if (c.matches("[\\p{L}\\p{N} ]{2,30}") && !terms.contains(c) && terms.size() < TikTokBridge.SEARCH_API_WORDS) terms.add(c);
+        }
+        StringBuilder note = new StringBuilder();
+        List<Room> l = bridge.picks(terms, 30_000, note);
+        int n = Math.max(1, Math.min(60, num(u, "n", 40)));
+        JSONObject o = roomsJson(TikTokBridge.sub(l, 0, n), l.isEmpty() ? "TikLive found no picks right now." : "", "picks", num(u, "quality", -1));
+        return o.put("search", "searched".contentEquals(note)).toString();
     }
 
     /** Which of these names are live now, looked up with TikTok's plain room lookup (no sign-in), four at a time. */

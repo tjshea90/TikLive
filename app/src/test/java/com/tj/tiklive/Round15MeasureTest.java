@@ -97,7 +97,7 @@ public class Round15MeasureTest {
         st.feedRequest(FEED.replace("channel_id=86", "channel_id=87"));
         for (int i = 0; i < 50; i++) st.search("s" + i);
         String r = st.report();
-        assertTrue(r, r.contains("86: 2 asks, 1 answers, 6 rooms (6.0 a page, 2 new, 1 followed, 0 empty)"));
+        assertTrue(r, r.contains("86: 2 asks (0 by TikLive), 1 answers, 6 rooms (6.0 a page, 2 new, 1 followed, 0 empty)"));
         assertTrue(r, r.contains("switched channel 1 times"));
         assertFalse(r, r.contains("s41"));                              // only the newest 8 searches
         assertTrue(r, r.contains("s49"));
