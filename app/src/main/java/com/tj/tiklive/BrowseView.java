@@ -566,7 +566,10 @@ final class BrowseView extends LinearLayout {
             for (java.util.Map.Entry<String, Room> e : favRooms.entrySet()) if (!all.containsKey(e.getKey())) rooms.add(e.getValue());
             // Round 13: "For you" adds the account's (or the backup's) picks the feed has not brought.
             if (prefs.browseOrder() == Prefs.ORDER_FORYOU) {
+                long now = android.os.SystemClock.elapsedRealtime();
                 for (java.util.Map.Entry<String, Room> e : picks.entrySet()) {
+                    Long at = pickSeenAt.get(e.getKey());
+                    if (at == null || now - at > PICK_KEEP_MS) continue;     // review M3: likely ended by now
                     if (!all.containsKey(e.getKey()) && !favRooms.containsKey(e.getKey())) rooms.add(e.getValue());
                 }
             }
@@ -638,7 +641,9 @@ final class BrowseView extends LinearLayout {
                 }
                 if (l.size() > 1) {
                     java.util.IdentityHashMap<Room, Integer> rk = new java.util.IdentityHashMap<>();
-                    for (Room r : l) rk.put(r, Reco.rank(pickOf(r), r.follow));
+                    // The backup's own picks (✧) are not a group of their own: they mix with the rest by what was learned
+                    // (review: a search hit must not go above the creators Tj watched most).
+                    for (Room r : l) { int k = Reco.rank(pickOf(r), r.follow); rk.put(r, !accountSource && k == 2 ? 3 : k); }
                     Collections.sort(l, (a, b) -> Integer.compare(rk.get(a), rk.get(b)));
                 }
                 break;

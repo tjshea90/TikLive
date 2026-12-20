@@ -4,7 +4,8 @@ Watch public TikTok LIVE streams smoothly on an old Android tablet (made for an 
 with the phone doing the TikTok part.
 
 - **The phone** (helper) finds lives: the LIVE feed, searches, @names, and lives you share from the TikTok app.
-  It opens TikTok's own web pages in a hidden, signed-out browser and reads the stream addresses from them.
+  It opens TikTok's own web pages in a hidden browser (signed in to your TikTok account once you sign in on the phone)
+  and reads the stream addresses from them.
 - **The tablet** only plays the raw video stream in a light hardware-decoded player. It never signs in to TikTok
   and never loads TikTok's site.
 
@@ -28,9 +29,12 @@ type its address in the tablet's ⚙ Settings.
   The topics with the most viewers move to the front. While **All** is open the phone keeps looking for more lives
   for a few minutes ("still looking" on the count line). The last list shows at once, marked with its age, while the
   phone finds today's. The order button (top bar) picks **▼ Most** / **▲ Fewest** viewers, **◎ TikTok**'s own order
-  (with the phone signed in, that is your account's LIVE feed; the line under the count says which) or **✦ For you**
-  (creators you watched most, and lives whose title or name shares their words, first; learned on the tablet only,
-  cleared in ⚙). For All the phone sorts everything it has kept, and the count says "found so far" because TikTok never
+  (with the phone signed in, that is your account's LIVE feed) or **✦ For you** (the default since 1.0 round 13).
+  **✦ For you uses your TikTok account first**: ◉ live accounts you follow, ✦ lives your For You page points at (read at
+  most every 10 minutes), then TikTok's LIVE feed for your account in TikTok's own order. Only when the account can't be
+  used (phone not signed in, sign-in expired, a TikTok check, an empty feed) does it fall back to **TikLive's backup**:
+  what it learned on the tablet from your favorites and the lives you watched longest (their order, plus ✧ LIVE searches of
+  the words it learned; cleared in ⚙). The top line of Browse always says which source it is using and why. For All the phone sorts everything it has kept, and the count says "found so far" because TikTok never
   gives a full list. Scrolling near the end loads more by itself; ⟳ reloads (lives found in the last 30 minutes stay),
   **More lives** asks again. Tap one to watch it; swiping then goes through the grid in that order. The filter button
   opens a menu: hide ♂ / ♀ only / everyone / ♀ first (♂ hidden; the default for new installs; an install from before it
@@ -61,7 +65,10 @@ type its address in the tablet's ⚙ Settings.
   stream mode (Smooth / Normal / Low delay), the phone's address, **Test the phone** (shows which route answered:
   hotspot, Wi-Fi Direct, USB or Bluetooth tether, VPN; all are tried at once), "Guess ♀ from names and emoji" (off by
   default; only orders "♀ first"), **Update TikLive**, and a log to send if something doesn't work.
-- **Signing in (optional, phone only):** on the phone press "Sign in to TikTok on this phone". TikTok's login page opens;
+- **Signing in (phone only; this is what lets Browse use your account):** on the phone press "Sign in to TikTok (your
+  recommendations, Following and chat)"; the phone screen then says "Signed in to TikTok as @you", or that the sign-in
+  expired. With "Let TikTok learn what I watch" (tablet ⚙, on by default) the phone keeps the live you watch open in its
+  signed-in page (video off) so TikTok's recommendations follow your taste. TikTok's login page opens;
   while it is open (10 minutes at most) Google, Apple and Facebook pages may open too, but Google may still refuse an
   in-app page; then use the QR code (tablet ⚙ → Sign in with the TikTok app), email or the phone-number code, and press
   **Done signing in**. While the sign-in page is open, the tablet waits. Posting chat, updating the phone and the QR code

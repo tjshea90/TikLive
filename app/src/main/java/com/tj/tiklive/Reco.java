@@ -167,7 +167,8 @@ final class Reco {
             return "Source: your TikTok account" + (cleanName(name).isEmpty() ? "" : " @" + cleanName(name))
                     + " (◉ you follow · ✦ your For You page · then TikTok's LIVE feed for you)";
         }
-        return "Source: TikLive's backup picks (✧), because " + (why == null || why.isEmpty() ? "the account could not be used" : why) + ".";
+        return "Source: TikLive's backup (what it learned from your favorites and longest watches, ✧ its own finds), because "
+                + (why == null || why.isEmpty() ? "the account could not be used" : why) + ".";
     }
 
     // ---------------------------------------------------------------- the backup's searches

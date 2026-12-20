@@ -454,7 +454,7 @@
     try { var j = JSON.parse(s.textContent || '{}'), sc = j.__DEFAULT_SCOPE__ || {}; a = sc['webapp.app-context']; } catch (e) { return; }
     if (!a || typeof a !== 'object') return;
     var u = a.user;
-    if (u && typeof u === 'object' && (u.uniqueId || u.uid)) { try { B.account(String(u.uniqueId || ''), 'page'); } catch (e) {} }
+    if (u && typeof u === 'object' && (u.uniqueId || u.uid)) { try { B.account(String(u.uniqueId || ''), u.uniqueId ? 'page' : 'page-uid'); } catch (e) {} }
     else { try { B.account('', 'page-none'); } catch (e) {} }
   }
 

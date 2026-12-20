@@ -889,7 +889,13 @@ public final class HelperService extends Service {
             if ("live".equals(via)) r = bridge.topicFromFeed(t, from, n, 14000);
             else { via = "search"; r = bridge.topic(t, sources, from, n, 30000, sort); }
         }
-        if (Reco.isPicks(t)) for (Room x : r) x.pick = Room.PICK_BACKUP;     // round 13: the backup's own picks
+        // Round 13: the backup's own picks. Marked on copies (review M1: a topic answered from the feed hands out the feed's own
+        // rooms, which would carry the mark into every list).
+        if (Reco.isPicks(t)) {
+            List<Room> marked = new ArrayList<>();
+            for (Room x : r) { Room c = Room.fromJson(x.toJson()); c.pick = Room.PICK_BACKUP; c.seenAt = x.seenAt; marked.add(c); }
+            r = marked;
+        }
         String why = "";
         if (r.isEmpty()) {
             why = "live".equals(via) && !bridge.captcha() && !bridge.manualBusy() && !"taken".equals(bridge.lastWhy())
@@ -1250,7 +1256,9 @@ public final class HelperService extends Service {
         java.util.LinkedHashMap<String, Room> out = new java.util.LinkedHashMap<>();
         // Round 12 F26: favonly=1 (Browse "All" asking which favorites are live): only the plain lookups, no page on the phone.
         boolean favOnly = "1".equals(u.getQueryParameter("favonly"));
-        if (!favOnly) for (Room r : bridge.followingLives(TikTokBridge.signedIn() ? 12000 : 0)) out.put("@" + r.user.toLowerCase(java.util.Locale.ROOT), r);
+        // Round 13 (review H1): nopage=1 (the tablet's background "For you" picks): only what the phone has already seen.
+        boolean noPage = "1".equals(u.getQueryParameter("nopage"));
+        if (!favOnly) for (Room r : bridge.followingLives(TikTokBridge.signedIn() && !noPage ? 12000 : 0)) out.put("@" + r.user.toLowerCase(java.util.Locale.ROOT), r);
         int tiktokOnes = out.size();
         List<Room> favLive = checkFavorites(favs, t0 + 30000);
         for (Room r : favLive) { String k = "@" + r.user.toLowerCase(java.util.Locale.ROOT); if (!out.containsKey(k)) out.put(k, r); }

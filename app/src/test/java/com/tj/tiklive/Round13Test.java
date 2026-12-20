@@ -132,7 +132,12 @@ public class Round13Test {
         assertTrue(b.contains("backup"));
         assertTrue(b.contains("because the phone is not signed in"));
         assertTrue(PlayerActivity.otherOrderLine(Reco.SRC_ACCOUNT, "x", "", Prefs.ORDER_MOST).contains("most viewers"));
-        assertTrue(PlayerActivity.otherOrderLine(Reco.SRC_BACKUP, "", "TikTok is showing a check on the phone", Prefs.ORDER_TIKTOK).contains("general"));
+        assertTrue(PlayerActivity.otherOrderLine(Reco.SRC_BACKUP, "", "TikTok is showing a check on the phone", Prefs.ORDER_TIKTOK).contains("without your account"));
+        assertTrue(PlayerActivity.stillSignedIn("1", Reco.IN));
+        assertTrue(PlayerActivity.stillSignedIn("1", ""));
+        assertFalse(PlayerActivity.stillSignedIn("1", Reco.EXPIRED));
+        assertFalse(PlayerActivity.stillSignedIn("0", Reco.UNKNOWN));
+        assertFalse(PlayerActivity.stillSignedIn("", ""));
     }
 
     @Test public void forYouOrderPutsTheAccountsPicksFirst() {
@@ -142,6 +147,17 @@ public class Round13Test {
         assertEquals(2, Reco.rank(Room.PICK_BACKUP, 0));
         assertEquals(3, Reco.rank(Room.PICK_NONE, 0));
         assertEquals(3, BrowseView.PICK_GLYPH.length);
+    }
+
+    @Test public void tiktoksOrderIsTheFreshPagesOrder() {
+        Room a = room("a", "", 1), b = room("b", "", 2), c = room("c", "", 3), d = room("d", "", 4);
+        a.seenAt = 5; b.seenAt = 100; c.seenAt = 7; d.seenAt = 120;
+        List<Room> l = new ArrayList<>(Arrays.asList(a, b, c, d));
+        TikTokBridge.freshFirst(l, 100);
+        assertEquals(Arrays.asList(b, d, a, c), l);
+        List<Room> all = new ArrayList<>(Arrays.asList(a, c));
+        TikTokBridge.freshFirst(all, 100);                    // none fresh: as it was
+        assertEquals(Arrays.asList(a, c), all);
     }
 
     // ---- the backup's searches

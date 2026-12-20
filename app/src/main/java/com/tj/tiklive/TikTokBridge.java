@@ -656,7 +656,7 @@ public final class TikTokBridge {
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
         boolean in = signedIn();
         if (was) Diag.log("sign-in finished: " + (in ? "signed in" : "not signed in"));
-        if (was) forgetAccount();                  // round 13: a new sign-in is checked afresh (it may be another account)
+        if (was) { forgetAccount(); dropAccountMarks(); }   // round 13: a new sign-in is checked afresh (it may be another account)
         synchronized (lock) { if ("login".equals(page)) page = ""; }   // the next request opens its own page
         return in;
     }
@@ -701,6 +701,7 @@ public final class TikTokBridge {
         });
         synchronized (lock) { chatLines.clear(); chatUser = ""; chatEpoch++; profiles.clear(); following.clear(); usersFound.clear(); fypRooms = new ArrayList<>(); fypAt = -1; }
         forgetAccount();
+        dropAccountMarks();
         destroy();
     }
 
@@ -823,6 +824,9 @@ public final class TikTokBridge {
                 synchronized (lock) {
                     snap = liveOnly(feed.values());
                     sortRooms(snap, sort);
+                    // Round 13 (review M5): TikTok's own order is the order of the FRESH page (its algorithm's for the account);
+                    // lives only kept from earlier looks follow it (they kept their old places in the map).
+                    if (sort == SORT_NONE) freshFirst(snap, t0);
                     if (lastWhy().isEmpty() && !snap.isEmpty()) { firstSort = sort; firstAt = t0; }
                 }
             } else {
@@ -882,6 +886,17 @@ public final class TikTokBridge {
         if (manualBusy()) return "signin";
         more();
         return "ok";
+    }
+
+    /** Round 13: lives seen since {@code since} first, each part in the order it had (stable). Pure, unit-tested. */
+    static void freshFirst(List<Room> l, long since) {
+        if (l.size() < 2) return;
+        List<Room> fresh = new ArrayList<>(), old = new ArrayList<>();
+        for (Room r : l) (r.seenAt >= since ? fresh : old).add(r);
+        if (fresh.isEmpty() || old.isEmpty()) return;
+        l.clear();
+        l.addAll(fresh);
+        l.addAll(old);
     }
 
     static void sortRooms(List<Room> l, int sort) {
@@ -1426,6 +1441,7 @@ public final class TikTokBridge {
      * {@code minGapMs}: the tablet's poll (round 11): answers that have lines are at least this far apart on one page.
      */
     public List<ChatLine> chat(String user, int since, int tabletEpoch, long waitMs, ChatState out, long minGapMs) {
+        liveAskAt = SystemClock.elapsedRealtime();       // round 13: a For You reading on its way gives the page up
         boolean open;
         synchronized (lock) {
             lastUse = SystemClock.elapsedRealtime();      // chat polling keeps the page from idling out
@@ -1652,6 +1668,7 @@ public final class TikTokBridge {
             }
             case "fyp": {
                 // Round 13: one answer of the account's For You page (its videos): the creators in it who are live now.
+                synchronized (lock) { if (!"fyp".equals(page)) return; }   // not read at all once the phone left the page
                 LinkedHashMap<String, String> got = new LinkedHashMap<>();
                 int n = Reco.fypLives(text, got);
                 synchronized (lock) {
@@ -2665,6 +2682,8 @@ public final class TikTokBridge {
     private List<Room> fypRooms = new ArrayList<>();
     private long fypAt = -1;
     private volatile String fypWhy = "";
+    // When the tablet last asked for a live's page (chat or /watch): a For You reading on its way gives the page up.
+    private volatile long liveAskAt = -1;
 
     /** Reco.IN / OUT / EXPIRED / UNKNOWN: the session cookie and what TikTok said about it. */
     public String accountState() { return Reco.state(signedIn(), acctRead); }
@@ -2672,6 +2691,16 @@ public final class TikTokBridge {
     public String accountName() { return signedIn() ? acctName : ""; }
     /** Why the last For You reading has no lives ("" when it had some). */
     public String fypWhy() { return fypWhy; }
+
+    /** Round 13 (review): what the last account said about creators (followed, its For You page) goes with it. */
+    private void dropAccountMarks() {
+        synchronized (lock) {
+            for (Room r : feed.values()) { r.follow = 0; if (r.pick == Room.PICK_FOLLOWING || r.pick == Room.PICK_FYP) r.pick = Room.PICK_NONE; }
+            following.clear();
+            fypRooms = new ArrayList<>();
+            fypAt = -1;
+        }
+    }
 
     private void forgetAccount() {
         acctRead = Reco.UNKNOWN;
@@ -2682,7 +2711,13 @@ public final class TikTokBridge {
     }
 
     private void onAccountSeen(String name, String how) {
-        if (!name.isEmpty()) {
+        if (name.isEmpty() && "page-uid".equals(how) && signedIn()) {
+            // Signed in, the page gave no handle (review): a reading all the same, the name stays as it was.
+            if (!Reco.IN.equals(acctRead)) Diag.log("account: the page says signed in (no handle given)");
+            acctRead = Reco.IN;
+            acctAt = SystemClock.elapsedRealtime();
+            acctPageNone = false;
+        } else if (!name.isEmpty()) {
             boolean changed = !name.equals(acctName) || !Reco.IN.equals(acctRead);
             acctName = name;
             acctRead = Reco.IN;
@@ -2718,6 +2753,7 @@ public final class TikTokBridge {
         String[] a = apiCall("GET", ACCOUNT_URL, "", false, Math.max(1000, Math.min(ms, 8000)));
         if (a == null) { Diag.log("account: TikTok's account check gave no answer"); return accountState(); }
         String[] r = Reco.fromPassport(a[1]);
+        acctPageNone = false;                       // answered: the next ask waits the full 15 minutes (review)
         if (Reco.IN.equals(r[0])) {
             acctRead = Reco.IN;
             if (!r[1].isEmpty()) acctName = r[1];
@@ -2770,6 +2806,8 @@ public final class TikTokBridge {
                     ready = "fyp".equals(page) && !state.startsWith("loading");
                 }
                 if (check) break;
+                // Review H1: the tablet asked for a live's page (its chat, or /watch) meanwhile: that live comes first.
+                if (liveAskAt > t0) { taken = true; break; }
                 if (ready && asks < FYP_ASKS && now - lastAsk > MORE_GAP_MS) {
                     js("window.__tlMore && window.__tlMore(1)");       // the next video: the page asks TikTok for more
                     asks++;
@@ -2784,6 +2822,11 @@ public final class TikTokBridge {
             }
         } finally { leave(); }
         Reco.keepFirst(cand, FYP_MAX);
+        // Review M4: the LIVE page again (TikTok's feed for the account), so Browse's next pages need no reload; not when a
+        // live's page or another request took over.
+        boolean reopen;
+        synchronized (lock) { reopen = "fyp".equals(page) && !taken && liveAskAt <= t0 && activeLists == 0; }
+        if (reopen) loadOwned("live", LIVE_URL);
         // The rooms the page carried itself, then each live creator looked up (four at a time), in the page's order.
         final java.util.concurrent.ConcurrentHashMap<String, Room> got = new java.util.concurrent.ConcurrentHashMap<>();
         for (Room r : carried) if (r.isLive() && !r.user.isEmpty()) got.put(r.user.toLowerCase(java.util.Locale.ROOT), r);
