@@ -1,5 +1,9 @@
 # TikLive handoff (read this first)
 
+## ROUND 12 (AI Hub merged report: W1-W6 + F1-F33, 2026-12-20) - resume here
+Plan and rules: `docs/ROUND12_PLAN.md`. Work branch `claude/aihub-access-check-mvxn58` (from d6aaf96). Commit + push after each group.
+- [ ] A F1-F17  - [ ] B F18-F20  - [ ] C F21-F25  - [ ] D F26-F30  - [ ] E F31-F33  - [ ] tests green  - [ ] released
+
 ## ROUND 11 (speed, battery and sleep review of the whole app, 2026-12-19) - resume here
 Tj's ask: "review the entire apps for speed and battery efficiency improvements and that they properly sleep when not in use";
 "make sure nothing is wasteful on either the phone or tablet batteries". Decided by Tj: the phone's hotspot stays on when TikLive
