@@ -1460,6 +1460,8 @@ public final class PlayerActivity extends Activity {
                 if (busy) { main.postDelayed(feedInfoPoll, 15_000); return; }
                 phoneLooking = false;
                 browse.setLooking(false);
+                // Round 12 F30: the phone stopped and TikTok's feed has nothing more for this look: say how to get new ones.
+                if (!f.optBoolean("more", true) && !grew) browse.setNote("TikTok has no more lives for this look: ⟳ starts a fresh one.");
                 if (!grew && total <= browseFetched) return;
                 if (keptReloadDone || browseLoading) return;
                 keptReloadDone = true;
