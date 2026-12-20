@@ -101,7 +101,19 @@ public final class Room {
             }
         }
 
-        boolean isHevc() { return codec.contains("265") || codec.contains("hevc") || codec.contains("bytevc1"); }
+        boolean isHevc() {
+            if (codec.contains("265") || codec.contains("hevc") || codec.contains("bytevc1") || codec.contains("bvc1")) return true;
+            if (!codec.isEmpty()) return false;              // TikTok named another codec (h264)
+            // Round 13b: TikTok did not name the codec. Its addresses often say it ("..._bytevc1...", "...h265...").
+            return hevcHint(flv) || hevcHint(hls);
+        }
+
+        /**
+         * Round 13b: an origin stream whose codec TikTok did not name. "origin" is the creator's own upload, not one of
+         * TikTok's H.264 copies: many phones upload H.265, which the FLV reader cannot play (a container error), so it goes
+         * after the named H.264 streams of its size.
+         */
+        boolean riskyOrigin() { return codec.isEmpty() && ("origin".equalsIgnoreCase(quality) || flv.contains("_or4") || flv.contains("-or4")); }
     }
 
     /** One way to play the room: an address and whether it is HLS (else FLV). */
@@ -124,6 +136,19 @@ public final class Room {
         if (ua != ub) return ua ? 1 : -1;
         return Long.compare(a.viewers, b.viewers);
     };
+
+    /** Round 13b: an address that says it carries H.265 (TikTok's ByteVC1 is H.265). */
+    static boolean hevcHint(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        return u.contains("bytevc1") || u.contains("_h265") || u.contains("-h265") || u.contains("hevc") || u.contains("codec=h265");
+    }
+
+    /**
+     * Round 13b: set once an origin FLV failed to open as a container this run (it was H.265). From then on every origin
+     * stream whose codec TikTok did not name is tried after the H.264 ones (see {@link #ordered}).
+     */
+    static volatile boolean originFlvFailed;
 
     public boolean isLive() { return status == 2 || (status == 0 && !streams.isEmpty()); }
     public boolean hasStreams() { return !streams.isEmpty(); }
@@ -155,13 +180,18 @@ public final class Room {
             vids.add(s);
         }
         final int cap = maxShort <= 0 ? Integer.MAX_VALUE : maxShort;
+        final boolean demoteOrigin = originFlvFailed;
         Collections.sort(vids, (a, b) -> {
             if (a.isHevc() != b.isHevc()) return a.isHevc() ? 1 : -1;  // H.265 last: old tablets may not decode it
+            // Round 13b: after an origin FLV failed as H.265 this run, an origin of unnamed codec goes after the named ones.
+            if (demoteOrigin && a.riskyOrigin() != b.riskyOrigin()) return a.riskyOrigin() ? 1 : -1;
             int sa = a.shortSide(), sb = b.shortSide();
             boolean fa = sa <= cap, fb = sb <= cap;
             if (fa != fb) return fa ? -1 : 1;                 // fitting ones first
             if (sa != sb) return fa ? Integer.compare(sb, sa)  // fitting: biggest first
                                     : Integer.compare(sa, sb); // too big: smallest first
+            // Round 13b: the same size: TikTok's own H.264 copy before the creator's origin of unnamed codec.
+            if (a.riskyOrigin() != b.riskyOrigin()) return a.riskyOrigin() ? 1 : -1;
             return 0;
         });
         return vids;
@@ -222,6 +252,10 @@ public final class Room {
             if (sd != null) parseStreamHolder(sd, r.streams);
             JSONObject su = live.optJSONObject("stream_url");
             if (su != null) parseStreamHolder(su, r.streams);
+            // Round 13b: TikTok's web page can give the H.265 streams apart ("hevcStreamData"; the codec often unnamed in
+            // them): read too, marked H.265, so a live that has only those still plays (over HLS) instead of "no stream".
+            JSONObject hd = live.optJSONObject("hevcStreamData");
+            if (hd != null) parseStreamHolder(hd, r.streams, "h265");
             if (r.status == 4) r.streams.clear();
             return r.roomId.isEmpty() && r.user.isEmpty() ? null : r;
         }
@@ -260,7 +294,10 @@ public final class Room {
         return g == 1 || g == 2 ? g : 0;
     }
 
-    static void parseStreamHolder(JSONObject su, List<Stream> out) {
+    static void parseStreamHolder(JSONObject su, List<Stream> out) { parseStreamHolder(su, out, ""); }
+
+    /** {@code defaultCodec}: the codec of a stream whose own parameters name none ("" = unknown). */
+    static void parseStreamHolder(JSONObject su, List<Stream> out, String defaultCodec) {
         // New layout: a JSON string with one entry per quality.
         JSONObject pull = null;
         JSONObject core = su.optJSONObject("live_core_sdk_data");
@@ -284,7 +321,8 @@ public final class Room {
                     s.hls = str(main, "hls");
                     JSONObject sdk = asObject(main.opt("sdk_params"));
                     if (sdk != null) readSdk(s, sdk);
-                    if (!s.flv.isEmpty() || !s.hls.isEmpty()) out.add(s);
+                    if (s.codec.isEmpty()) s.codec = defaultCodec;
+                    if ((!s.flv.isEmpty() || !s.hls.isEmpty()) && !hasUrl(out, s.flv.isEmpty() ? s.hls : s.flv)) out.add(s);
                 }
             }
         }
@@ -332,7 +370,8 @@ public final class Room {
     }
 
     private static void readSdk(Stream s, JSONObject sdk) {
-        s.codec = str(sdk, "VCodec", "vcodec").toLowerCase();
+        s.codec = str(sdk, "VCodec", "vcodec", "v_codec").toLowerCase(java.util.Locale.ROOT);
+        if ("avc".equals(s.codec) || "avc1".equals(s.codec)) s.codec = "h264";
         String res = str(sdk, "resolution");
         int x = res.indexOf('x');
         if (x > 0) {
@@ -380,6 +419,9 @@ public final class Room {
 
     public JSONObject toJson() { return toJson(-1); }
 
+    /** Streams a Browse / feed page carries per live (round 13b: 3). */
+    static final int LIST_STREAMS = 3;
+
     /**
      * {@code forQuality} >= 0: only the two streams the tablet would try first at that quality (0 = best) go along,
      * which is what a Browse page needs (a grid of 40 lives with every quality's addresses is ~4 KB a live, most of it
@@ -395,9 +437,11 @@ public final class Room {
             if (pick > 0) o.put("pk", pick);
             JSONArray a = new JSONArray();
             List<Stream> send = streams;
-            if (forQuality >= 0 && streams.size() > 2) {
+            if (forQuality >= 0 && streams.size() > LIST_STREAMS) {
                 List<Stream> ord = ordered(forQuality);
-                send = new ArrayList<>(ord.subList(0, Math.min(2, ord.size())));
+                // Round 13b: three (was two): when the first one is an H.265 origin TikTok did not name, the third is
+                // usually a plain H.264 copy, so the live plays without a "Reconnecting" lookup.
+                send = new ArrayList<>(ord.subList(0, Math.min(LIST_STREAMS, ord.size())));
                 o.put("fq", forQuality);         // trimmed for this quality: another quality needs a lookup (/room)
             }
             for (Stream s : send) {

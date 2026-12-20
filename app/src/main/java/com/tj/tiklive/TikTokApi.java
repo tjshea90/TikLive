@@ -180,6 +180,9 @@ public final class TikTokApi {
         return byUser(target.startsWith("@") ? target.substring(1) : target, deadline);
     }
 
+    /** A short, safe piece of an answer for the log. */
+    static String shortBody(String s) { return trim(s == null ? "" : s); }
+
     private static String trim(String s) {
         if (s == null) return "";
         s = s.replace('\n', ' ');

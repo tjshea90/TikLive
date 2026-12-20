@@ -1020,14 +1020,22 @@ public final class TikTokBridge {
         synchronized (lock) { found.clear(); }
         int my = loadOwned("user:" + user, "https://www.tiktok.com/@" + Net.enc(user) + "/live");
         long end = SystemClock.elapsedRealtime() + waitMs;
+        Room best = null;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             synchronized (lock) {
-                if (job != my) return null;                             // another request took the page
-                for (Room r : found.values()) if (r.user.equalsIgnoreCase(user)) return r;
+                if (job != my) return best;                             // another request took the page
+                for (Room r : found.values()) {
+                    if (!r.user.equalsIgnoreCase(user)) continue;
+                    // Round 13b (Tj's log 2026-12-20): the page's first data often has the room without its streams; the
+                    // page's own room/enter answer brings them a second or two later. Wait for those (5 s more at most).
+                    if (r.hasStreams()) return r;
+                    if (best == null) { best = r; end = Math.min(end, SystemClock.elapsedRealtime() + 5000); }
+                }
             }
-            sleepWait(800);
+            sleepWait(400);
         }
-        return null;
+        if (best != null) Diag.log("live page @" + user + ": the room came without streams");
+        return best;
     }
 
     /** Round 12 F7: the feed's own "more" asks while a request waits: at most this many, this far apart, stop after this many still. */
@@ -2839,7 +2847,12 @@ public final class TikTokBridge {
                 String[] c;
                 while ((c = todo.poll()) != null && SystemClock.elapsedRealtime() < deadline - 1000) {
                     try {
-                        Room r = TikTokApi.byRoomId(c[1], deadline);
+                        // Round 13b: signed in through the page first (TikTok refuses many signed-out room lookups now).
+                        Room r = lookupSigned("@" + c[0], deadline - SystemClock.elapsedRealtime() - 500);
+                        if (r == null || !r.hasStreams()) {
+                            try { Room p = TikTokApi.byRoomId(c[1], deadline); if (p != null && (r == null || p.hasStreams())) r = p; }
+                            catch (Exception ignored) { }
+                        }
                         if (r != null && r.isLive()) {
                             if (r.user.isEmpty()) r.user = c[0];
                             got.put(c[0], r);
@@ -2871,6 +2884,72 @@ public final class TikTokBridge {
         Diag.log("for you page: " + items + " videos read, " + cand.size() + " creators said live, " + out.size() + " lives found in "
                 + (SystemClock.elapsedRealtime() - t0) + " ms" + (why.isEmpty() ? "" : " (" + why + ")"));
         return out;
+    }
+
+    // ---------------------------------------------------------------- round 13b: lookups through the signed-in page
+
+    /**
+     * Round 13b (Tj's log, 2026-12-20: room/info answered status_code 4003110 with no data, and api-live gave live rooms with
+     * no streams, for about half the lives): TikTok now gives a live's stream addresses only to a signed-in visitor. So the
+     * phone asks through its own signed-in page, with the page's cookies: api-live/user/room for "@name" (same site), or
+     * webcast room/info for "#roomId". Null when not signed in, no page could be had, or TikTok gave nothing readable.
+     * Worker thread; uses whichever TikTok page is open (no page is taken; one is opened only when none is).
+     */
+    public Room lookupSigned(String target, long ms) {
+        if (target == null || target.length() < 2 || ms < 2500 || !signedIn() || manualBusy() || backoffActive()) return null;
+        long t0 = SystemClock.elapsedRealtime();
+        if (!ensurePage(Math.min(ms - 1500, 8000))) return null;
+        String url = signedLookupUrl(target, webcastBase());
+        if (url == null) return null;
+        long left = ms - (SystemClock.elapsedRealtime() - t0);
+        if (left < 1500) return null;
+        String[] a = apiCall("GET", url, "", target.startsWith("#"), Math.min(left, 10_000));
+        if (a == null) { Diag.log("signed lookup " + target + ": no answer from the page"); return null; }
+        Room r = parseLookup(a[1]);
+        if (r != null && r.user.isEmpty() && target.startsWith("@")) r.user = target.substring(1);
+        if (r != null && r.roomId.isEmpty() && target.startsWith("#")) r.roomId = target.substring(1);
+        Diag.log("signed lookup " + target + ": http " + a[0] + (r == null ? ", nothing readable (" + TikTokApi.shortBody(a[1]) + ")"
+                : ", status " + r.status + ", " + r.streams.size() + " streams"));
+        return r;
+    }
+
+    /** The webcast host the page itself uses (webcast.us.tiktok.com in the US), from its last webcast request. */
+    private String webcastBase() {
+        String t;
+        synchronized (lock) { t = webcastTemplate; }
+        return webcastBaseOf(t);
+    }
+
+    /** Pure: "https://HOST" of a webcast address on a TikTok host, else https://webcast.tiktok.com. */
+    static String webcastBaseOf(String template) {
+        java.util.regex.Matcher m = Pattern.compile("^https://(webcast[a-z0-9.-]*\\.tiktok\\.com)/").matcher(template == null ? "" : template);
+        return m.find() ? "https://" + m.group(1) : "https://webcast.tiktok.com";
+    }
+
+    /** Pure: the signed lookup's address for "@name" or "#roomId" (null for anything else). */
+    static String signedLookupUrl(String target, String webcastBase) {
+        if (target == null) return null;
+        if (target.startsWith("@")) {
+            String u = Prefs.cleanUser(target.substring(1));
+            if (u.isEmpty()) return null;
+            return "https://www.tiktok.com/api-live/user/room/?aid=1988&app_name=tiktok_web&device_platform=web_pc&app_language=en"
+                    + "&uniqueId=" + Net.enc(u) + "&sourceType=54";
+        }
+        if (target.startsWith("#") && target.substring(1).matches("[0-9]{6,25}")) {
+            return webcastBase + "/webcast/room/info/?aid=1988&app_name=tiktok_web&device_platform=web_pc&app_language=en&room_id=" + target.substring(1);
+        }
+        return null;
+    }
+
+    /** Pure: a room from an api-live or room/info answer ({"data": ...}), or null. */
+    static Room parseLookup(String text) {
+        if (text == null || text.isEmpty() || text.charAt(0) != '{') return null;
+        try {
+            JSONObject d = new JSONObject(text).optJSONObject("data");
+            return d == null ? null : Room.parseAny(d);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     // ---------------------------------------------------------------- called from the page's JavaScript

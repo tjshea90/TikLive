@@ -1084,14 +1084,24 @@ public final class HelperService extends Service {
         // The tablet waits 35 s for a lookup. Stop asking TikTok before that, so the phone's answer ("TikTok is
         // slow") arrives in time instead of the tablet reporting a phone that is in fact fine.
         long deadline = SystemClock.elapsedRealtime() + 28000;
-        try { r = TikTokApi.resolve(t, deadline); }
-        catch (TikTokApi.NotFound e) { return err(e.getMessage()); }     // no such account: nothing to look for on its page
-        catch (Exception e) { w = e.getMessage(); }
-        if ((r == null || (r.status == 2 && !r.hasStreams())) && t.startsWith("@")) {
+        // Round 13b (Tj's log, 2026-12-20): TikTok now gives many lives' stream addresses to signed-in visitors only (the
+        // signed-out room/info answered status_code 4003110, api-live gave the room with no streams). Signed in, the phone
+        // asks through its own page first; the plain lookups and then the live page follow when that gives no streams.
+        if (TikTokBridge.signedIn() && !stopped()) r = bridge.lookupSigned(t, 9000);
+        if (r == null || !r.hasStreams()) {
+            try {
+                Room p = TikTokApi.resolve(t, deadline);
+                if (p != null && (r == null || p.hasStreams() || (r.status != 2 && p.status != 0))) r = p;
+            }
+            catch (TikTokApi.NotFound e) { if (r == null) return err(e.getMessage()); }   // no such account: nothing to look for on its page
+            catch (Exception e) { w = e.getMessage(); }
+        }
+        String name = t.startsWith("@") ? t.substring(1) : r != null ? r.user : "";
+        if ((r == null || (r.status == 2 && !r.hasStreams())) && !name.isEmpty()) {
             long rest = deadline - SystemClock.elapsedRealtime();
             if (rest > 4000 && !stopped()) {
-                Room p = bridge.profile(t.substring(1), Math.min(15000, rest - 1000));
-                if (p != null) r = p;
+                Room p = bridge.profile(name, Math.min(15000, rest - 1000));
+                if (p != null && (r == null || p.hasStreams())) r = p;
             }
         }
         if (r == null) return err(w == null || w.isEmpty() ? "TikTok did not answer" : w);

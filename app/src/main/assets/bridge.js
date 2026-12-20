@@ -150,15 +150,18 @@
   if (origFetch) {
     window.fetch = function (input, init) {
       var url = (typeof input === 'string') ? input : (input && input.url) || '';
-      if (!own[url]) started(url);
+      var mine = !!own[url];                              // one of the phone's own requests (__tlApi)
+      if (!mine) started(url);
       var p = origFetch.apply(this, arguments);
       if (interesting(url)) {
         p.then(function (r) {
           try {
             B.seen(String(url));
-            if (!own[url]) refusedCheck(url, r.status);       // the phone's own requests: Java reads their status
+            if (!mine) refusedCheck(url, r.status);       // the phone's own requests: Java reads their status
             var dk = dataKind(url);
-            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); harvest(t, url); }, function () {});
+            // Round 13b: the phone's own lookups (a live's details) answer the phone only: their rooms do not go into the
+            // list of the page that happens to be open (a topic, the LIVE feed).
+            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); if (!mine) harvest(t, url); else if (own[url] && !dk) delete own[url]; }, function () {});
           } catch (e) {}
         }, function () {});
       }

@@ -862,8 +862,14 @@ public final class PlayerActivity extends Activity {
                 }
             }
             @Override public void onPlayerError(PlaybackException e) {
-                Diag.log("play error on " + label() + ": " + e.getErrorCodeName() + " " + e.getMessage());
-                failSource(e.getErrorCodeName());
+                // Round 13b: the cause too ("Video format not supported: 12" = H.265 inside FLV; an HTTP status), so the log
+                // says which stream type fails.
+                Throwable c = e.getCause();
+                Diag.log("play error on " + label() + ": " + e.getErrorCodeName() + " " + e.getMessage()
+                        + (c == null ? "" : " / " + c.getClass().getSimpleName() + ": " + c.getMessage()));
+                if (e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                        || e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED) containerFailed();
+                failSource(friendlyError(e.errorCode, e.getErrorCodeName()));
             }
         });
     }
@@ -1103,6 +1109,99 @@ public final class PlayerActivity extends Activity {
         lastStreamText = (firstFrameMs >= 0 ? "first frame " + firstFrameMs + " ms · " : "") + label() + " · " + rebuffers + " stalls"
                 + (droppedFrames > 0 ? " · " + droppedFrames + " frames dropped" : "")
                 + (decoderName.isEmpty() ? "" : " · " + decoderKind(decoderName) + " decoder");
+    }
+
+    /**
+     * Round 13b: the stream would not open as a video file. On an FLV this is nearly always H.265 inside it (TikTok's origin
+     * of a creator who uploads H.265; the FLV reader plays H.264 only): from now on, this run, an origin stream of unnamed
+     * codec goes after the H.264 copies. The first bytes are read once in the background, for the log only.
+     */
+    private void containerFailed() {
+        if (sources == null || sourceIdx < 0 || sourceIdx >= sources.size() || room == null) return;
+        final Room.Source s = sources.get(sourceIdx);
+        if (!s.hls) {
+            for (Room.Stream st : room.streams) {
+                if (s.url.equals(st.flv) && st.riskyOrigin() && !Room.originFlvFailed) {
+                    Room.originFlvFailed = true;
+                    Diag.log("an origin FLV of unnamed codec failed to open: origins go after TikTok's H.264 copies from now on");
+                }
+            }
+        }
+        if (sniffs >= 3) return;                         // three looks per run are enough to tell what TikTok sends
+        sniffs++;
+        final String label = s.label;
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(s.url).openConnection();
+                c.setConnectTimeout(6000);
+                c.setReadTimeout(6000);
+                c.setRequestProperty("User-Agent", UA);
+                c.setRequestProperty("Referer", "https://www.tiktok.com/");
+                c.setRequestProperty("Range", "bytes=0-4095");
+                int code = c.getResponseCode();
+                byte[] b = new byte[4096];
+                int n = 0;
+                try (java.io.InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream()) {
+                    int k;
+                    while (in != null && n < b.length && (k = in.read(b, n, b.length - n)) > 0) n += k;
+                }
+                c.disconnect();
+                Diag.log("stream " + label + " answered " + code + " " + c.getContentType() + ": " + describeStart(java.util.Arrays.copyOf(b, n)));
+            } catch (Exception ex) {
+                Diag.log("stream " + label + ": could not read its start (" + ex.getClass().getSimpleName() + ")");
+            }
+        }, "stream-sniff").start();
+    }
+    private int sniffs;
+
+    /**
+     * Round 13b: what a stream's first bytes are, in words for the log: an FLV and its first video and audio codecs
+     * (7 H.264, 12 H.265; an extended header with its fourcc), an HLS list, or the start of text TikTok sent instead. Pure.
+     */
+    static String describeStart(byte[] b) {
+        if (b == null || b.length == 0) return "nothing";
+        if (b.length >= 9 && b[0] == 'F' && b[1] == 'L' && b[2] == 'V') {
+            int off = ((b[5] & 0xff) << 24 | (b[6] & 0xff) << 16 | (b[7] & 0xff) << 8 | (b[8] & 0xff)) + 4;
+            StringBuilder out = new StringBuilder("FLV");
+            boolean video = false, audio = false;
+            for (int i = 0; i < 12 && off + 12 <= b.length; i++) {
+                int type = b[off] & 0x1f, size = (b[off + 1] & 0xff) << 16 | (b[off + 2] & 0xff) << 8 | (b[off + 3] & 0xff);
+                int first = b[off + 11] & 0xff;
+                if (type == 9 && !video) {
+                    video = true;
+                    if ((first & 0x80) != 0 && off + 16 <= b.length) out.append(", video extended ").append(new String(b, off + 12, 4, java.nio.charset.StandardCharsets.US_ASCII));
+                    else {
+                        int id = first & 0x0f;
+                        out.append(", video codec ").append(id).append(id == 7 ? " (H.264)" : id == 12 ? " (H.265: the FLV reader can't play it)" : "");
+                    }
+                } else if (type == 8 && !audio) {
+                    audio = true;
+                    out.append(", audio format ").append(first >> 4).append((first >> 4) == 10 ? " (AAC)" : "");
+                }
+                if (video && audio) break;
+                off += 11 + size + 4;
+            }
+            return out.toString();
+        }
+        String t = new String(b, 0, Math.min(b.length, 120), java.nio.charset.StandardCharsets.UTF_8).replaceAll("\\s+", " ").trim();
+        if (t.startsWith("#EXTM3U")) return "an HLS list";
+        return "not a video: \"" + t.replaceAll("[^\\x20-\\x7E]", "?") + "\"";
+    }
+
+    /** Round 13b: the reason shown when a live won't play, in plain words (the code name stays in the log). Pure. */
+    static String friendlyError(int code, String name) {
+        switch (code) {
+            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED:
+            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED:
+                return "TikTok sent a video type this player can't open";
+            case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS: return "TikTok refused the stream";
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED:
+            case PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT: return "the stream did not connect";
+            case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED:
+            case PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED:
+            case PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES: return "this tablet can't decode that video";
+            default: return name;
+        }
     }
 
     /** The source failed: try the next one, then ask the phone for fresh addresses once, then move on. */
