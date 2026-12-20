@@ -1,8 +1,29 @@
 # TikLive handoff (read this first)
 
 ## ROUND 12 (AI Hub merged report: W1-W6 + F1-F33, 2026-12-20) - resume here
-Plan and rules: `docs/ROUND12_PLAN.md`. Work branch `claude/aihub-access-check-mvxn58` (from d6aaf96). Commit + push after each group.
-- [ ] A F1-F17  - [ ] B F18-F20  - [ ] C F21-F25  - [ ] D F26-F30  - [ ] E F31-F33  - [ ] tests green  - [ ] released
+Plan and rules: `docs/ROUND12_PLAN.md`. Work branch `claude/aihub-access-check-mvxn58` (from d6aaf96), merged into
+`claude/tiklive-round11`; release = fast-forward `main` to it (CI releases only from main pushes).
+- [x] A F1-F17  - [x] B F18-F20  - [x] C F21-F25  - [x] D F26-F30  - [x] E F31-F33  - [x] 165 tests green + assembleRelease locally
+- [ ] released (check the newest Actions run on main: `gh api repos/tjshea90/TikLive/actions/runs?per_page=3`)
+Built (all NOT tested on a device or against TikTok): stale check flag cleared on every page load; check pause armed once per
+check; passing a check (or the phone's new "I passed the check: go on now" button) also ends a 403/429 pause that a check came
+with; check detection needs a visible element or a /captcha address ("check basis:" log); chat polls never replace a check page;
+the owner's first profile / accounts page may open during a 403/429 pause (once per 20 s); feed "more" every 3 s, none during a
+check, stops after 3 still asks; /say waits up to ~24 s for the live page, chat POST signed, chat-on prefetch waits 12 s on the
+last live too; profile answered under another name kept; X-Requested-With hidden on the helper page (phone checkbox); Browse:
+one apply path, all-hidden first page asks for more, no grid load while a profile is open; favorites lower-case; /profile
+/videos /users /following need the key; post video audio focus; sleep trim after a late request; late API replies dropped;
+failed photo clears the old one; 🔍 and ★ on the Browse bar; ★ on favorite cards, live favorites first past any filter;
+order menu Most / Fewest / TikTok / For you; chat box hint (async /ping), "On the phone", draft per creator; profile retry
+taps + cover counts; /following?favonly=1 (no page; failed lookups unknown) with the tablet rotating 40 favorites a minute;
+signed-in note; profile fallbacks (api/user/detail, item_list); Taste.java "For you" (watch seconds, words; ⚙ clear);
+dry-feed fresh look every 4 min max + "no more" note; "browse All: N replays (200:x 403:y)" log line.
+Log lines to read after Tj uses it: `check basis:`, `the owner said the check is passed`, `profile page opened during a feed
+pause`, `chat send (TikTok's chat request): … signed`, `chat send: the live page was not ready after`, `profile @x answered
+as @y`, `user detail asked`, `posts asked after the page gave none`, `favorites live: N of 40 checked`, `browse All: … replays`,
+`dry feed: fresh look`, `profile screen covers: N loaded, M refused`, `helper browser: X-Requested-With off`.
+Next round if the log says so: replays mostly 403 -> sign __tlGet like __tlApi (R9-04); many covers refused -> covers via the
+phone's /media relay; chat still refused while signed -> look at the answer text in `chat send`.
 
 ## ROUND 11 (speed, battery and sleep review of the whole app, 2026-12-19) - resume here
 Tj's ask: "review the entire apps for speed and battery efficiency improvements and that they properly sleep when not in use";

@@ -27,19 +27,27 @@ type its address in the tablet's ⚙ Settings.
   and the line under the count says so; when nothing matches, the grid says why instead of showing unrelated lives).
   The topics with the most viewers move to the front. While **All** is open the phone keeps looking for more lives
   for a few minutes ("still looking" on the count line). The last list shows at once, marked with its age, while the
-  phone finds today's. **▼ Most / ▲ Fewest** (top bar) switches
-  the order; for All the phone sorts everything it has kept, and the count says "found so far" because TikTok never
+  phone finds today's. The order button (top bar) picks **▼ Most** / **▲ Fewest** viewers, **◎ TikTok**'s own order
+  (with the phone signed in, that is your account's LIVE feed; the line under the count says which) or **✦ For you**
+  (creators you watched most, and lives whose title or name shares their words, first; learned on the tablet only,
+  cleared in ⚙). For All the phone sorts everything it has kept, and the count says "found so far" because TikTok never
   gives a full list. Scrolling near the end loads more by itself; ⟳ reloads (lives found in the last 30 minutes stay),
   **More lives** asks again. Tap one to watch it; swiping then goes through the grid in that order. The filter button
-  opens a menu: hide ♂ / ♀ only / everyone / ♀ first (♂ hidden; the default for new installs), **Mark all shown as ♀**, "count creators TikTok calls female as
+  opens a menu: hide ♂ / ♀ only / everyone / ♀ first (♂ hidden; the default for new installs; an install from before it
+  keeps "Hide ♂"), **Mark all shown as ♀**, "count creators TikTok calls female as
   ♀", and 2 or 3 columns. Turn "Open on Browse" off in ⚙ to start on the feed.
+- **🔍** on Browse searches **Accounts** (open a viewer's or creator's profile: their pictures, videos, ★ Favorite) or
+  **Lives**. **★** on Browse lists your favorites. Live favorites are at the top of the grid with a gold ★ on the cover,
+  whatever the filter; the phone checks up to 40 favorites a minute (all of them in turn) for lives the feed missed.
 - **Hold** a card or the video to mark that creator ♀ or ♂ (or save them). TikTok gives no gender, so these are your
   own labels, kept only on the tablet. Creators marked ♂ are hidden from Browse's default filter and from the LIVE
   feed and search (⚙ has a switch to show them).
 - **Swipe up** for the next live, **swipe down** for the one before (or the **Next** button, or the d-pad).
 - **Chat:** with "Show the live's chat" on (⚙), the phone reads the live's chat and the tablet shows it bottom-left,
   names in colour; a grey line says what the phone is doing (opening, waiting, no chat on this live, busy). Tap the
-  chat for 15 lines instead of 8, hold it to hide it for this live. Sending (💬, off by default) needs you signed in to TikTok **on the phone**.
+  chat for 15 lines instead of 8, hold it to hide it for this live. Sending (💬, off by default) needs you signed in to TikTok **on the phone**
+  and the helper locked to the tablet; the 💬 box says what is missing and has **On the phone** (the TikTok app opens the live there).
+- **TikTok's check (captcha):** when the phone shows one, pass it there (Show TikTok page) and press **I passed the check: go on now**.
 - **Hold** the video for **Open in the TikTok app on the phone**, to chat there with your own account.
 - **Search** finds lives by words; `@name` opens that person's live directly.
 - **☆** (Save; or double-tap the video) adds the person to Favorites. Favorites can be swiped through; ones that
