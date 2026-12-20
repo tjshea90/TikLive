@@ -48,6 +48,14 @@ final class Pairing {
     }
 
     /**
+     * Round 14 F11: as {@link #needsKey(String)}, also for {@code /topic?t=following}, which answers the same followed
+     * lives as {@code /following} (it went without the key before). Pure, unit-tested.
+     */
+    static boolean needsKey(String path, String topic) {
+        return needsKey(path) || ("/topic".equals(path) && Topics.FOLLOWING.equals(topic));
+    }
+
+    /**
      * Paths that act as the owner (post chat as the signed-in account, install an update, open an app, show the
      * sign-in code): only once the helper is locked to one tablet. A key alone is not enough, because an unlocked helper
      * accepts any key, so any device on the hotspot could otherwise post as the owner.

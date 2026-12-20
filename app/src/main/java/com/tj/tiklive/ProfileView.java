@@ -368,6 +368,7 @@ final class ProfileView extends FrameLayout {
         super.onWindowVisibilityChanged(visibility);
         // The app left the screen: the video stops (and its phone download with it), pictures stop loading.
         if (visibility != VISIBLE) {
+            waitingNext = false;                // round 14 F10: a late "more posts" answer must not start a post off screen
             if (player != null) { stopVideo(); vInfo.setText(postText() + "\n(Stopped. Tap Next post or ✕.)"); }
             // Round 11 (T16): the picture loader goes, as Browse's does: no 4 MB of covers kept in the background. Before,
             // it was only paused, and nothing asked again when TikLive came back, so a cover whose cell was drawn
@@ -525,7 +526,8 @@ final class ProfileView extends FrameLayout {
                 else postStatus();
                 boolean wanted = waitingNext;
                 waitingNext = false;
-                if (wanted && viewer.getVisibility() == VISIBLE) {
+                // Round 14 F10: and the window is still on the screen (the view's own flag stays VISIBLE after TikLive left).
+                if (wanted && viewer.getVisibility() == VISIBLE && getWindowVisibility() == VISIBLE) {
                     if (postIdx + 1 < posts.size() && posts.size() > before) openPost(postIdx + 1);
                     else vInfo.setText(postText() + "\n(" + (fe.isEmpty() ? "No more posts." : fe) + ")");
                 }

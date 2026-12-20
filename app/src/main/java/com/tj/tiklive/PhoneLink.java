@@ -218,6 +218,7 @@ public final class PhoneLink {
      * Browse request the owner no longer wants: a new topic, or the app left the screen).
      */
     public String getText(String path, int timeoutMs, AtomicReference<HttpURLConnection> handle) throws Exception {
+        path = withOpen(path, openId);
         String h = hostForRequest();
         HttpURLConnection c = (HttpURLConnection) new URL(baseFor(h) + path).openConnection();
         c.setConnectTimeout(3000);
@@ -238,6 +239,23 @@ public final class PhoneLink {
             if (handle != null) handle.compareAndSet(c, null);
             c.disconnect();
         }
+    }
+
+    /**
+     * Round 14 F4: this opening of TikLive (new in each onStart). Every request names it (o=), so the phone can turn away
+     * the late requests of an opening that its /sleep ended instead of waking up for them. "" before the first onStart.
+     */
+    static volatile String openId = "";
+
+    /** A new opening id (onStart): short, different each time. */
+    static String newOpenId() {
+        return Long.toString(System.nanoTime() & 0xffffffffffL, 36) + Integer.toString((int) (Math.random() * 1296), 36);
+    }
+
+    /** {@code path} with {@code o=<id>} added, unless it has an o= already or the id is empty. Pure, unit-tested. */
+    static String withOpen(String path, String id) {
+        if (id == null || id.isEmpty() || path.contains("?o=") || path.contains("&o=")) return path;
+        return path + (path.indexOf('?') >= 0 ? "&" : "?") + "o=" + id;
     }
 
     /** Ends a request held in {@code handle} now (from any thread; the network close runs on its own short thread). */
@@ -279,6 +297,12 @@ public final class PhoneLink {
             meta[6] = o.optString("acct", "");
             meta[7] = Reco.cleanName(o.optString("account", ""));
             meta[8] = o.optBoolean("check") ? "1" : "";
+        }
+        // Round 14 F5: the favorites the phone really got an answer for (null: an older phone that does not say).
+        if (meta != null && meta.length >= 10) {
+            JSONArray ca = o.optJSONArray("checked");
+            if (ca == null) meta[9] = null;
+            else { StringBuilder b = new StringBuilder(); for (int i = 0; i < ca.length(); i++) b.append(i > 0 ? "," : "").append(ca.optString(i)); meta[9] = b.toString(); }
         }
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         JSONArray a = o.optJSONArray("rooms");

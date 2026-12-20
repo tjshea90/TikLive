@@ -46,7 +46,15 @@ public final class TikTokApi {
     /** A room for this @name: live with addresses, or status 4 when not live. Throws when TikTok would not say. */
     public static Room byUser(String user) throws Exception { return byUser(user, 0); }
 
-    public static Room byUser(String user, long deadline) throws Exception {
+    public static Room byUser(String user, long deadline) throws Exception { return byUser(user, deadline, false); }
+
+    /**
+     * {@code liveIsEnough} (round 14 F6): the caller only needs to know whether the creator is live (the favorites check,
+     * the search's @name fallback). Then a "live" from api-live is kept when room/info refuses the details (it throws for
+     * signed-out lookups now), instead of being thrown away for a ~0.5 MB live-page download that seldom has them; a tap
+     * on the card looks the streams up through /room as before.
+     */
+    public static Room byUser(String user, long deadline, boolean liveIsEnough) throws Exception {
         user = Prefs.cleanUser(user);
         if (user.isEmpty()) throw new IllegalArgumentException("no name");
         Exception first = null;
@@ -60,8 +68,13 @@ public final class TikTokApi {
             if (room != null) {
                 if (room.user.isEmpty()) room.user = user;
                 if (room.status == 2 && !room.hasStreams() && !room.roomId.isEmpty()) {
-                    Room full = byRoomId(room.roomId, deadline);
-                    if (full.hasStreams()) return keepNames(full, room);
+                    try {
+                        Room full = byRoomId(room.roomId, deadline);
+                        if (full.hasStreams()) return keepNames(full, room);
+                    } catch (Exception e) {
+                        if (!liveIsEnough) throw e;
+                        Diag.log("api-live @" + user + ": live, room/info gave no details (" + e.getMessage() + ")");
+                    }
                 }
                 Diag.log("api-live @" + user + ": status " + room.status + ", " + room.streams.size() + " streams");
                 if (room.status != 0) return room;

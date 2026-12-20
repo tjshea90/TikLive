@@ -78,7 +78,9 @@ final class BrowseView extends LinearLayout {
     // shown in "All" with "For you" and kept 10 minutes after they were last seen; each kind is replaced by its next list.
     private final LinkedHashMap<String, Room> picks = new LinkedHashMap<>();
     private final java.util.HashMap<String, Long> pickSeenAt = new java.util.HashMap<>();
-    static final long PICK_KEEP_MS = 10 * 60_000L;
+    // Round 14 F7: 15 min, not 10 (the For You page is read every 10 minutes and that read takes up to 50 s, so its
+    // picks fell out a moment before each new reading; a failed reading is now retried within a minute).
+    static final long PICK_KEEP_MS = 15 * 60_000L;
     private boolean accountSource;               // "For you" from the account (TikTok's order) or the backup (Taste)
     private String sourceLine = "";              // which source Browse uses, said plainly (top line of the info)
     /** Round 12 F19: card colours made once (no float array and colour maths on every bind). */

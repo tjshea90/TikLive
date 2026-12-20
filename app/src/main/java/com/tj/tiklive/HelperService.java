@@ -88,6 +88,8 @@ public final class HelperService extends Service {
     private volatile long lastTablet = SystemClock.elapsedRealtime();
     /** When the tablet last said /sleep (elapsedRealtime), -1 when it has not since the helper started or since /wake. */
     private volatile long lastSleepAsk = -1;
+    /** Round 14 F4: the tablet's opening of TikLive that the last /sleep ended ("" none or an older tablet). */
+    private volatile String closedOpen = "";
     /** Awake only to answer a request that came just after TikLive closed on the tablet: it rests again soon (briefSleep). */
     private volatile boolean briefWake;
     static final long SLEEP_GRACE_MS = 60_000, NO_TABLET_MS = 3 * 60_000;
@@ -319,7 +321,7 @@ public final class HelperService extends Service {
             String path = u.getPath() == null ? "/" : u.getPath();
             // A web page on some device in the network (a link, a form, a script) never gets an answer: only the app does.
             if (Pairing.fromWebPage(origin, fetchSite)) { write(sock, 403, "application/json", err("not for web pages")); return; }
-            if (Pairing.needsKey(path) && key.isEmpty()) { write(sock, 401, "application/json", err("this needs the TikLive tablet app")); return; }
+            if (Pairing.needsKey(path, u.getQueryParameter("t")) && key.isEmpty()) { write(sock, 401, "application/json", err("this needs the TikLive tablet app")); return; }
             String locked = new Prefs(this).lockedKey();
             boolean cgnat = Pairing.isCgnat(sock.getInetAddress().getAddress());
             if (!Pairing.allowedFrom(locked, key, path, cgnat)) {
@@ -336,6 +338,15 @@ public final class HelperService extends Service {
             }
             // While locked, only the paired tablet's key is remembered (another device's /ping must not replace it).
             if (!key.isEmpty() && (locked.isEmpty() || locked.equals(key))) lastKey = key;
+            // Round 14 F4: every request of a round-14 tablet names its opening of TikLive (o=). /sleep remembers the one it
+            // ends; a late work request or share watch of that closed opening is answered "closed" and wakes nothing (no
+            // page, no CPU hold). /wake (TikLive opened again) clears it. An older tablet sends no o=: as before.
+            String open = u.getQueryParameter("o");
+            if ("/wake".equals(path)) closedOpen = "";
+            else if (isStale(path, open, closedOpen)) {
+                writeJson(sock, err("this opening of TikLive is closed"));
+                return;
+            }
             tabletSeen(path);
             if (!"/wait".equals(path)) {
                 served.incrementAndGet();
@@ -343,16 +354,9 @@ public final class HelperService extends Service {
             }
             // A chat poll that reaches a resting helper (one the closing tablet had sent, see wakeFor) is told "busy" at once:
             // no page is opened for it and the CPU is not held.
-            boolean restingChat = "/chat".equals(path) && (asleep || briefWake);
+            // Round 14 F4: the same for the "keep the creator's live page open" ping (/watch): no page for a resting helper.
+            boolean restingChat = ("/chat".equals(path) || "/watch".equals(path)) && (asleep || briefWake);
             if (isWork(path) && !restingChat) { working = true; busyStart(); }
-            else if ("/update".equals(path)) {          // the download runs on after the answer
-                synchronized (this) {
-                    updateHoldUntil = SystemClock.elapsedRealtime() + 2 * 60 * 1000L;
-                    main.removeCallbacks(letGo);
-                    wake.acquire(2 * 60 * 1000L);
-                    heldUntil = updateHoldUntil;
-                }
-            }
             sock.setSoTimeout(0);
             String body;
             String type = "application/json";
@@ -434,7 +438,8 @@ public final class HelperService extends Service {
                 case "/follow": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : followUser(u); break;
                 case "/following": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : followingLives(u); break;
                 case "/foryoupage": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : forYouPage(u); break;
-                case "/watch": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : watch(u); break;
+                case "/watch": body = stopped() ? err("the helper is stopping") : restingChat ? new JSONObject().put("ok", true).put("state", "resting").toString()
+                        : busyPage ? err(busyText) : watch(u); break;
                 case "/media":
                     // Writes its own answer (the post's bytes, with Range for seeking): nothing more is written here.
                     media(sock, u, range);
@@ -447,6 +452,7 @@ public final class HelperService extends Service {
                 case "/sleep":
                     // Round 11: for the next STRAY_MS a request may be one the closing tablet had already sent (wakeFor).
                     lastSleepAsk = SystemClock.elapsedRealtime();
+                    closedOpen = open == null ? "" : open;      // round 14 F4: the opening this /sleep ends
                     // ✕ (now=1): nobody looks at Browse now, so the phone stops looking for more lives at once. A plain
                     // /sleep (the tablet only left the screen) keeps it through the minute's grace, so a quick look
                     // elsewhere does not leave Browse "All" stuck (review F9); goToSleep stops it when the grace ends.
@@ -458,7 +464,21 @@ public final class HelperService extends Service {
                     body = new JSONObject().put("ok", true).toString();
                     break;
                 case "/wait": body = waitShare(num(u, "since", 0)); break;
-                case "/update": body = new JSONObject().put("ok", true).put("state", Updater.askFromHelper(this)).toString(); break;
+                case "/update": {
+                    String st = Updater.askFromHelper(this);
+                    // Round 14 F9: the 2-minute CPU hold only when a download really starts ("checking"); "busy" and
+                    // "allow" start nothing, and held the CPU 2 minutes for nothing before.
+                    if (holdForUpdate(st)) {                // the download runs on after the answer
+                        synchronized (this) {
+                            updateHoldUntil = SystemClock.elapsedRealtime() + 2 * 60 * 1000L;
+                            main.removeCallbacks(letGo);
+                            wake.acquire(2 * 60 * 1000L);
+                            heldUntil = updateHoldUntil;
+                        }
+                    }
+                    body = new JSONObject().put("ok", true).put("state", st).toString();
+                    break;
+                }
                 case "/diag":
                     type = "text/plain";
                     // The newest 120 log lines only: the tablet shows its own log above, and the whole log is long.
@@ -475,21 +495,51 @@ public final class HelperService extends Service {
         } catch (Exception e) {
             Diag.log("request failed: " + e);
         } finally {
-            if (working) {
-                busyEnd();
-                // Round 11: the helper went to rest while this request worked (/sleep?now=1 or the 3-minute fallback in the
-                // middle of it), so a page the request opened after goToSleep would stay open behind a resting helper, where
-                // nothing closes it (no tick). It goes now, unless the owner is looking at it or signing in on the phone.
-                if (asleep && !stopping && running == this && bridge.pageOpen() && !bridge.shown() && !bridge.manualBusy()) {
-                    Diag.log("a request ended after the helper went to rest: its page is closed");
-                    bridge.destroy();
-                    // Round 12 F15: and the lists it kept are trimmed, as goToSleep does when nothing is working (up to
-                    // 4000 lives, about 32 MB, stayed until the next wake).
-                    bridge.sleepTrim();
-                }
-            }
+            // Round 11: the helper went to rest while this request worked (/sleep?now=1 or the 3-minute fallback in the
+            // middle of it): the page it opened is closed when the LAST work ends (busyEnd -> finishSleepIfIdle). Round 14
+            // F3: no 1.5 s hold linger while resting, and never under another request that still uses the page.
+            if (working) busyEnd(!asleep);
         }
     }
+
+    /**
+     * Round 14 F3: whether a rest that found work running (goToSleep skips the page and the lists then) is finished now
+     * that the last request or harvest ask ended. Pure, unit-tested.
+     */
+    static boolean shouldFinishSleep(boolean asleep, int active, boolean stopping, boolean current, boolean manualBusy) {
+        return asleep && active == 0 && !stopping && current && !manualBusy;
+    }
+
+    /**
+     * Round 14 F3: the work that kept goToSleep from closing the page (a request, or the harvest's ask still running at
+     * ✕) has ended: close the page (unless the owner looks at it on the phone) and trim the lists, as goToSleep would have.
+     * Before, a harvest ask that ran at ✕ left the hidden TikTok page and its lists (up to ~32 MB) until the next wake.
+     */
+    private void finishSleepIfIdle() {
+        synchronized (stateLock) {
+            if (!shouldFinishSleep(asleep, active.get(), stopping, running == this, bridge.manualBusy())) return;
+            if (!bridge.shown() && bridge.pageOpen()) {
+                Diag.log("work ended after the helper went to rest: its page is closed");
+                bridge.destroy();
+            }
+            bridge.sleepTrim();
+        }
+    }
+
+    /**
+     * Round 14 F4: whether a request belongs to an opening of TikLive that the tablet has closed (its /sleep named it): only
+     * work requests and the share watch, which would otherwise wake the helper or open a page. Pure, unit-tested.
+     */
+    static boolean isStale(String path, String open, String closedOpen) {
+        if (open == null || open.isEmpty() || closedOpen == null || closedOpen.isEmpty()) return false;
+        if (!isWork(path) && !"/wait".equals(path)) return false;
+        // The owner's own actions still go through (a follow, a chat message, the end of QR sign-in sent as the screen closed).
+        if ("/follow".equals(path) || "/say".equals(path) || "/loginqr".equals(path)) return false;
+        return open.equals(closedOpen);
+    }
+
+    /** Round 14 F9: whether an /update answer means a download starts now (then the CPU is held for it). Pure. */
+    static boolean holdForUpdate(String state) { return "checking".equals(state); }
 
     /** off / asleep / signin / check / awake: what the tablet's Settings shows. */
     private String stateWord() {
@@ -632,6 +682,8 @@ public final class HelperService extends Service {
     private synchronized void busyEnd(boolean linger) {
         if (active.decrementAndGet() <= 0) {
             active.set(0);
+            // Round 14 F3: the last work ended while the helper rests: finish the rest on the main thread (no lock nesting).
+            if (asleep) main.post(this::finishSleepIfIdle);
             if (SystemClock.elapsedRealtime() < updateHoldUntil) return;    // an update is still downloading
             main.removeCallbacks(letGo);
             if (linger) main.postDelayed(letGo, LINGER_MS);
@@ -702,7 +754,8 @@ public final class HelperService extends Service {
         if (!work && !"/wait".equals(path)) return WAKE_NONE;
         if (!asleep && !brief) return WAKE_NONE;
         if (sinceSleepAskMs >= 0 && sinceSleepAskMs < STRAY_MS) {
-            return work && !"/chat".equals(path) ? WAKE_BRIEF : WAKE_NONE;
+            // Round 14 F4: /watch too (it would open the creator's live page for a tablet that has closed).
+            return work && !"/chat".equals(path) && !"/watch".equals(path) ? WAKE_BRIEF : WAKE_NONE;
         }
         return WAKE_FULL;
     }
@@ -838,7 +891,7 @@ public final class HelperService extends Service {
             // Search found nothing (or TikTok wants a login for it): try the words as a @name.
             String name = Prefs.cleanUser(q.replace(" ", ""));
             try {
-                Room one = TikTokApi.byUser(name, deadline);
+                Room one = TikTokApi.byUser(name, deadline, true);
                 if (one.isLive()) r.add(one);
             } catch (Exception ignored) { }
         }
@@ -1272,7 +1325,9 @@ public final class HelperService extends Service {
         boolean noPage = "1".equals(u.getQueryParameter("nopage"));
         if (!favOnly) for (Room r : bridge.followingLives(TikTokBridge.signedIn() && !noPage ? 12000 : 0)) out.put("@" + r.user.toLowerCase(java.util.Locale.ROOT), r);
         int tiktokOnes = out.size();
-        List<Room> favLive = checkFavorites(favs, t0 + 30000);
+        // Round 14 F5: which names got a real answer (live or not); the tablet drops only those from its ★ list.
+        java.util.Set<String> checked = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
+        List<Room> favLive = checkFavorites(favs, t0 + 30000, checked);
         for (Room r : favLive) { String k = "@" + r.user.toLowerCase(java.util.Locale.ROOT); if (!out.containsKey(k)) out.put(k, r); }
         List<Room> list = new ArrayList<>(out.values());
         java.util.Collections.sort(list, Room.BY_VIEWERS);
@@ -1282,7 +1337,12 @@ public final class HelperService extends Service {
         String why = list.isEmpty() ? (TikTokBridge.signedIn()
                 ? "None of the accounts you follow or your favorites are live right now (that the phone could see)."
                 : "None of your favorites are live right now. Sign in on the phone to also see the accounts you follow on TikTok.") : "";
-        return rooms(page, from == 0 ? why : "", "following", num(u, "quality", -1));
+        String body = rooms(page, from == 0 ? why : "", "following", num(u, "quality", -1));
+        if (!favOnly) return body;
+        JSONObject o = new JSONObject(body);
+        JSONArray ca = new JSONArray();
+        synchronized (checked) { for (String c : checked) ca.put(c); }
+        return o.put("checked", ca).toString();
     }
 
     /**
@@ -1322,7 +1382,7 @@ public final class HelperService extends Service {
     }
 
     /** Which of these names are live now, looked up with TikTok's plain room lookup (no sign-in), four at a time. */
-    private List<Room> checkFavorites(List<String> names, long deadline) {
+    private List<Room> checkFavorites(List<String> names, long deadline, java.util.Set<String> checked) {
         final List<Room> live = java.util.Collections.synchronizedList(new ArrayList<>());
         final java.util.concurrent.ConcurrentLinkedQueue<String> todo = new java.util.concurrent.ConcurrentLinkedQueue<>();
         long now = SystemClock.elapsedRealtime();
@@ -1330,7 +1390,7 @@ public final class HelperService extends Service {
             favChecked.values().removeIf(c -> now - (Long) c[0] >= FAV_CHECK_MS);       // old answers say nothing now
             for (String n : names) {
                 Object[] c = favChecked.get(n.toLowerCase(java.util.Locale.ROOT));
-                if (c != null && now - (Long) c[0] < FAV_CHECK_MS) { if (c[1] != null) live.add((Room) c[1]); }
+                if (c != null && now - (Long) c[0] < FAV_CHECK_MS) { if (c[1] != null) live.add((Room) c[1]); checked.add(n.toLowerCase(java.util.Locale.ROOT)); }
                 else todo.add(n);
             }
         }
@@ -1341,12 +1401,13 @@ public final class HelperService extends Service {
                 while ((n = todo.poll()) != null && SystemClock.elapsedRealtime() < deadline - 2000 && !stopping) {
                     Room r = null;
                     boolean known = true;
-                    try { r = TikTokApi.byUser(n, deadline); }
+                    try { r = TikTokApi.byUser(n, deadline, true); }
                     catch (TikTokApi.NotFound e) { /* no such live: a real answer */ }
                     catch (Exception e) { known = false; }       // round 12 F26: a failed lookup is unknown, not "offline"
                     Room liveOne = r != null && r.isLive() ? r : null;
                     if (liveOne != null) { liveOne.trimStreams(); live.add(liveOne); }     // the tablet's first choices
                     if (!known) continue;                        // asked again next time (not kept for 3 minutes)
+                    checked.add(n.toLowerCase(java.util.Locale.ROOT));
                     synchronized (favChecked) {
                         favChecked.put(n.toLowerCase(java.util.Locale.ROOT), new Object[]{SystemClock.elapsedRealtime(), liveOne});
                         while (favChecked.size() > FAV_CHECK_MAX) favChecked.remove(favChecked.keySet().iterator().next());

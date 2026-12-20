@@ -446,6 +446,8 @@ public final class PlayerActivity extends Activity {
         super.onStart();
         started = true;
         closedByX = false;
+        closing = false;
+        PhoneLink.openId = PhoneLink.newOpenId();       // round 14 F4: this opening's id (every request names it)
         Updater.activityStarted();
         keepAwake(false);
         if (browseOpen) {
@@ -457,6 +459,8 @@ public final class PlayerActivity extends Activity {
                 browse.onShow();           // the player is made only when something plays (see playRoom)
                 // Back after a while: the grid shows lives that have ended by now, so ask again (as openBrowse does).
                 if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+                // Round 14 F7: a quick Home and back (no reload) left "still looking" with nobody asking (onStop removed it).
+                else if (phoneLooking) { main.removeCallbacks(feedInfoPoll); main.postDelayed(feedInfoPoll, 3000); }
             }
         } else if (room != null) {
             playRoom(room);
@@ -539,16 +543,19 @@ public final class PlayerActivity extends Activity {
     static volatile String wakeError = "";
 
     /** Wakes the phone helper or lets it sleep (it sleeps a minute after /sleep unless the tablet asks again). */
-    private void tellPhone(String path) {
+    private void tellPhone(String word) {
         // Its own short thread, not the shared pool: onDestroy shuts the pool down at once, and a /sleep queued behind
         // slow Browse or lookup calls would be dropped (the phone would then rest only after its 3-minute fallback).
         // /wake is tried again after 3 s and 8 s: the tablet often joins the hotspot just after the app opens. Each try
         // stops if the app left the screen meanwhile (then a /sleep is the latest word).
-        final boolean wake = path.startsWith("/wake");
+        final boolean wake = word.startsWith("/wake");
         final int g = shareGen;
+        // Round 14 F4: a /sleep names the opening it ends now (a reopen meanwhile has a new id, which it must not close).
+        final String path = wake ? word : PhoneLink.withOpen(word, PhoneLink.openId);
         new Thread(() -> {
             // /sleep is tried twice too: one lost packet must not leave the phone awake until its 3-minute fallback.
-            long[] waits = wake ? WAKE_WAITS : new long[]{0, 2500};
+            // Round 14 F2: a third try at 8 s (two lost packets on a flapping hotspot left the phone up 3 minutes).
+            long[] waits = wake ? WAKE_WAITS : SLEEP_WAITS;
             boolean helped = false;            // LinkMeter was asked to bring the phone helper back (round 10)
             for (int i = 0; i < waits.length; i++) {
                 try {
@@ -560,7 +567,8 @@ public final class PlayerActivity extends Activity {
                     // stayed up until its 3-minute fallback.
                     synchronized (PHONE_WORD) {
                         if (!phoneWordWanted(wake, i, started, g == shareGen, helped)) return;
-                        o = link.get(path, 5000);
+                        // Round 14 F2: a /wake can be cancelled (wakeCall) by ✕ or onStop, so it never holds a /sleep ~8 s.
+                        o = new JSONObject(link.getText(path, 5000, wake ? wakeCall : null));
                     }
                     if (!o.optBoolean("ok", false)) {
                         // The phone answered but said no (locked to another tablet, an old helper...): say so, try again.
@@ -570,13 +578,14 @@ public final class PlayerActivity extends Activity {
                         continue;
                     }
                     wakeError = "";
-                    Diag.log(wake ? "phone woke: " + o.optString("state", "?") + " (try " + (i + 1) + ")" : "phone told to rest");
+                    Diag.log(wake ? "phone woke: " + o.optString("state", "?") + " (try " + (i + 1) + ")" : "phone told to rest (try " + (i + 1) + ")");
                     if (wake) phoneAnswered = g;
                     if (wake && helped) main.post(this::phoneBack);
                     return;
                 } catch (InterruptedException e) {
                     return;
                 } catch (Exception e) {
+                    if (wake && !started) return;      // round 14 F2: cancelled by ✕ / onStop (the /sleep goes now)
                     wakeError = phoneProblem(e);
                     Diag.log("phone " + path + " try " + (i + 1) + ": " + e.getMessage());
                     // Round 10: the phone did not answer at all (its helper was ended, or its hotspot is down after
@@ -592,6 +601,14 @@ public final class PlayerActivity extends Activity {
     /** /wake tries: three alone (as before round 10), then more while LinkMeter brings the phone back (about 2.5 min in all). */
     static final long[] WAKE_WAITS = {0, 3000, 8000, 10_000, 15_000, 20_000, 25_000, 30_000, 40_000};
     static final int WAKE_TRIES_ALONE = 3;
+    /** Round 14 F2: /sleep tries (only while TikLive stays closed: a reopen drops the rest). */
+    static final long[] SLEEP_WAITS = {0, 2500, 8000};
+    /** Round 14 F4: the chat poll, the /watch ping, the share watch and the favorites check in flight (cancelled on stop). */
+    private final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> chatCall = new java.util.concurrent.atomic.AtomicReference<>(),
+            watchCall = new java.util.concurrent.atomic.AtomicReference<>(), shareCall = new java.util.concurrent.atomic.AtomicReference<>(),
+            favCall = new java.util.concurrent.atomic.AtomicReference<>();
+    /** Round 14 F2: the /wake try in flight, so ✕ and onStop can end it at once. */
+    private final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> wakeCall = new java.util.concurrent.atomic.AtomicReference<>();
 
     /** Held while a /wake or /sleep is checked and sent (round 11): one at a time, in order, across every screen instance. */
     private static final Object PHONE_WORD = new Object();
@@ -599,12 +616,13 @@ public final class PlayerActivity extends Activity {
     /**
      * Whether a /wake or /sleep try may still go out (round 11; pure, unit-tested; checked under {@link #PHONE_WORD}
      * right before sending). A /wake only while this opening of TikLive is on the screen: three tries alone, more only
-     * while LinkMeter is bringing the phone back. A /sleep's first try always; a second one only while TikLive is still
-     * off the screen. The same rules as before, now checked at the moment of sending.
+     * while LinkMeter is bringing the phone back. A /sleep only while TikLive is still off the screen (round 14 F2: its
+     * first try too; ✕ and onStop clear {@code started} before they send it, so a reopen meanwhile drops a stale /sleep that
+     * would otherwise put the new opening's phone to rest). Checked at the moment of sending.
      */
     static boolean phoneWordWanted(boolean wake, int attempt, boolean started, boolean sameOpening, boolean linkMeterHelping) {
         if (wake) return started && sameOpening && (attempt < WAKE_TRIES_ALONE || linkMeterHelping);
-        return attempt == 0 || !started;
+        return !started;
     }
 
     /** The opening (shareGen) LinkMeter was last asked for: once per opening of TikLive. */
@@ -681,9 +699,11 @@ public final class PlayerActivity extends Activity {
         // This opening is over before the /sleep is queued (round 11): a /wake still retrying sees it at its next check.
         started = false;
         shareGen++;
+        PhoneLink.cancel(wakeCall);                 // round 14 F2: a /wake in flight never holds the /sleep back
+        cancelLateCalls();                          // round 14 F4
         // TikLive left the screen: the phone closes its TikTok page and rests (after a minute's grace). ✕ on the home
-        // screen has already told it to rest at once.
-        if (!closedByX) tellPhone("/sleep");
+        // screen has already told it to rest at once; a finish by any other way rests it at once too (round 14 F1).
+        if (!closedByX) tellPhone(isFinishing() ? "/sleep?now=1" : "/sleep");
         playGen++;
         // Answers still on their way are dropped (the phone goes to sleep); onStart asks again where needed.
         listGen++;
@@ -722,13 +742,40 @@ public final class PlayerActivity extends Activity {
      * ✕ on the home screen: TikLive closes, and the phone helper rests now (its TikTok page closed, nothing holding the
      * phone awake) instead of after the minute's grace; only its small listener stays, and opening TikLive wakes it.
      */
-    private void closeApp() {
+    private void closeApp() { exitApp("✕"); }
+
+    /** Round 14 F1: set while TikLive closes (exitApp runs once per opening). */
+    private boolean closing;
+
+    /**
+     * Round 14 F1 (Tj: "the app doesn't close all the way. It stays open in recent apps"): the one way TikLive closes
+     * (✕ on Browse, Back out of the app, holding ✕). The phone is told to rest at once, and the task is removed, so its
+     * card leaves Recents (finish() kept it there: autoRemoveFromRecents is false by default). No process kill: the
+     * /sleep thread must still go out. Idempotent.
+     */
+    private void exitApp(String how) {
+        if (closing) return;
+        closing = true;
         closedByX = true;
+        started = false;          // round 14 F2: the /sleep below may go (and a /wake still retrying stops)
         shareGen++;               // this opening is over now (round 11): a /wake still retrying never follows the rest below
-        Diag.log("closed with ✕: phone told to rest now");
+        PhoneLink.cancel(wakeCall);
+        cancelLateCalls();
+        Diag.log("closed with " + how + ": task removed, phone told to rest now");
         tellPhone("/sleep?now=1");
-        toast("TikLive closed. The phone helper is resting until you open TikLive again.");
-        finish();
+        toast("TikLive closed. The phone is asked to rest.");
+        finishAndRemoveTask();
+    }
+
+    /**
+     * Round 14 F4: the requests that could reach the phone after TikLive left the screen (chat poll, the creator's live
+     * page ping, the share watch, the favorites check) end now, as Browse's and the picks' already did.
+     */
+    private void cancelLateCalls() {
+        PhoneLink.cancel(chatCall);
+        PhoneLink.cancel(watchCall);
+        PhoneLink.cancel(shareCall);
+        PhoneLink.cancel(favCall);
     }
 
     @Override
@@ -737,7 +784,7 @@ public final class PlayerActivity extends Activity {
         switch (backAction(browseOpen, room != null, browseViaBack, kind.equals("browse") && browse != null)) {
             case BACK_RESUME: closeBrowse(true); return;                    // back to the live that was playing
             case BACK_GRID: openBrowse(true); return;                       // a live picked in the grid: back to the grid
-            default: super.onBackPressed();
+            default: exitApp("Back");          // round 14 F1: out of the app = closed (Recents card and phone rest)
         }
     }
 
@@ -1550,6 +1597,8 @@ public final class PlayerActivity extends Activity {
      * reloaded once from what it found (only near the top of the grid, so nobody loses their place; further down the
      * line says ⟳ shows them).
      */
+    private int feedInfoFails;
+
     private void pollFeedInfo() {
         if (!started || destroyed || !browseOpen || !phoneLooking) return;
         final int gen = browseGen;
@@ -1559,7 +1608,15 @@ public final class PlayerActivity extends Activity {
             final JSONObject f = o;
             main.post(() -> {
                 if (gen != browseGen || !started || destroyed || !browseOpen || browse == null) return;
-                if (f == null || !f.optBoolean("ok")) { phoneLooking = false; browse.setLooking(false); return; }
+                // Round 14 F7: one lost /feedinfo no longer ends "still looking": up to 3 misses in a row are asked again.
+                if (f == null || !f.optBoolean("ok")) {
+                    if (++feedInfoFails < 3) { main.postDelayed(feedInfoPoll, 15_000); return; }
+                    feedInfoFails = 0;
+                    phoneLooking = false;
+                    browse.setLooking(false);
+                    return;
+                }
+                feedInfoFails = 0;
                 int total = f.optInt("total", phoneTotal);
                 boolean busy = f.optBoolean("busy");
                 boolean grew = total > phoneTotal;
@@ -1583,6 +1640,7 @@ public final class PlayerActivity extends Activity {
     // ---------------------------------------------------------------- the last Browse list, kept on the tablet
 
     private static final int SAVED_MAX = 120;
+    private static final Object SAVE_LOCK = new Object();
 
     /** Keeps the grid's first page on the tablet (its own worker; no stream addresses: they expire). */
     private void saveList(String topic, List<Room> rooms) {
@@ -1591,11 +1649,22 @@ public final class PlayerActivity extends Activity {
         bg.execute(() -> {
             try {
                 org.json.JSONArray a = new org.json.JSONArray();
-                for (Room r : copy) { JSONObject o = r.toJson(-1); o.remove("streams"); o.remove("fq"); a.put(o); }
+                for (Room r : copy) {
+                    JSONObject o = r.toJson(-1);
+                    // Round 14 F12: a live with status 0 (live only because it had streams) kept no proof of being live once
+                    // its streams were dropped, so the restored grid threw it away: it is saved as live (2). A tap still
+                    // looks the live up afresh (/room), so a saved card is never taken as proof.
+                    if (r.isLive()) o.put("status", 2);
+                    o.remove("streams"); o.remove("fq");
+                    a.put(o);
+                }
                 String body = new JSONObject().put("topic", topic).put("at", System.currentTimeMillis()).put("rooms", a).toString();
-                java.io.File tmp = new java.io.File(dir, "browse.json.tmp");
-                try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) { out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
-                if (!tmp.renameTo(new java.io.File(dir, "browse.json"))) tmp.delete();
+                // Round 14 F12: two saves on the two workers never write the same temporary file at once.
+                synchronized (SAVE_LOCK) {
+                    java.io.File tmp = new java.io.File(dir, "browse.json.tmp");
+                    try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) { out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+                    if (!tmp.renameTo(new java.io.File(dir, "browse.json"))) tmp.delete();
+                }
             } catch (Exception e) { Diag.log("browse list not kept: " + e); }
         });
     }
@@ -1872,7 +1941,7 @@ public final class PlayerActivity extends Activity {
         final boolean askFyp = now - fypAskAt >= FYP_ASK_MS && !phoneLooking;
         if (!askFol && !askFyp) return;
         if (askFol) acctPicksAt = now;
-        if (askFyp) fypAskAt = now;
+        if (askFyp) fypAskAt = now;            // set again when the answer comes (round 14 F7: a failed one retries sooner)
         acctPicksBusy = true;
         final String qs = "&quality=" + prefs.quality();
         new Thread(() -> {
@@ -1893,9 +1962,12 @@ public final class PlayerActivity extends Activity {
             final String w = fyWhy;
             main.post(() -> {
                 acctPicksBusy = false;
+                long t = SystemClock.elapsedRealtime();
+                // Round 14 F7: a For You reading that failed, or came back empty with a reason ("taken": the phone's page was
+                // busy), is asked again in about a minute, not 10 (Tj's picks stayed missing that long).
+                if (askFyp) fypAskAt = nextAskAt(t, f2 != null && (!f2.isEmpty() || w.isEmpty()), FYP_ASK_MS);
                 if (destroyed || browse == null || !picksWanted) return;
                 if (prefs.browseOrder() != Prefs.ORDER_FORYOU || !browse.accountSource()) return;    // the source changed meanwhile
-                long t = SystemClock.elapsedRealtime();
                 if (f1 != null) {
                     List<Room> mine = new ArrayList<>();
                     for (Room r : f1) if (r.pick == Room.PICK_FOLLOWING || r.follow > 0) mine.add(r);    // not the favorites (★)
@@ -1906,6 +1978,11 @@ public final class PlayerActivity extends Activity {
                         + " from the For You page" + (f2 != null && f2.isEmpty() && !w.isEmpty() ? " (" + w + ")" : ""));
             });
         }, "account-picks").start();
+    }
+
+    /** Round 14 F7: when the next ask counts from: now after a good answer, else so that it goes again in a minute. Pure. */
+    static long nextAskAt(long now, boolean ok, long intervalMs) {
+        return ok ? now : now - intervalMs + 60_000L;
     }
 
     /**
@@ -1964,7 +2041,7 @@ public final class PlayerActivity extends Activity {
             final String user = room.user;
             new Thread(() -> {
                 try {
-                    JSONObject o = link.get("/watch?u=" + Uri.encode(user), 20000);
+                    JSONObject o = new JSONObject(link.getText("/watch?u=" + Uri.encode(user), 20000, watchCall));
                     String st = o.optString("state", "");
                     if ("not-signed-in".equals(st)) phoneSigned = "0";
                     if (!st.equals(lastWatchState)) { lastWatchState = st; Diag.log("let TikTok learn: @" + user + " " + st); }
@@ -2038,16 +2115,18 @@ public final class PlayerActivity extends Activity {
         final List<String> win = favWindow(favs, favCursor, 40);
         favCursor = (favCursor + win.size()) % Math.max(1, favs.size());
         final int gen = browseGen;
-        bg.execute(() -> {
+        // Round 14 F5: its own short thread (not the shared 2-worker pool, where a 40 s check held up Browse pages), with
+        // a handle that onStop cancels; n=40 (the phone answered only 8 before, and every other live favorite was dropped).
+        new Thread(() -> {
             List<Room> got = null;
-            try { got = link.rooms("/following?favonly=1&fav=" + Uri.encode(TextUtils.join(",", win)), 40000); }
+            final String[] fm = new String[10];
+            try { got = link.rooms("/following?favonly=1&n=40&fav=" + Uri.encode(TextUtils.join(",", win)), 40000, fm, favCall); }
             catch (Exception e) { Diag.log("favorites live: " + e.getMessage()); }
             final List<Room> g = got;
             main.post(() -> {
                 favLivesBusy = false;
                 if (g == null || destroyed || browse == null || !browseOpen || profileOpen()) return;
-                List<String> checked = new ArrayList<>();
-                for (String u : win) checked.add(u.toLowerCase(Locale.ROOT));
+                List<String> checked = favChecked(win, fm[9]);
                 browse.mergeFavorites(g, checked, SystemClock.elapsedRealtime());
                 int live = 0;
                 for (Room r : g) {
@@ -2056,9 +2135,23 @@ public final class PlayerActivity extends Activity {
                     // Round 13: a live favorite teaches the backup (credit once, and what it streams about; once per run per favorite).
                     if (!r.user.isEmpty() && favWordsLearned.add(r.user.toLowerCase(Locale.ROOT))) { taste().favorite(r.user, r.title + " " + r.nick); tasteDirty = true; }
                 }
-                Diag.log("favorites live: " + live + " of " + win.size() + " checked" + (gen != browseGen ? " (grid reloaded meanwhile)" : ""));
+                Diag.log("favorites live: " + live + " of " + win.size() + " asked, " + checked.size() + " answered" + (gen != browseGen ? " (grid reloaded meanwhile)" : ""));
             });
-        });
+        }, "fav-live").start();
+    }
+
+    /**
+     * Round 14 F5: the favorites whose "not live" may be believed: those the phone says it got an answer for ({@code said},
+     * comma-separated, lower case), or the whole window from an older phone that does not say (null). A lookup that failed
+     * or ran out of time leaves its ★ card alone. Pure, unit-tested.
+     */
+    static List<String> favChecked(List<String> win, String said) {
+        List<String> out = new ArrayList<>();
+        if (said == null) { for (String u : win) out.add(u.toLowerCase(Locale.ROOT)); return out; }
+        java.util.Set<String> ok = new java.util.HashSet<>();
+        for (String x : said.split(",")) if (!x.isEmpty()) ok.add(x.toLowerCase(Locale.ROOT));
+        for (String u : win) { String l = u.toLowerCase(Locale.ROOT); if (ok.contains(l)) out.add(l); }
+        return out;
     }
 
     /** Where a topic's lives came from, said plainly (the phone sends "search", "live" or "live-nomatch"). */
@@ -2327,8 +2420,8 @@ public final class PlayerActivity extends Activity {
                 final long askAt = SystemClock.elapsedRealtime();
                 try {
                     // ep: the numbers "since" belongs to; a phone whose numbers started over sends its history again.
-                    JSONObject o = link.get("/chat?u=" + Uri.encode(user) + "&since=" + since
-                            + (epoch.isEmpty() ? "" : "&ep=" + Uri.encode(epoch)), 20000);
+                    JSONObject o = new JSONObject(link.getText("/chat?u=" + Uri.encode(user) + "&since=" + since
+                            + (epoch.isEmpty() ? "" : "&ep=" + Uri.encode(epoch)), 20000, chatCall));
                     if (gen != chatGen) return;
                     linkFails = 0;
                     String state = o.optString("state", "");
@@ -2419,7 +2512,14 @@ public final class PlayerActivity extends Activity {
 
     private void watchStart(Room r) {
         if (r == null || r.user.isEmpty()) return;
-        if (watchRoom == null || !keyOf(watchRoom).equals(keyOf(r))) { watchStop(); watchRoom = r; watchLiveSecs = 0; }
+        if (watchRoom == null || !keyOf(watchRoom).equals(keyOf(r))) {
+            watchStop();
+            watchRoom = r;
+            watchLiveSecs = 0;
+            // Round 14 F8: the last creator's 10 s ping goes (it fired 1 s into the next live and opened its page on the phone);
+            // onIsPlayingChanged posts a fresh one for this live.
+            main.removeCallbacks(watchPing);
+        }
         if (watchSince == 0) watchSince = SystemClock.elapsedRealtime();
     }
 
@@ -2533,7 +2633,7 @@ public final class PlayerActivity extends Activity {
             int fails = 0;
             while (started && g == shareGen) {
                 try {
-                    JSONObject o = link.get("/wait?since=" + since, 30000);
+                    JSONObject o = new JSONObject(link.getText("/wait?since=" + since, 30000, shareCall));
                     if (g != shareGen) return;
                     if (!o.optBoolean("ok", true)) { Thread.sleep(5000); continue; }     // for example a locked phone: no spinning
                     int seq = o.optInt("seq", 0);
@@ -2857,6 +2957,13 @@ public final class PlayerActivity extends Activity {
             taste().clear();
             prefs.setTaste("");
             tasteDirty = false;
+            // Round 14 F8: everything learned goes, not only the creators: the ✧ picks it searched and what it noted this run.
+            if (browse != null) browse.clearPicks(Room.PICK_BACKUP);
+            backupAt = -10 * 60_000L;
+            backupTopic = "";
+            favWordsLearned.clear();
+            watchLiveSecs = 0;
+            if (watchSince != 0) watchSince = SystemClock.elapsedRealtime();
             forget.setText("Clear what TikLive learned for its backup picks (0 creators)");
             if (browse != null) browse.rebuild();
             toast("Forgotten.");

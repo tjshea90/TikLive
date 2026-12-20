@@ -71,8 +71,8 @@ public class Round11TabletTest {
         assertFalse(PlayerActivity.phoneWordWanted(true, 0, false, true, false));     // TikLive left the screen
         assertFalse(PlayerActivity.phoneWordWanted(true, 0, true, false, false));     // a newer opening (or ✕) took over
         assertFalse(PlayerActivity.phoneWordWanted(true, 4, false, true, true));
-        // /sleep: the first try always; a second only while TikLive is still off the screen.
-        assertTrue(PlayerActivity.phoneWordWanted(false, 0, true, true, false));
+        // /sleep (round 14 F2): every try only while TikLive is still off the screen (a reopen drops a stale /sleep).
+        assertFalse(PlayerActivity.phoneWordWanted(false, 0, true, true, false));
         assertTrue(PlayerActivity.phoneWordWanted(false, 0, false, false, false));
         assertTrue(PlayerActivity.phoneWordWanted(false, 1, false, false, false));
         assertFalse(PlayerActivity.phoneWordWanted(false, 1, true, false, false));
