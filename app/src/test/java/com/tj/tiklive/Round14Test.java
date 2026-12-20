@@ -91,4 +91,58 @@ public class Round14Test {
         assertTrue(Pairing.needsKey("/following", null));
         assertFalse(Pairing.needsKey("/feed", null));
     }
+    // ---- F13-F20: speed and covers
+
+    @Test public void aFinishedFeedStopsTheWaitAfterTwoStillAsks() {
+        assertFalse(TikTokBridge.feedDone(true, 5));
+        assertFalse(TikTokBridge.feedDone(false, 1));
+        assertTrue(TikTokBridge.feedDone(false, 2));
+    }
+
+    @Test public void coverAnswersThatMayPassAreAskedAgain() {
+        assertTrue(CoverLoader.mayPass(500));
+        assertTrue(CoverLoader.mayPass(503));
+        assertTrue(CoverLoader.mayPass(429));
+        assertTrue(CoverLoader.mayPass(408));
+        assertFalse(CoverLoader.mayPass(403));
+        assertFalse(CoverLoader.mayPass(404));
+        assertFalse(CoverLoader.mayPass(301));
+    }
+
+    @Test public void theNextPageIsAskedAboutAScreenAhead() {
+        assertFalse(BrowseView.nearEnd(0, 9, 40));
+        assertTrue(BrowseView.nearEnd(19, 9, 40));      // 28 >= 28
+        assertFalse(BrowseView.nearEnd(18, 9, 40));
+        assertTrue(BrowseView.nearEnd(0, 9, 12));       // a short first page asks again at once
+        assertFalse(BrowseView.nearEnd(0, 0, 40));
+        assertFalse(BrowseView.nearEnd(0, 9, 0));
+    }
+
+    @Test public void cachedWordsAreTheSameWords() {
+        String t = "Late night GTA RP with friends";
+        assertEquals(Taste.words(t), Taste.wordsCached(t));
+        assertEquals(Taste.wordsCached(t), Taste.wordsCached(t));
+        assertTrue(Taste.wordsCached(null).isEmpty());
+    }
+
+    @Test public void theRoomAnswerIsBuiltOnce() throws Exception {
+        Room r = new Room();
+        r.user = "amy"; r.roomId = "123"; r.status = 2;
+        List<Room> l = Arrays.asList(r);
+        assertEquals(HelperService.rooms(l, "", "live", -1), HelperService.roomsJson(l, "", "live", -1).toString());
+    }
+
+    @Test public void aRoomWithoutACoverShowsTheCreatorsPicture() throws Exception {
+        org.json.JSONObject owner = new org.json.JSONObject().put("display_id", "amy")
+                .put("avatar_medium", new org.json.JSONObject().put("url_list", new org.json.JSONArray().put("https://p/a.jpg")));
+        Room r = Room.parseAny(new org.json.JSONObject().put("id_str", "77").put("status", 2).put("owner", owner));
+        assertEquals("https://p/a.jpg", r.cover);
+        org.json.JSONObject withCover = new org.json.JSONObject().put("id_str", "77").put("status", 2).put("owner", owner)
+                .put("cover", new org.json.JSONObject().put("url_list", new org.json.JSONArray().put("https://p/c.jpg")));
+        assertEquals("https://p/c.jpg", Room.parseAny(withCover).cover);
+        org.json.JSONObject api = new org.json.JSONObject()
+                .put("user", new org.json.JSONObject().put("uniqueId", "bo").put("roomId", "88").put("status", 2).put("avatarMedium", "https://p/b.jpg"))
+                .put("liveRoom", new org.json.JSONObject().put("title", "hi"));
+        assertEquals("https://p/b.jpg", Room.parseAny(api).cover);
+    }
 }

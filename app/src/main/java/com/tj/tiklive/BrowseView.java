@@ -199,12 +199,26 @@ final class BrowseView extends LinearLayout {
         addView(moreBtn, mlp);
 
         grid.setOnScrollListener(new AbsListView.OnScrollListener() {
-            @Override public void onScrollStateChanged(AbsListView v, int state) { }
+            private int scrollState = SCROLL_STATE_IDLE, prefetchedTo = -1;
+            @Override public void onScrollStateChanged(AbsListView v, int state) {
+                scrollState = state;
+                if (state == SCROLL_STATE_IDLE) prefetchBelow(v.getFirstVisiblePosition() + v.getChildCount());
+            }
             @Override public void onScroll(AbsListView v, int first, int visible, int total) {
                 // Near the end of what is shown: ask the phone for more, as "More lives" would.
-                if (total > 0 && visible > 0 && first + visible >= total - 6 && !loading && !end) {
+                if (nearEnd(first, visible, total) && !loading && !end) {
                     v.post(() -> { if (!loading && !end) listener.onMore(); });   // not from inside a layout pass
                 }
+                // Round 14 F14: the covers of the next two rows load before they scroll in (not during a fling, whose
+                // rows fly past; the stop of a fling does it once).
+                if (scrollState != SCROLL_STATE_FLING && visible > 0 && first + visible != prefetchedTo) prefetchBelow(first + visible);
+            }
+            private void prefetchBelow(int from) {
+                prefetchedTo = from;
+                if (covers == null) return;
+                int cols = Math.max(1, grid.getNumColumns() > 0 ? grid.getNumColumns() : prefs.browseCols());
+                int w = coverWidth();
+                for (int i = from; i < Math.min(shown.size(), from + 2 * cols); i++) covers.prefetch(shown.get(i).cover, w, artH);
             }
         });
         grid.setOnItemClickListener((parent, v, pos, id) -> listener.onPick(new ArrayList<>(shown), pos));
@@ -344,6 +358,15 @@ final class BrowseView extends LinearLayout {
     }
 
     // ---------------------------------------------------------------- what the activity tells it
+
+    /**
+     * Round 14 F16: whether the grid is near enough to its end to ask the phone for the next page: about one screen
+     * ahead (12 cards: four rows at 3 columns), not 6, so the next page has time to come before the last row shows.
+     * Pure, unit-tested.
+     */
+    static boolean nearEnd(int first, int visible, int total) {
+        return total > 0 && visible > 0 && first + visible >= total - 12;
+    }
 
     /** Shown again: pictures may load (the covers kept while a live played are still there). */
     void onShow() {

@@ -12,6 +12,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -40,6 +42,9 @@ final class CoverLoader {
 
     private void forget(String url) { synchronized (failed) { inFlight.remove(url); waiting.remove(url); } }
 
+    /** Round 14 F15: views that asked for a picture already on its way (a rebuild binds several cells to one cover). */
+    static final int WAIT_VIEWS = 4;
+
     /** A queued download, so a dropped one can be forgotten (and asked again when its cell shows). */
     private static final class Job implements Runnable {
         final String url;
@@ -49,7 +54,7 @@ final class CoverLoader {
     }
     // Addresses being fetched or waiting: a cell bound twice (a rebuild) does not download the same picture twice.
     private final Set<String> inFlight = new HashSet<>();
-    private final java.util.Map<String, java.lang.ref.WeakReference<ImageView>> waiting = new java.util.HashMap<>();
+    private final java.util.Map<String, List<java.lang.ref.WeakReference<ImageView>>> waiting = new java.util.HashMap<>();
     // Addresses that will never give a picture (too big, refused, not an image): not asked again on every bind.
     private final Set<String> failed = new HashSet<>();
     // Addresses that failed in a way that may pass (a 5xx, a timeout): given up on after three tries, so a flaky CDN is not asked at every bind.
@@ -83,8 +88,14 @@ final class CoverLoader {
         }
     }
 
+    /**
+     * Round 14 F15: bumped when the cell size changes, so a picture decoded for the old size is shown where it was asked
+     * but never kept in the cache (it would answer the new size's binds under the same address).
+     */
+    private volatile int sizeGen;
+
     /** Covers kept in memory are dropped (the cell size changed); the disk copies stay. */
-    void clearMemory() { cache.evictAll(); }
+    void clearMemory() { sizeGen++; cache.evictAll(); }
 
     /** The grid is hidden behind a live: queued downloads stop, the cache stays. */
     void pause() { paused = true; }
@@ -104,31 +115,62 @@ final class CoverLoader {
         Bitmap hit = url.isEmpty() ? null : cache.get(url);
         if (hit != null) { iv.setImageBitmap(hit); return; }
         iv.setImageDrawable(null);                      // the coloured box and letter behind it show meanwhile
-        if (url.isEmpty() || closed || paused || !(url.startsWith("https://") || url.startsWith("http://"))) return;
+        if (!fetchable(url)) return;
         synchronized (failed) {
             if (failed.contains(url)) return;
             if (!inFlight.add(url)) {
-                // Already on its way: when it lands, it is shown in whichever view asks for it now.
-                waiting.put(url, new java.lang.ref.WeakReference<>(iv));
+                // Already on its way (a bind or a prefetch): when it lands, it is shown in every view that asked meanwhile.
+                List<java.lang.ref.WeakReference<ImageView>> l = waiting.get(url);
+                if (l == null) { l = new ArrayList<>(2); waiting.put(url, l); }
+                if (l.size() >= WAIT_VIEWS) l.remove(0);
+                l.add(new java.lang.ref.WeakReference<>(iv));
                 return;
             }
             if (inFlight.size() > SET_CAP) inFlight.clear();
         }
+        submit(url, iv, boxW, boxH);
+    }
+
+    private boolean fetchable(String url) {
+        return !url.isEmpty() && !closed && !paused && (url.startsWith("https://") || url.startsWith("http://"));
+    }
+
+    /**
+     * Round 14 F14: fetches a cover the grid will show in a moment (the rows just below the screen), into the memory
+     * cache, with no view. Main thread. Only while the queue is at most half full, so the covers on screen keep first
+     * place; never for a picture kept, on its way, or given up on; nothing while paused or closed.
+     */
+    void prefetch(String url, int boxW, int boxH) {
+        if (url == null || !fetchable(url) || cache.get(url) != null) return;
+        if (worker.getQueue().size() >= QUEUE_CAP / 2) return;
+        synchronized (failed) {
+            if (failed.contains(url) || !inFlight.add(url)) return;
+            if (inFlight.size() > SET_CAP) inFlight.clear();
+        }
+        submit(url, null, boxW, boxH);
+    }
+
+    /** {@code iv}: the view that asked (null for a prefetch). The caller has put {@code url} in inFlight. */
+    private void submit(String url, ImageView iv, int boxW, int boxH) {
+        final int gen = sizeGen;
         try {
             worker.execute(new Job(url, () -> {
                 try {
                     // The cell may have been re-used for another room while this waited in the queue: skip the download.
-                    if (closed || paused || (!url.equals(iv.getTag()) && !isWaited(url))) return;
+                    if (closed || paused || (iv != null && !url.equals(iv.getTag()) && !isWaited(url))) return;
                     Bitmap b = fetch(url, boxW, boxH);
                     if (b == null || closed) return;
-                    cache.put(url, b);
-                    java.lang.ref.WeakReference<ImageView> w;
-                    synchronized (failed) { w = waiting.remove(url); }
-                    final ImageView other = w == null ? null : w.get();
+                    if (gen == sizeGen) cache.put(url, b);       // round 14 F15: an old-size picture is not kept
+                    final List<ImageView> others = new ArrayList<>(2);
+                    synchronized (failed) {
+                        List<java.lang.ref.WeakReference<ImageView>> l = waiting.remove(url);
+                        if (l != null) for (java.lang.ref.WeakReference<ImageView> w : l) { ImageView v = w.get(); if (v != null && v != iv) others.add(v); }
+                    }
+                    if (iv == null && others.isEmpty()) return;  // a prefetch nobody waits for: it is in the cache
                     main.post(() -> {
                         if (closed) return;
-                        if (url.equals(iv.getTag())) iv.setImageBitmap(b);
-                        if (other != null && other != iv && url.equals(other.getTag())) other.setImageBitmap(b);
+                        if (iv != null && url.equals(iv.getTag())) iv.setImageBitmap(b);
+                        for (ImageView v : others) if (url.equals(v.getTag())) v.setImageBitmap(b);
                     });
                 } finally {
                     synchronized (failed) { inFlight.remove(url); waiting.remove(url); }
@@ -139,9 +181,10 @@ final class CoverLoader {
 
     private boolean isWaited(String url) {
         synchronized (failed) {
-            java.lang.ref.WeakReference<ImageView> w = waiting.get(url);
-            ImageView v = w == null ? null : w.get();
-            return v != null && url.equals(v.getTag());
+            List<java.lang.ref.WeakReference<ImageView>> l = waiting.get(url);
+            if (l == null) return false;
+            for (java.lang.ref.WeakReference<ImageView> w : l) { ImageView v = w.get(); if (v != null && url.equals(v.getTag())) return true; }
+            return false;
         }
     }
 
@@ -188,6 +231,7 @@ final class CoverLoader {
 
     private Bitmap fetch(String url, int boxW, int boxH) {
         HttpURLConnection c = null;
+        boolean readWhole = false;          // round 14 F15: the body was read to its end (the connection can be reused)
         try {
             diskCache();
             c = (HttpURLConnection) new URL(url).openConnection();
@@ -199,12 +243,17 @@ final class CoverLoader {
             int code = c.getResponseCode();
             if (code != 200) {
                 if (code >= 400) refusedCount.incrementAndGet();
-                if ((code >= 300 && code < 500)) giveUp(url);      // a redirect to another protocol, or refused: never
-                else miss(url);                                    // a 5xx may pass: three tries
+                if (mayPass(code)) miss(url);                      // a 5xx, a timeout or "too many" may pass: three tries
+                else giveUp(url);                                  // a redirect to another protocol, or refused: never
                 return null;
             }
-            byte[] data = readCapped(c.getInputStream());
+            // Round 14 F15: a picture said to be over the cap is not downloaded at all; one of known size is read into
+            // one array of exactly that size (no growing buffer and copy).
+            long len = c.getContentLengthLong();
+            if (len > MAX_BYTES) { giveUp(url); return null; }
+            byte[] data = readCapped(c.getInputStream(), len);
             if (data == null) { giveUp(url); return null; }
+            readWhole = true;
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, o);
@@ -230,8 +279,16 @@ final class CoverLoader {
             miss(url);
             return null;
         } finally {
-            if (c != null) c.disconnect();
+            // Round 14 F15: only a connection that failed is closed. One whose body was read to the end goes back to the
+            // pool for the next cover from the same server (disconnect() could close that shared socket: a new TLS
+            // handshake per cover on the tablet's slow cores).
+            if (c != null && !readWhole) c.disconnect();
         }
+    }
+
+    /** Round 14 F15: an answer that may be different next time (asked again, three tries at most). Pure, unit-tested. */
+    static boolean mayPass(int code) {
+        return code >= 500 || code == 408 || code == 429 || code < 300;
     }
 
     /**
@@ -281,8 +338,23 @@ final class CoverLoader {
         return s;
     }
 
-    /** All of the stream, or null when it is longer than the cap. */
-    private static byte[] readCapped(InputStream in) throws Exception {
+    /**
+     * All of the stream, or null when it is longer than the cap. {@code len} (round 14 F15): the length the server gave
+     * (-1 unknown); a known one is read into one array of that size, and a stream that ends short of it is an error.
+     */
+    private static byte[] readCapped(InputStream in, long len) throws Exception {
+        if (len > 0 && len <= MAX_BYTES) {
+            try (InputStream is = in) {
+                byte[] b = new byte[(int) len];
+                int off = 0;
+                while (off < b.length) {
+                    int n = is.read(b, off, b.length - off);
+                    if (n < 0) throw new java.io.EOFException("cover cut short");
+                    off += n;
+                }
+                return b;
+            }
+        }
         try (InputStream is = in) {
             ByteArrayOutputStream out = new ByteArrayOutputStream(32 * 1024);
             byte[] buf = new byte[8192];

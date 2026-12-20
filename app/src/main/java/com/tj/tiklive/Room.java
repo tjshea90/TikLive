@@ -251,6 +251,8 @@ public final class Room {
             r.status = user.optInt("status", live.optInt("status", 0));
             r.title = str(live, "title");
             r.cover = str(live, "coverUrl");
+            // Round 14 F20: no cover: the creator's picture, not an empty coloured tile.
+            if (r.cover.isEmpty()) r.cover = str(user, "avatarMedium", "avatarLarger", "avatarThumb");
             JSONObject stats = live.optJSONObject("liveRoomStats");
             if (stats != null) r.viewers = stats.optLong("userCount", -1);
             if (r.roomId.isEmpty()) r.roomId = str(live, "roomId", "id_str");
@@ -285,6 +287,9 @@ public final class Room {
             r.user = str(owner, "display_id", "unique_id", "uniqueId");
             r.nick = str(owner, "nickname");
             r.gender = gender(owner);
+            // Round 14 F20: no cover: the creator's picture, not an empty coloured tile.
+            if (r.cover.isEmpty()) r.cover = firstUrl(owner.optJSONObject("avatar_medium"));
+            if (r.cover.isEmpty()) r.cover = firstUrl(owner.optJSONObject("avatar_thumb"));
             JSONObject fi = owner.optJSONObject("follow_info");
             if (fi != null) r.follow = Math.max(0, fi.optInt("follow_status", 0));
         }

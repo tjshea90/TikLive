@@ -137,11 +137,31 @@ final class Taste {
         return u.indexOf('\t') >= 0 || u.indexOf('\n') >= 0 || u.indexOf(' ') >= 0 ? "" : u;
     }
 
+    /** Round 14 F17: compiled once (String.split compiled this pattern again for every title on every rebuild). */
+    private static final java.util.regex.Pattern SPLIT = java.util.regex.Pattern.compile("[^\\p{L}\\p{N}]+");
+
+    /**
+     * Round 14 F17: the words of the titles seen lately, so a rebuild (every merge of a page, every filter tap) does not
+     * split every title again. Main thread only (as the rest of Taste); at most {@link #WORDS_KEPT} texts.
+     */
+    private static final int WORDS_KEPT = 600;
+    private static final LinkedHashMap<String, List<String>> WORDS_CACHE = new LinkedHashMap<String, List<String>>(64, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, List<String>> e) { return size() > WORDS_KEPT; }
+    };
+
+    /** {@link #words}, remembered for the titles seen lately (the list returned must not be changed). */
+    static List<String> wordsCached(String text) {
+        if (text == null) return Collections.emptyList();
+        List<String> w = WORDS_CACHE.get(text);
+        if (w == null) { w = Collections.unmodifiableList(words(text)); WORDS_CACHE.put(text, w); }
+        return w;
+    }
+
     /** Words worth comparing: 4+ letters or digits, lower case, not in the stop list. */
     static List<String> words(String text) {
         List<String> out = new ArrayList<>();
         if (text == null) return out;
-        for (String w : text.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}]+")) {
+        for (String w : SPLIT.split(text.toLowerCase(Locale.ROOT))) {
             if (w.length() >= 4 && w.length() <= 30 && !STOP.contains(w) && !out.contains(w)) out.add(w);
         }
         return out;
@@ -160,7 +180,7 @@ final class Taste {
     /** 3 per 5 watched minutes of this creator (at most 9), +2 when its title or name shares a word with {@code top}. */
     static int score(long watchedSeconds, String text, Set<String> top) {
         int s = 3 * (int) Math.min(3, watchedSeconds / 300);
-        if (top != null && !top.isEmpty()) for (String w : words(text)) if (top.contains(w)) { s += 2; break; }
+        if (top != null && !top.isEmpty()) for (String w : wordsCached(text)) if (top.contains(w)) { s += 2; break; }
         return s;
     }
 

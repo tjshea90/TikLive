@@ -401,7 +401,7 @@ public final class HelperService extends Service {
                         else fr = bridge.feed(from(u), count(u), 20000);
                     }
                     if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
-                    JSONObject fo = new JSONObject(rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q));
+                    JSONObject fo = roomsJson(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q);
                     if (keep) {
                         // Round 12 F27: whether these are the account's LIVE feed (signed in) or TikTok's general one.
                         boolean signed = TikTokBridge.signedIn();
@@ -491,7 +491,15 @@ public final class HelperService extends Service {
                     break;
                 default: body = err("unknown " + path);
             }
-            write(sock, 200, type, body);
+            // Round 14 F19: a socket write has no timeout of its own: a tablet that vanished mid-answer (hotspot gone)
+            // held this worker until TCP gave up, minutes later. A big answer gets 30 s, then its socket is closed.
+            Runnable stall = null;
+            if (body.length() > STALL_GUARD_CHARS) {
+                stall = () -> { Diag.log("an answer to the tablet stalled for 30 s: its link was closed"); try { sock.close(); } catch (Exception ignored) { } };
+                main.postDelayed(stall, 30_000);
+            }
+            try { write(sock, 200, type, body); }
+            finally { if (stall != null) main.removeCallbacks(stall); }
         } catch (Exception e) {
             Diag.log("request failed: " + e);
         } finally {
@@ -537,6 +545,9 @@ public final class HelperService extends Service {
         if ("/follow".equals(path) || "/say".equals(path) || "/loginqr".equals(path)) return false;
         return open.equals(closedOpen);
     }
+
+    /** Round 14 F19: answers longer than this (Browse pages, profiles) get the 30 s write guard. */
+    static final int STALL_GUARD_CHARS = 16 * 1024;
 
     /** Round 14 F9: whether an /update answer means a download starts now (then the CPU is held for it). Pure. */
     static boolean holdForUpdate(String state) { return "checking".equals(state); }
@@ -1192,12 +1203,17 @@ public final class HelperService extends Service {
      * "live-nomatch"); {@code q}: the tablet's quality, so each live carries only the two streams it would try first.
      */
     static String rooms(List<Room> list, String why, String via, int q) throws Exception {
+        return roomsJson(list, why, via, q).toString();
+    }
+
+    /** Round 14 F18: the answer as an object, for the paths that add fields (no string -> parse -> string round trip). */
+    static JSONObject roomsJson(List<Room> list, String why, String via, int q) throws Exception {
         JSONArray a = new JSONArray();
         for (Room r : list) a.put(r.toJson(q));
         JSONObject o = new JSONObject().put("ok", true).put("rooms", a);
         if (list.isEmpty() && why != null && !why.isEmpty()) o.put("why", why);
         if (via != null && !via.isEmpty()) o.put("via", via);
-        return o.toString();
+        return o;
     }
 
     private static String err(String m) {
@@ -1337,9 +1353,8 @@ public final class HelperService extends Service {
         String why = list.isEmpty() ? (TikTokBridge.signedIn()
                 ? "None of the accounts you follow or your favorites are live right now (that the phone could see)."
                 : "None of your favorites are live right now. Sign in on the phone to also see the accounts you follow on TikTok.") : "";
-        String body = rooms(page, from == 0 ? why : "", "following", num(u, "quality", -1));
-        if (!favOnly) return body;
-        JSONObject o = new JSONObject(body);
+        JSONObject o = roomsJson(page, from == 0 ? why : "", "following", num(u, "quality", -1));
+        if (!favOnly) return o.toString();
         JSONArray ca = new JSONArray();
         synchronized (checked) { for (String c : checked) ca.put(c); }
         return o.put("checked", ca).toString();
@@ -1361,7 +1376,7 @@ public final class HelperService extends Service {
             l = Reco.accountUsable(bridge.accountState()) ? bridge.forYouLives(32000, "1".equals(u.getQueryParameter("force"))) : new ArrayList<>();
             why = l.isEmpty() ? (Reco.EXPIRED.equals(bridge.accountState()) ? "The phone's TikTok sign-in has expired." : bridge.fypWhy()) : "";
         }
-        JSONObject o = new JSONObject(rooms(TikTokBridge.sub(l, from(u), count(u)), from(u) == 0 ? why : "", "fyp", q));
+        JSONObject o = roomsJson(TikTokBridge.sub(l, from(u), count(u)), from(u) == 0 ? why : "", "fyp", q);
         o.put("signedIn", TikTokBridge.signedIn()).put("acct", bridge.accountState()).put("account", bridge.accountName());
         return o.toString();
     }

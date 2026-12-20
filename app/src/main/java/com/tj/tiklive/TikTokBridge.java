@@ -835,7 +835,10 @@ public final class TikTokBridge {
                     // Round 11: the lives the phone found meanwhile (the harvest) join the list first, in the same order
                     // rule; the page is asked for more only when they are not enough (that took 6-26 s every time).
                     snap = extendSnap(snap, feed.values(), sort);
-                    if (from + n <= snap.size()) return sub(snap, from, n);
+                    // Round 14 F13: what the phone already holds past {@code from} goes at once, even short of n (a page that
+                    // needed 40 waited up to 26 s for growth while 25 unseen lives sat here). Only past the end is the
+                    // page asked for more.
+                    if (from < snap.size()) return sub(snap, from, n);
                 }
                 feedInner(feedSize(), n, waitMs, true, false);
                 synchronized (lock) { snap = extendSnap(snap, feed.values(), sort); }
@@ -951,6 +954,9 @@ public final class TikTokBridge {
                 if (have > 0 && now - start > 6000) break;                  // some now beats more later
                 // Round 12 F7: three asks in a row that brought nothing new: TikTok has nothing more now; go with what is here.
                 if (have > 0 && still >= MORE_STILL) break;
+                // Round 14 F13: TikTok said its feed has no more for this look, and two asks brought nothing: stop waiting
+                // (about 6-9 s instead of the full 26 s for an empty page; the tablet's dry-end look takes over).
+                if (feedDone(feedHasMore, still)) break;
                 ready = "live".equals(page) && !state.startsWith("loading");
                 cap = captcha;
                 size = feed.size();
@@ -966,6 +972,9 @@ public final class TikTokBridge {
         }
         synchronized (lock) { return slice(feed, from, n); }
     }
+
+    /** Round 14 F13: a "more" wait ends early on a feed TikTok called finished, after two still asks. Pure, unit-tested. */
+    static boolean feedDone(boolean hasMore, int stillAsks) { return !hasMore && stillAsks >= 2; }
 
     private static int countSeenSince(LinkedHashMap<String, Room> m, long since) {
         int k = 0;
