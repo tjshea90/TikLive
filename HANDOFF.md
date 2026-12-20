@@ -4,7 +4,7 @@
 Plan and rules: `docs/ROUND12_PLAN.md`. Work branch `claude/aihub-access-check-mvxn58` (from d6aaf96), merged into
 `claude/tiklive-round11`; release = fast-forward `main` to it (CI releases only from main pushes).
 - [x] A F1-F17  - [x] B F18-F20  - [x] C F21-F25  - [x] D F26-F30  - [x] E F31-F33  - [x] 165 tests green + assembleRelease locally
-- [ ] released (check the newest Actions run on main: `gh api repos/tjshea90/TikLive/actions/runs?per_page=3`)
+- [ ] released from the commit "Round 12: release" (check the newest Actions run on main: `gh api repos/tjshea90/TikLive/actions/runs?per_page=3`)
 Built (all NOT tested on a device or against TikTok): stale check flag cleared on every page load; check pause armed once per
 check; passing a check (or the phone's new "I passed the check: go on now" button) also ends a 403/429 pause that a check came
 with; check detection needs a visible element or a /captcha address ("check basis:" log); chat polls never replace a check page;
