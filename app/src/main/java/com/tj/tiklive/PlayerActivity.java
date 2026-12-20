@@ -1054,16 +1054,22 @@ public final class PlayerActivity extends Activity {
         Room.Source s = sources.get(sourceIdx);
         Diag.log("play @" + room.user + " " + s.label);
         say("Loading " + who(room) + "…");
-        player.setPlaybackParameters(PlaybackParameters.DEFAULT);
-        player.setMediaSource(mediaFor(s));
-        player.prepare();
-        player.setPlayWhenReady(true);
-        bufferingSince = sourceAt = SystemClock.elapsedRealtime();
+        // Round 11 follow-up (F1): the last source's figures are closed and this one's clock starts BEFORE prepare().
+        // prepare() reports BUFFERING to the listener from inside the call; with sourceAt still 0 from the last source's
+        // first frame, that report was counted as a stall of the last source: a wrong "stalls on the last source" line at
+        // every switch, and after two real stalls (the usual reason to swipe away) a third that stepped the NEXT live (or
+        // the next source of this one) down to a smaller picture at once. A "Paused" flag left from the last live also
+        // cleared this "Loading…" line when setPlayWhenReady(true) reported.
         if (rebuffers > 0) { Diag.log("stalls on the last source: " + rebuffers); rebuffers = 0; }
         if (droppedFrames > 0) { Diag.log("video frames dropped on the last source: " + droppedFrames); droppedFrames = 0; }
         stallTimes.clear();
         firstFrameMs = -1;
         pausedByAudio = false;
+        bufferingSince = sourceAt = SystemClock.elapsedRealtime();
+        player.setPlaybackParameters(PlaybackParameters.DEFAULT);
+        player.setMediaSource(mediaFor(s));
+        player.prepare();
+        player.setPlayWhenReady(true);
         main.removeCallbacks(watchdog);
         main.postDelayed(watchdog, 1000);
     }
@@ -1164,7 +1170,8 @@ public final class PlayerActivity extends Activity {
     /**
      * Whether a pause to buffer counts as a stall (round 11, T9; pure, unit-tested): only after the first frame
      * ({@code sourceAt} 0), and not within {@link #OWN_SEEK_MS} of the watchdog's own jump towards live. Before, that jump
-     * counted as one of the three stalls in 45 s that step the live down to a smaller picture.
+     * counted as one of the three stalls in 45 s that step the live down to a smaller picture. A new source starts its
+     * clock before prepare() (follow-up F1), so the BUFFERING that prepare() reports from inside the call is never one.
      */
     static boolean countsAsStall(long sourceAt, long now, long seekAt) {
         return sourceAt == 0 && !(seekAt > 0 && now >= seekAt && now - seekAt < OWN_SEEK_MS);
