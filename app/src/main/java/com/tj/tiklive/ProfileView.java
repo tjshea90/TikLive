@@ -100,6 +100,11 @@ final class ProfileView extends FrameLayout {
     private final List<TikTokWeb.Post> posts = new ArrayList<>();
     private String cursor = "0";
     private boolean postsMore, postsLoading, fromAccounts;
+    // Round 12 F25: what a tap on the status line tries again (a failed profile, accounts or posts load); one tap = one ask.
+    static final int RETRY_NONE = 0, RETRY_PROFILE = 1, RETRY_USERS = 2, RETRY_POSTS = 3;
+    private int retry = RETRY_NONE;
+    /** Round 12 F25: the post viewer's Next post asked the phone for more (replaces a test on the viewer's text). */
+    private boolean waitingNext;
     private int profileGen;
     private final BaseAdapter postsAdapter;
 
@@ -270,7 +275,7 @@ final class ProfileView extends FrameLayout {
         older.setOnClickListener(v -> { if (postIdx > 0) openPost(postIdx - 1); });
         newer.setOnClickListener(v -> {
             if (postIdx + 1 < posts.size()) openPost(postIdx + 1);
-            else if (postsMore) { loadMorePosts(); vInfo.setText("Asking the phone for more posts…"); }
+            else if (postsMore) { waitingNext = true; loadMorePosts(); vInfo.setText("Asking the phone for more posts…"); }
         });
         surface.setOnClickListener(v -> {
             if (player == null) return;
@@ -278,6 +283,15 @@ final class ProfileView extends FrameLayout {
             else player.setPlayWhenReady(!player.getPlayWhenReady());
         });
         photo.setOnClickListener(v -> {});        // taps on the picture itself do nothing (the buttons move)
+        status.setOnClickListener(v -> {
+            int r = retry;
+            if (r == RETRY_NONE) return;
+            retry = RETRY_NONE;
+            if (covers != null) covers.clearFailed();     // pictures refused a moment ago are asked for again too
+            if (r == RETRY_PROFILE) loadProfile();
+            else if (r == RETRY_USERS) loadUsers(true);
+            else if (r == RETRY_POSTS && user != null) { postsMore = true; cursor = "0"; loadMorePosts(); }
+        });
         addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> fitVideo());
         accountsList.setVisibility(GONE);
         profilePane.setVisibility(GONE);
@@ -339,6 +353,7 @@ final class ProfileView extends FrameLayout {
     /** Stops everything (the screen is closed): the player, the pictures, the requests still on their way. */
     void release() {
         closeViewer();
+        if (covers != null) { String st = covers.takeStats(); if (!st.isEmpty()) Diag.log("profile screen " + st); }   // F25
         usersGen++;
         profileGen++;
         usersLoading = false;           // answers still on their way are dropped (M6)
@@ -393,6 +408,7 @@ final class ProfileView extends FrameLayout {
         final int g = ++usersGen;
         final int from = fresh ? 0 : users.size();
         final String q = usersQ;
+        retry = RETRY_NONE;
         status.setText(fresh ? "Asking TikTok for accounts… (the phone searches as you)" : "Finding more accounts…");
         bg.execute(() -> {
             String err = "";
@@ -414,7 +430,11 @@ final class ProfileView extends FrameLayout {
             main.post(() -> {
                 if (g != usersGen) return;
                 usersLoading = false;
-                if (!fe.isEmpty()) { status.setText(fe); usersMore = false; return; }
+                if (!fe.isEmpty()) {
+                    usersMore = false;
+                    if (users.isEmpty()) retryText(fe, RETRY_USERS); else status.setText(fe);
+                    return;
+                }
                 int before = users.size();
                 for (TikTokWeb.User u : got) {
                     boolean dup = false;
@@ -432,6 +452,7 @@ final class ProfileView extends FrameLayout {
     private void loadProfile() {
         final int g = ++profileGen;
         final String name = profileName;
+        retry = RETRY_NONE;
         status.setText("Opening @" + name + " on the phone… (about 10 seconds)");
         bg.execute(() -> {
             String err = "";
@@ -454,7 +475,7 @@ final class ProfileView extends FrameLayout {
             final boolean fm = more;
             main.post(() -> {
                 if (g != profileGen) return;
-                if (fu == null) { status.setText(fe.isEmpty() ? "The phone could not open this profile." : fe); return; }
+                if (fu == null) { retryText(fe.isEmpty() ? "The phone could not open this profile." : fe, RETRY_PROFILE); return; }
                 user = fu;
                 if (!fu.user.isEmpty()) profileName = fu.user;
                 addPosts(got);
@@ -471,6 +492,7 @@ final class ProfileView extends FrameLayout {
         postsLoading = true;
         final int g = profileGen;
         final String name = profileName, cur = cursor;
+        retry = RETRY_NONE;
         status.setText("Finding more posts…");
         bg.execute(() -> {
             String err = "";
@@ -497,10 +519,16 @@ final class ProfileView extends FrameLayout {
                 // Nothing new, or the same place again: no more asking by itself (a person can open the profile again).
                 postsMore = fm && posts.size() > before && !fn.equals(cur) && posts.size() < MAX_POSTS;
                 cursor = fn;
-                if (!fe.isEmpty() && posts.size() == before) status.setText(fe);
+                if (!fe.isEmpty() && posts.size() == before) {
+                    if (posts.isEmpty()) retryText(fe, RETRY_POSTS); else status.setText(fe);
+                }
                 else postStatus();
-                if (viewer.getVisibility() == VISIBLE && postIdx + 1 < posts.size() && posts.size() > before && vInfo.getText().toString().startsWith("Asking"))
-                    openPost(postIdx + 1);
+                boolean wanted = waitingNext;
+                waitingNext = false;
+                if (wanted && viewer.getVisibility() == VISIBLE) {
+                    if (postIdx + 1 < posts.size() && posts.size() > before) openPost(postIdx + 1);
+                    else vInfo.setText(postText() + "\n(" + (fe.isEmpty() ? "No more posts." : fe) + ")");
+                }
             });
         });
     }
@@ -527,10 +555,17 @@ final class ProfileView extends FrameLayout {
         if (user == null) return;
         if (posts.isEmpty()) {
             status.setText(user.isPrivate ? "This account is private: its posts show only to people it accepted."
-                    : user.videos == 0 ? "No posts yet." : "TikTok sent no posts to the phone (it may want a sign-in or a check on the phone).");
+                    : user.videos == 0 ? "No posts yet." : "");
+            // Round 12 F25: a profile with posts that came without them was a dead end (scrolling needs some): tap to ask.
+            if (!user.isPrivate && user.videos != 0) retryText("TikTok sent no posts to the phone (it may want a sign-in or a check on the phone).", RETRY_POSTS);
         } else {
             status.setText(posts.size() + (user.videos > 0 ? " of " + user.videos : "") + " posts" + (postsMore ? " · scroll for more" : ""));
         }
+    }
+
+    private void retryText(String msg, int kind) {
+        retry = kind;
+        status.setText(msg + "\nTap here to try again.");
     }
 
     private static String phoneSays(String e) {
@@ -733,6 +768,7 @@ final class ProfileView extends FrameLayout {
     }
 
     private void closeViewer() {
+        waitingNext = false;
         stopVideo();
         viewGen++;
         clearPhoto();

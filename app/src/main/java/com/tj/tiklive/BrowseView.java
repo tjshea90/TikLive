@@ -75,8 +75,22 @@ final class BrowseView extends LinearLayout {
     private int favLive;                          // live favorites at the top of the grid now (set by rebuild)
     private Taste taste;                          // round 12 F29: "For you" (set by the activity)
     /** Round 12 F19: card colours made once (no float array and colour maths on every bind). */
-    private static final int[] PALETTE = new int[12];
-    static { for (int i = 0; i < 12; i++) PALETTE[i] = Color.HSVToColor(new float[]{i * 30f, 0.45f, 0.35f}); }
+    private static final int[] PALETTE = palette(12, 0.45f, 0.35f);
+
+    /** {@code n} hues round the colour wheel at this saturation and value, as opaque colours (plain maths: unit-testable). */
+    static int[] palette(int n, float sat, float val) {
+        int[] out = new int[n];
+        for (int i = 0; i < n; i++) {
+            float h = i * 360f / n / 60f, c = val * sat, x = c * (1 - Math.abs(h % 2 - 1)), m = val - c;
+            float r, g, b;
+            int sector = (int) h;
+            if (sector == 0) { r = c; g = x; b = 0; } else if (sector == 1) { r = x; g = c; b = 0; }
+            else if (sector == 2) { r = 0; g = c; b = x; } else if (sector == 3) { r = 0; g = x; b = c; }
+            else if (sector == 4) { r = x; g = 0; b = c; } else { r = c; g = 0; b = x; }
+            out[i] = 0xFF000000 | Math.round((r + m) * 255) << 16 | Math.round((g + m) * 255) << 8 | Math.round((b + m) * 255);
+        }
+        return out;
+    }
     private LinearLayout chips;
     private boolean end;                          // the phone had nothing more: no automatic asking until a reload
     // Pages in a row that added no card the filter shows: up to three more are asked by themselves (a short grid has

@@ -1225,7 +1225,7 @@ public final class HelperService extends Service {
     // 60 at most, each with its room's 4 first streams only, dropped once 3 minutes old (review L9: it is static).
     private static final java.util.LinkedHashMap<String, Object[]> favChecked = new java.util.LinkedHashMap<>();
     static final long FAV_CHECK_MS = 3 * 60_000;
-    static final int FAV_CHECK_MAX = 200;       // round 12 F26: the tablet now rotates through every favorite, 40 at a time
+    static final int FAV_CHECK_MAX = 100;       // round 12 F26: the tablet rotates through every favorite, 40 at a time
 
     /**
      * /following?fav=a,b,c: Browse "Following". The lives of accounts the signed-in owner follows that the LIVE page

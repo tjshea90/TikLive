@@ -382,6 +382,11 @@ final class TikTokWeb {
         return b.toString();
     }
 
+    /** Round 12 F28: one account's details (TikTok-Api: uniqueId), asked when the profile page gave none. */
+    static String userDetailUrl(Map<String, String> common, String uniqueId) {
+        return build(WEB + "/api/user/detail/", common, "uniqueId", uniqueId);
+    }
+
     /** More of a creator's posts (TikTok-Api: secUid, count, cursor). */
     static String itemListUrl(Map<String, String> common, String secUid, String cursor) {
         return build(WEB + "/api/post/item_list/", common, "secUid", secUid, "count", "30", "cursor",

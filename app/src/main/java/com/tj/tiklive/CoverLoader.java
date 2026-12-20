@@ -167,6 +167,20 @@ final class CoverLoader {
 
     private void giveUp(String url) { synchronized (failed) { giveUpLocked(url); } }
 
+    // Round 12 F25: how covers went since the last report (for the log: a lot refused means TikTok's picture server
+    // turns the tablet away, and the phone's relay would be the next step).
+    private final java.util.concurrent.atomic.AtomicInteger okCount = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger refusedCount = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** "covers: N loaded, M refused" since the last call ("" when none were fetched). */
+    String takeStats() {
+        int ok = okCount.getAndSet(0), no = refusedCount.getAndSet(0);
+        return ok + no == 0 ? "" : "covers: " + ok + " loaded, " + no + " refused";
+    }
+
+    /** Round 12 F25: a retry tap asks again for pictures given up on (a refusal may have passed by now). */
+    void clearFailed() { synchronized (failed) { failed.clear(); misses.clear(); } }
+
     private void giveUpLocked(String url) {
         if (failed.size() >= SET_CAP) failed.clear();
         failed.add(url);
@@ -184,6 +198,7 @@ final class CoverLoader {
             c.setRequestProperty("Referer", "https://www.tiktok.com/");
             int code = c.getResponseCode();
             if (code != 200) {
+                if (code >= 400) refusedCount.incrementAndGet();
                 if ((code >= 300 && code < 500)) giveUp(url);      // a redirect to another protocol, or refused: never
                 else miss(url);                                    // a 5xx may pass: three tries
                 return null;
@@ -209,6 +224,7 @@ final class CoverLoader {
             Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
             if (b == null) { giveUp(url); return null; }
             b.setDensity(Bitmap.DENSITY_NONE);   // drawn at its own pixel size (the densities above were only a ratio)
+            okCount.incrementAndGet();
             return b;
         } catch (Exception e) {
             miss(url);

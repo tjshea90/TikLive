@@ -1781,6 +1781,7 @@ public final class TikTokBridge {
                 }
                 sleepWait(500);
             }
+            if (!fresh) profileFallbacks(user, key, my, end);
             synchronized (lock) {
                 Profile p = profiles.get(key);
                 if (p != null && p.user != null) return answerOf(p, out);
@@ -1788,6 +1789,37 @@ public final class TikTokBridge {
             if (out.why.isEmpty()) out.why = "TikTok's page for @" + user + " did not load in time.";
             return out;
         } finally { leave(); }
+    }
+
+    /**
+     * Round 12 F28 (wish 2): when the profile page gave no account, TikTok's api/user/detail is asked once through the
+     * page; when it gave the account but no posts, api/post/item_list once. Each only with time left inside the
+     * tablet's wait, never during a check or a pause, and only while the page is still this request's. Fails soft: the
+     * old message stays. Not tested against TikTok (the log says what each answered).
+     */
+    private void profileFallbacks(String user, String key, int my, long end) {
+        Profile p;
+        synchronized (lock) {
+            if (job != my || captcha || backoff.active(SystemClock.elapsedRealtime())) return;
+            p = profiles.get(key);
+        }
+        if (p == null) return;
+        long left = end - SystemClock.elapsedRealtime();
+        if (p.user == null && left > 6000) {
+            String[] a = apiCall("GET", TikTokWeb.userDetailUrl(common(false), user), "", true, Math.min(8000, left - 1000));
+            int http = a == null ? 0 : parseInt(a[0]);
+            refusedBy(http, "profile");
+            try { if (a != null && a[1].trim().startsWith("{")) onData("user-api", "", a[1]); } catch (Exception ignored) { }
+            synchronized (lock) { p = profiles.get(key); }
+            Diag.log("profile @" + user + ": user detail asked (http " + http + (a == null ? ", no answer" : ", " + a[2]) + ")"
+                    + (p != null && p.user != null ? ": found" : ": nothing"));
+            left = end - SystemClock.elapsedRealtime();
+        }
+        if (p != null && p.user != null && !p.postsSeen && !p.user.isPrivate && p.user.videos != 0 && !p.user.secUid.isEmpty()
+                && left > 9000 && !captcha && !backoffActive()) {
+            ProfileAnswer pa = fetchPostsApi(user, p, "0", Math.min(12_000, left - 1000), new ProfileAnswer());
+            Diag.log("profile @" + user + ": posts asked after the page gave none: " + pa.posts.size() + (pa.why.isEmpty() ? "" : " (" + pa.why + ")"));
+        }
     }
 
     /** The most posts one answer hands the tablet (its profile screen keeps 300). */
@@ -1829,8 +1861,16 @@ public final class TikTokBridge {
         }
         left = end - SystemClock.elapsedRealtime();
         if (left < 2000) { out.why = "TikTok was slow: scroll again for more posts."; return out; }
+        return fetchPostsApi(user, p, cursor, Math.min(left, 15_000), out);
+    }
+
+    /**
+     * TikTok's own api/post/item_list for this profile (one request, signed in the page), its posts added to {@code p}.
+     * Round 12 F28: also used when the profile page itself brought no posts.
+     */
+    private ProfileAnswer fetchPostsApi(String user, Profile p, String cursor, long ms, ProfileAnswer out) {
         String url = TikTokWeb.itemListUrl(common(false), p.user.secUid, cursor);
-        String[] a = apiCall("GET", url, "", true, Math.min(left, 15_000));
+        String[] a = apiCall("GET", url, "", true, ms);
         if (a == null) { out.why = "TikTok did not answer the phone in time."; return out; }
         int http = parseInt(a[0]);
         refusedBy(http, "posts");
@@ -1843,6 +1883,7 @@ public final class TikTokBridge {
             addPosts(p, list);
             p.cursor = o.optString("cursor", p.cursor);
             p.more = o.optBoolean("hasMore", false);
+            if (!list.isEmpty()) p.postsSeen = true;
             out.user = p.user;
             out.posts = list;
             out.cursor = p.cursor;
