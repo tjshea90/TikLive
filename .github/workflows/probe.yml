@@ -1,0 +1,11 @@
+name: stream-probe
+on:
+  push:
+    branches: [claude/tiklive-probe]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/stream_probe.py tiktok
