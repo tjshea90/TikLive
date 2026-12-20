@@ -1,5 +1,22 @@
 # TikLive handoff (read this first)
 
+## ROUND 13b (Tj: about half the lives failed, "TikTok didn't send", "container" errors, "reconnecting", 2026-12-20) - resume here
+- Released with commit 35d468b (the next v1.0.x after v1.0.32). Branch claude/tiklive-round13. NOT yet checked on the devices.
+- Root cause, from Tj's two logs: (1) TikTok now refuses stream details to signed-out lookups (webcast room/info status_code
+  4003110; api-live status 2 with no streams), and the live page's first room (SIGI_STATE) comes before room/enter brings
+  the streams. (2) Streams whose codec TikTok doesn't name ("360p FLV", "main FLV") are H.265; Media3's FLV reader plays
+  H.264 only, so they fail with ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED. Named "720p h264 FLV" opened in about a second.
+- Fix: phone /room asks signed first (TikTokBridge.lookupSigned, inside the open page, only when a page is ready; api-live
+  for @, then webcast room/info for the room id when it gave no streams), then the plain lookup, then the live page, which
+  now waits up to 5 s more for a room with streams. Room reads hevcStreamData (H.265), VCodec names and URL hints; named
+  H.264 streams go before unnamed ones; after an unnamed FLV fails once this run, unnamed FLVs are tried last (their HLS
+  keeps its place). The tablet logs why a stream failed and sniffs the first 4 KB of a failed FLV (max 3 a run).
+- Review (separate, docs/ROUND13_PLAN.md): H1 test, M1-M5 and L1-L4 fixed; L5, L6, L8 left (minor).
+- Log lines to read on the devices: phone "signed lookup @x: http 200, status 2, N streams"; tablet "an FLV of unnamed
+  codec failed to open", "stream ... answered ...: FLV, video codec 12 (H.265)", phone "live page @x: the room came
+  without streams".
+- Left behind: the probe branch claude/tiklive-probe still exists on GitHub (deleting it was refused from here).
+
 ## ROUND 13 (Tj: use his TikTok account for Browse, learned picks only as a backup, 2026-12-20) - resume here
 Plan, evidence, review and verdicts: `docs/ROUND13_PLAN.md`. Branch `claude/tiklive-round13` from main 2ad954e (v1.0.28),
 released by fast-forwarding main ("Round 13: release"). Done by the tj outlook account's thread. Signing key/package unchanged.

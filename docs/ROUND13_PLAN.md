@@ -59,3 +59,9 @@ dispatched on the branch (full unit tests + APK). No Android SDK here (dl.google
   the first /watch may log "busy" (the next minute's ask opens the page).
 - Unproven against TikTok (logged so the next round can tell): the page's app-context user, passport/web/account/info,
   author.roomId / liveRoomInfo in api/recommend/item_list, and whether a hidden live page with video off counts as watching.
+
+## Round 13b (playback): see HANDOFF.md. Review 2 verdicts: H1 Round8Test fixed; M1 signed room/info chained after api-live
+with no streams; M2 load() sets "loading" at once and the For You reopen moved after its lookups; M3 touch() in signed
+lookups; M4 /room uses the signed lookup only on a ready page; M5 the live-page fallback whenever not ended and no streams;
+L1 a signed "ended" is not replaced by a plain "live, no streams"; L2 no B.seen for the phone's own requests; L3 the
+webcast host from any webcast*.tiktok.com; L4 403/429 from signed lookups pause like other refusals. L5, L6, L8 left.
