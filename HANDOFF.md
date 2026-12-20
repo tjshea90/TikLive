@@ -1,5 +1,13 @@
 # TikLive handoff (read this first)
 
+## ROUND 14 (AI Hub merged report: W1-W6 + F1-F30, 2026-12-20) - resume here
+Started from claude/tiklive-round13 d552a17 (v1.0.36 + 2). Work branch: claude/aihub-access-check-0nkbvg (same commit).
+Release: merge the work branch into claude/tiklive-round13, then fast-forward main to it (CI releases only on main pushes).
+Build here: `python3 ~/.aihub/maven/mvnproxy.py ensure` (relay script: see the AI Hub order), `local.properties` with
+`sdk.dir=/opt/android-sdk` (not committed), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+Fix list is in the order text (F1-F30); status per item below, one commit per group (A F1-F12, B F13-F20, C F21, D F22-F28, E F29-F30).
+- [ ] A  - [ ] B  - [ ] C  - [ ] D  - [ ] E  - [ ] tests green  - [ ] merged + released
+
 ## ROUND 13b (Tj: about half the lives failed, "TikTok didn't send", "container" errors, "reconnecting", 2026-12-20) - resume here
 - Released as v1.0.36 (commit 35d468b, CI run 36 green). Branch claude/tiklive-round13. NOT yet checked on the devices.
 - Root cause, from Tj's two logs: (1) TikTok now refuses stream details to signed-out lookups (webcast room/info status_code
