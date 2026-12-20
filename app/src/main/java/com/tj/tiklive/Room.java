@@ -109,11 +109,11 @@ public final class Room {
         }
 
         /**
-         * Round 13b: an origin stream whose codec TikTok did not name. "origin" is the creator's own upload, not one of
-         * TikTok's H.264 copies: many phones upload H.265, which the FLV reader cannot play (a container error), so it goes
-         * after the named H.264 streams of its size.
+         * Round 13b (Tj's log, 2026-12-20: every "360p FLV" and "main FLV" stream failed with a container error and the
+         * "720p h264 FLV" of the same lives played at once): a stream whose codec TikTok does not name. TikTok's old fields
+         * (flv_pull_url, rtmp_pull_url) and the creator's origin now often carry H.265, which the FLV reader cannot open.
          */
-        boolean riskyOrigin() { return codec.isEmpty() && ("origin".equalsIgnoreCase(quality) || flv.contains("_or4") || flv.contains("-or4")); }
+        boolean unnamed() { return codec.isEmpty() && !isHevc(); }
     }
 
     /** One way to play the room: an address and whether it is HLS (else FLV). */
@@ -145,10 +145,10 @@ public final class Room {
     }
 
     /**
-     * Round 13b: set once an origin FLV failed to open as a container this run (it was H.265). From then on every origin
-     * stream whose codec TikTok did not name is tried after the H.264 ones (see {@link #ordered}).
+     * Round 13b: set once an FLV of unnamed codec failed to open as a container this run (it was H.265). From then on such a
+     * stream's FLV is tried only after every other address of the live (its HLS keeps its place; see {@link #sources}).
      */
-    static volatile boolean originFlvFailed;
+    static volatile boolean unnamedFlvFailed;
 
     public boolean isLive() { return status == 2 || (status == 0 && !streams.isEmpty()); }
     public boolean hasStreams() { return !streams.isEmpty(); }
@@ -162,12 +162,17 @@ public final class Room {
      * because the FLV reader plays H.264 only.
      */
     public List<Source> sources(int maxShort) {
-        List<Source> out = new ArrayList<>();
+        List<Source> out = new ArrayList<>(), late = new ArrayList<>();
+        boolean deferUnnamed = unnamedFlvFailed;
         for (Stream s : ordered(maxShort)) {
             String lab = label(s);
-            if (!s.flv.isEmpty() && !s.isHevc()) add(out, new Source(s.flv, false, lab + " FLV", s.shortSide()));
+            if (!s.flv.isEmpty() && !s.isHevc()) {
+                Source f = new Source(s.flv, false, lab + " FLV", s.shortSide());
+                if (deferUnnamed && s.unnamed()) late.add(f); else add(out, f);
+            }
             if (!s.hls.isEmpty()) add(out, new Source(s.hls, true, lab + " HLS", s.shortSide()));
         }
+        for (Source f : late) add(out, f);                   // still tried: one may be H.264 after all
         return out;
     }
 
@@ -180,18 +185,19 @@ public final class Room {
             vids.add(s);
         }
         final int cap = maxShort <= 0 ? Integer.MAX_VALUE : maxShort;
-        final boolean demoteOrigin = originFlvFailed;
+        // Round 13b: when TikTok names H.264 on some of this live's streams, those go before the ones it names nothing on
+        // (whatever their size: a named H.264 at another size beats an unnamed one that will not open).
+        boolean named = false;
+        for (Stream s : vids) if (!s.codec.isEmpty() && !s.isHevc()) { named = true; break; }
+        final boolean namedFirst = named;
         Collections.sort(vids, (a, b) -> {
             if (a.isHevc() != b.isHevc()) return a.isHevc() ? 1 : -1;  // H.265 last: old tablets may not decode it
-            // Round 13b: after an origin FLV failed as H.265 this run, an origin of unnamed codec goes after the named ones.
-            if (demoteOrigin && a.riskyOrigin() != b.riskyOrigin()) return a.riskyOrigin() ? 1 : -1;
+            if (namedFirst && a.unnamed() != b.unnamed()) return a.unnamed() ? 1 : -1;
             int sa = a.shortSide(), sb = b.shortSide();
             boolean fa = sa <= cap, fb = sb <= cap;
             if (fa != fb) return fa ? -1 : 1;                 // fitting ones first
             if (sa != sb) return fa ? Integer.compare(sb, sa)  // fitting: biggest first
                                     : Integer.compare(sa, sb); // too big: smallest first
-            // Round 13b: the same size: TikTok's own H.264 copy before the creator's origin of unnamed codec.
-            if (a.riskyOrigin() != b.riskyOrigin()) return a.riskyOrigin() ? 1 : -1;
             return 0;
         });
         return vids;

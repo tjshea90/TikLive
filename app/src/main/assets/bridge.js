@@ -156,7 +156,7 @@
       if (interesting(url)) {
         p.then(function (r) {
           try {
-            B.seen(String(url));
+            if (!mine) B.seen(String(url));                // review L2: never a model for the page's own requests
             if (!mine) refusedCheck(url, r.status);       // the phone's own requests: Java reads their status
             var dk = dataKind(url);
             // Round 13b: the phone's own lookups (a live's details) answer the phone only: their rooms do not go into the

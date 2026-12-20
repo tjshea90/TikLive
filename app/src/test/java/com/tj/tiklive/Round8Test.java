@@ -127,7 +127,7 @@ public class Round8Test {
         JSONObject all = r.toJson(-1), trimmed = r.toJson(720);
         int full = Room.fromJson(all).streams.size(), few = Room.fromJson(trimmed).streams.size();
         assertEquals(4, full);
-        assertEquals(2, few);
+        assertEquals(Room.LIST_STREAMS, few);
     }
 
     @Test public void sayResultsHaveWords() {

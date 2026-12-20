@@ -15,7 +15,7 @@ import java.util.List;
 /** Round 13b (Tj's log, 2026-12-20: lives that would not play): the pure rules of the fix. */
 public class Round13bTest {
 
-    @After public void reset() { Room.originFlvFailed = false; }
+    @After public void reset() { Room.unnamedFlvFailed = false; }
 
     private static JSONObject streamData(String... qualities) throws Exception {
         JSONObject data = new JSONObject();
@@ -61,19 +61,31 @@ public class Round13bTest {
         assertFalse(Room.hevcHint("https://x/y-hd.flv"));
     }
 
-    @Test public void anOriginOfUnnamedCodecGoesAfterTheH264CopyOfItsSize() throws Exception {
+    @Test public void streamsOfUnnamedCodecGoAfterTheNamedH264Ones() throws Exception {
+        // Tj's log (12-20): "360p FLV" and "main FLV" (no codec named) failed as an unsupported container, "720p h264 FLV"
+        // played in about a second. When TikTok names H.264 on some streams, the unnamed ones go after all of those.
         Room r = new Room();
         Room.parseStreamHolder(streamData("origin::720x1280", "hd:h264:720x1280", "sd:h264:480x854"), r.streams);
         List<Room.Stream> o = r.ordered(720);
-        assertEquals("hd", o.get(0).quality);            // TikTok's H.264 copy first at the same size
-        assertEquals("origin", o.get(1).quality);
-        assertEquals("sd", o.get(2).quality);
-        // After an origin FLV failed as H.265 this run, an unnamed origin goes after every named stream.
-        Room.originFlvFailed = true;
-        o = r.ordered(720);
         assertEquals("hd", o.get(0).quality);
         assertEquals("sd", o.get(1).quality);
         assertEquals("origin", o.get(2).quality);
+    }
+
+    @Test public void withNoCodecNamedTheSizeDecidesUntilAnUnnamedFlvFails() throws Exception {
+        Room r = new Room();
+        Room.parseStreamHolder(streamData("origin::720x1280", "sd::480x854"), r.streams);
+        List<Room.Source> s = r.sources(720);
+        assertEquals("https://pull.example/stage/stream-origin.flv", s.get(0).url);
+        // After one unnamed FLV failed as an unsupported container this run, unnamed FLVs are tried last, their HLS
+        // keeps its place (HLS can carry H.265).
+        Room.unnamedFlvFailed = true;
+        s = r.sources(720);
+        assertTrue(s.get(0).hls);
+        assertTrue(s.get(1).hls);
+        assertFalse(s.get(2).hls);
+        assertFalse(s.get(3).hls);
+        assertEquals(4, s.size());
     }
 
     @Test public void browseListsCarryThreeStreams() throws Exception {

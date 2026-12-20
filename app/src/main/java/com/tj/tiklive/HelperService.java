@@ -1087,17 +1087,19 @@ public final class HelperService extends Service {
         // Round 13b (Tj's log, 2026-12-20): TikTok now gives many lives' stream addresses to signed-in visitors only (the
         // signed-out room/info answered status_code 4003110, api-live gave the room with no streams). Signed in, the phone
         // asks through its own page first; the plain lookups and then the live page follow when that gives no streams.
-        if (TikTokBridge.signedIn() && !stopped()) r = bridge.lookupSigned(t, 9000);
+        // Review M4: only on a TikTok page that is ready now (no page load before the plain lookups).
+        if (TikTokBridge.signedIn() && !stopped()) r = bridge.lookupSigned(t, 9000, false);
         if (r == null || !r.hasStreams()) {
             try {
                 Room p = TikTokApi.resolve(t, deadline);
-                if (p != null && (r == null || p.hasStreams() || (r.status != 2 && p.status != 0))) r = p;
+                // Review L1: a signed "ended" is not replaced by a plain "live, no streams".
+                if (p != null && (r == null || p.hasStreams() || (r.status == 0 && p.status != 0))) r = p;
             }
             catch (TikTokApi.NotFound e) { if (r == null) return err(e.getMessage()); }   // no such account: nothing to look for on its page
             catch (Exception e) { w = e.getMessage(); }
         }
         String name = t.startsWith("@") ? t.substring(1) : r != null ? r.user : "";
-        if ((r == null || (r.status == 2 && !r.hasStreams())) && !name.isEmpty()) {
+        if ((r == null || (r.status != 4 && !r.hasStreams())) && !name.isEmpty()) {     // review M5: not only status 2
             long rest = deadline - SystemClock.elapsedRealtime();
             if (rest > 4000 && !stopped()) {
                 Room p = bridge.profile(name, Math.min(15000, rest - 1000));

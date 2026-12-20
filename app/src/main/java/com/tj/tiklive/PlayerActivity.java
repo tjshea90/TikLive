@@ -1112,18 +1112,18 @@ public final class PlayerActivity extends Activity {
     }
 
     /**
-     * Round 13b: the stream would not open as a video file. On an FLV this is nearly always H.265 inside it (TikTok's origin
-     * of a creator who uploads H.265; the FLV reader plays H.264 only): from now on, this run, an origin stream of unnamed
-     * codec goes after the H.264 copies. The first bytes are read once in the background, for the log only.
+     * Round 13b: the stream would not open as a video file. On an FLV of unnamed codec this is nearly always H.265 inside it
+     * (the FLV reader plays H.264 only): from now on, this run, such FLVs are tried after every other address. The first bytes
+     * are read in the background (three times a run at most), for the log only.
      */
     private void containerFailed() {
         if (sources == null || sourceIdx < 0 || sourceIdx >= sources.size() || room == null) return;
         final Room.Source s = sources.get(sourceIdx);
         if (!s.hls) {
             for (Room.Stream st : room.streams) {
-                if (s.url.equals(st.flv) && st.riskyOrigin() && !Room.originFlvFailed) {
-                    Room.originFlvFailed = true;
-                    Diag.log("an origin FLV of unnamed codec failed to open: origins go after TikTok's H.264 copies from now on");
+                if (s.url.equals(st.flv) && st.unnamed() && !Room.unnamedFlvFailed) {
+                    Room.unnamedFlvFailed = true;
+                    Diag.log("an FLV of unnamed codec failed to open: such FLVs are tried last from now on");
                 }
             }
         }
@@ -1162,6 +1162,7 @@ public final class PlayerActivity extends Activity {
         if (b == null || b.length == 0) return "nothing";
         if (b.length >= 9 && b[0] == 'F' && b[1] == 'L' && b[2] == 'V') {
             int off = ((b[5] & 0xff) << 24 | (b[6] & 0xff) << 16 | (b[7] & 0xff) << 8 | (b[8] & 0xff)) + 4;
+            if (off < 13 || off > b.length) return "FLV (header " + (off - 4) + " bytes long)";
             StringBuilder out = new StringBuilder("FLV");
             boolean video = false, audio = false;
             for (int i = 0; i < 12 && off + 12 <= b.length; i++) {

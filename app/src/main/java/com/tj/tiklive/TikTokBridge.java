@@ -467,6 +467,7 @@ public final class TikTokBridge {
         // Round 12 F1: cleared here (the caller's thread) too, so a wait loop that starts right after never reads the old
         // page's flag before the main thread gets to the load.
         captcha = false;
+        state = "loading " + kind;        // review M2: at once, so a page about to change is not taken for a ready one
         runOnMain(() -> {
             ensureWeb();
             synchronized (lock) { page = kind; srcLogged.clear(); feedAtLastMore = -1; }
@@ -2830,11 +2831,6 @@ public final class TikTokBridge {
             }
         } finally { leave(); }
         Reco.keepFirst(cand, FYP_MAX);
-        // Review M4: the LIVE page again (TikTok's feed for the account), so Browse's next pages need no reload; not when a
-        // live's page or another request took over.
-        boolean reopen;
-        synchronized (lock) { reopen = "fyp".equals(page) && !taken && liveAskAt <= t0 && activeLists == 0; }
-        if (reopen) loadOwned("live", LIVE_URL);
         // The rooms the page carried itself, then each live creator looked up (four at a time), in the page's order.
         final java.util.concurrent.ConcurrentHashMap<String, Room> got = new java.util.concurrent.ConcurrentHashMap<>();
         for (Room r : carried) if (r.isLive() && !r.user.isEmpty()) got.put(r.user.toLowerCase(java.util.Locale.ROOT), r);
@@ -2866,6 +2862,11 @@ public final class TikTokBridge {
         for (Thread t : ts) {
             try { t.join(Math.max(1, deadline - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
         }
+        // Review M4 (round 13), moved after the lookups (13b review M2: a page load under them dropped their answers): the
+        // LIVE page again, so Browse's next pages need no reload; not when a live's page or another request took over.
+        boolean reopen;
+        synchronized (lock) { reopen = "fyp".equals(page) && !taken && liveAskAt <= t0 && activeLists == 0; }
+        if (reopen) loadOwned("live", LIVE_URL);
         List<Room> out = new ArrayList<>();
         java.util.HashSet<String> added = new java.util.HashSet<>();
         for (String k : cand.keySet()) { Room r = got.get(k); if (r != null && added.add(k)) { r.pick = Room.PICK_FYP; r.seenAt = SystemClock.elapsedRealtime(); out.add(r); } }
@@ -2895,16 +2896,36 @@ public final class TikTokBridge {
      * webcast room/info for "#roomId". Null when not signed in, no page could be had, or TikTok gave nothing readable.
      * Worker thread; uses whichever TikTok page is open (no page is taken; one is opened only when none is).
      */
-    public Room lookupSigned(String target, long ms) {
+    public Room lookupSigned(String target, long ms) { return lookupSigned(target, ms, true); }
+
+    /** {@code mayLoad}: false uses only a TikTok page that is ready now (review M4: no page load before the plain lookups). */
+    public Room lookupSigned(String target, long ms, boolean mayLoad) {
         if (target == null || target.length() < 2 || ms < 2500 || !signedIn() || manualBusy() || backoffActive()) return null;
         long t0 = SystemClock.elapsedRealtime();
+        if (!mayLoad && !pageReadyNow()) return null;
+        touch();                                  // review M3: the page must not idle out under the lookup
         if (!ensurePage(Math.min(ms - 1500, 8000))) return null;
+        Room r = signedOnce(target, ms - (SystemClock.elapsedRealtime() - t0));
+        // Review M1: the account's room lookup gave the live without its streams: the room's own details, signed too.
+        if (r != null && target.startsWith("@") && r.status == 2 && !r.hasStreams() && !r.roomId.isEmpty()) {
+            Room full = signedOnce("#" + r.roomId, ms - (SystemClock.elapsedRealtime() - t0));
+            if (full != null && full.hasStreams()) {
+                if (full.user.isEmpty()) full.user = r.user;
+                if (full.nick.isEmpty()) full.nick = r.nick;
+                if (full.title.isEmpty()) full.title = r.title;
+                r = full;
+            }
+        }
+        return r;
+    }
+
+    private Room signedOnce(String target, long left) {
         String url = signedLookupUrl(target, webcastBase());
-        if (url == null) return null;
-        long left = ms - (SystemClock.elapsedRealtime() - t0);
-        if (left < 1500) return null;
+        if (url == null || left < 1500) return null;
         String[] a = apiCall("GET", url, "", target.startsWith("#"), Math.min(left, 10_000));
         if (a == null) { Diag.log("signed lookup " + target + ": no answer from the page"); return null; }
+        int http = parseInt(a[0]);
+        if (http == 403 || http == 429) refusedBy(http, "a signed lookup");     // review L4: the shared pause
         Room r = parseLookup(a[1]);
         if (r != null && r.user.isEmpty() && target.startsWith("@")) r.user = target.substring(1);
         if (r != null && r.roomId.isEmpty() && target.startsWith("#")) r.roomId = target.substring(1);
@@ -2913,12 +2934,19 @@ public final class TikTokBridge {
         return r;
     }
 
+    /** A TikTok page is open and loaded now (no wait). */
+    private boolean pageReadyNow() {
+        synchronized (lock) {
+            return !page.isEmpty() && !"login".equals(page) && !state.startsWith("loading") && !state.startsWith("error")
+                    && LoginGuard.trustedHost(curUrl);
+        }
+    }
+
     /** The webcast host the page itself uses (webcast.us.tiktok.com in the US), from its last webcast request. */
     private String webcastBase() {
-        String t;
-        synchronized (lock) { t = webcastTemplate; }
-        return webcastBaseOf(t);
+        synchronized (lock) { return webcastHost.isEmpty() ? webcastBaseOf(webcastTemplate) : webcastHost; }
     }
+    private String webcastHost = "";       // hold lock
 
     /** Pure: "https://HOST" of a webcast address on a TikTok host, else https://webcast.tiktok.com. */
     static String webcastBaseOf(String template) {
@@ -3038,6 +3066,8 @@ public final class TikTokBridge {
                 String abs = absolute(url);
                 if (abs.startsWith("https://www.tiktok.com/api/") && abs.indexOf('?') > 0) apiTemplate = abs;
                 else if (abs.startsWith("https://webcast.tiktok.com/webcast/") && abs.indexOf('?') > 0 && !abs.contains("/room/chat")) webcastTemplate = abs;
+                // Round 13b: the webcast host the page really uses (webcast.us.tiktok.com in the US), for signed lookups.
+                if (abs.startsWith("https://webcast") && abs.contains(".tiktok.com/webcast/")) webcastHost = webcastBaseOf(abs);
                 // Only TikTok's LIVE feed itself is replayed for more, and only from the LIVE page.
                 if (url.contains("/webcast/feed") && "live".equals(page)) {
                     lastFeedUrl = absolute(url);
