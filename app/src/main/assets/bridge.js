@@ -310,7 +310,8 @@
       }
       if (method) wsCount(method);
       if (body && method === 'WebcastChatMessage') wsChat(body);
-      else if (body && /LinkMic|Battle|LinkLayer|Cohost/i.test(method)) wsCohosts(body);
+      // Round 15 audit: not the battle supporter lists (armies, fan tickets, rankings): those name viewers, not hosts.
+      else if (body && /LinkMic|Battle|LinkLayer|Cohost/i.test(method) && !/Arm(y|ies)|FanTicket|Rank|Contribut|Gift/i.test(method)) wsCohosts(body);
     }
   }
 

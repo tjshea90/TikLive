@@ -120,10 +120,14 @@ public class Round15FindRankTest {
         c.see(live("maya", 50), wall, how);
         c.see(live("maya", 60), wall + 60_000, how);                     // the same clock hour: one sighting
         assertTrue(c.likelyNow(how, 10, null, null, 0, 0).isEmpty());
-        c.see(live("maya", 70), wall + 7 * 24 * 3_600_000L, how);        // a week later, same hour
-        assertTrue(c.likelyNow(how, 10, null, null, 0, 0).isEmpty());   // two sightings but one hour of the week
-        c.see(live("maya", 70), wall + 3_600_000L, (how + 1) % 168);
+        c.see(live("maya", 70), wall + 3_600_000L, (how + 1) % 168);     // one long stream (two hours, one day): no habit yet
+        assertTrue(c.likelyNow(how, 10, null, null, 0, 0).isEmpty());
+        c.see(live("maya", 70), wall + 7 * 24 * 3_600_000L, how);        // a week later, same hour: a habit
         assertEquals(Collections.singletonList("maya"), c.likelyNow(how, 10, null, null, 0, 0));
+        Catalog d2 = new Catalog();                                      // two different days of the week count too
+        d2.see(live("lee", 50), wall, how);
+        d2.see(live("lee", 50), wall + 24 * 3_600_000L, (how + 24) % 168);
+        assertEquals(Collections.singletonList("lee"), d2.likelyNow(how, 10, null, null, 0, 0));
         assertEquals(Collections.singletonList("maya"), c.likelyNow((how + 2) % 168, 10, null, null, 0, 0));   // the hour around
         assertTrue(c.likelyNow((how + 5) % 168, 10, null, null, 0, 0).isEmpty());
         assertTrue(c.likelyNow(how, 10, Collections.singletonList("maya"), null, 0, 0).isEmpty());      // skipped

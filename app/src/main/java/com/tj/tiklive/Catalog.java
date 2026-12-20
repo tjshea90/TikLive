@@ -26,6 +26,7 @@ import java.util.TimeZone;
  */
 final class Catalog {
     static final int MAX = 5000;
+    static final java.util.regex.Pattern HANDLE = java.util.regex.Pattern.compile("[a-z0-9._]{1,40}");
     static final String FILE = "catalog.tsv";
 
     static final class Entry {
@@ -57,7 +58,7 @@ final class Catalog {
     synchronized void see(Room r, long wall, int how) {
         if (r == null || r.user.isEmpty() || !r.isLive()) return;
         String u = r.user.toLowerCase(Locale.ROOT);
-        if (!u.matches("[a-z0-9._]{1,40}")) return;
+        if (!HANDLE.matcher(u).matches()) return;            // audit: compiled once (it was compiled per room)
         Entry e = map.get(u);
         if (e == null) {
             e = new Entry(u);
@@ -83,8 +84,22 @@ final class Catalog {
     /** How many hours around {@code how} (this hour, the one before, the one after) a creator was seen live. Pure. */
     static int hits(Entry e, int how) { return (e.at(how - 1) ? 1 : 0) + (e.at(how) ? 1 : 0) + (e.at(how + 1) ? 1 : 0); }
 
-    /** Whether a creator is likely live around this hour: seen then, and on at least two different hours in all. Pure. */
-    static boolean likely(Entry e, int how) { return e.count >= 2 && e.hoursSeen() >= 2 && hits(e, how) > 0; }
+    /**
+     * Whether a creator is likely live around this hour: seen then, and a habit, not one long stream (round 15 audit: a single
+     * 2-hour stream used to qualify): seen live on two different days of the week, or at the same hour of the week in two
+     * different weeks (more sightings than hours of the week seen). Pure.
+     */
+    static boolean likely(Entry e, int how) {
+        if (e.count < 2 || hits(e, how) == 0) return false;
+        return daysSeen(e) >= 2 || e.count > e.hoursSeen();
+    }
+
+    /** On how many days of the week a creator was seen live. Pure. */
+    static int daysSeen(Entry e) {
+        int n = 0;
+        for (int d = 0; d < 7; d++) for (int h = 0; h < 24; h++) if (e.at(d * 24 + h)) { n++; break; }
+        return n;
+    }
 
     /** Something that scores a creator (higher = Tj would like it more); 0 for all when nothing is known. */
     interface Scorer { double score(Entry e); }
@@ -101,7 +116,8 @@ final class Catalog {
             l.add(e);
         }
         final Map<Entry, Double> score = new java.util.IdentityHashMap<>();
-        for (Entry e : l) score.put(e, hits(e, how) * 2.0 + (sc == null ? 0 : sc.score(e)) + Math.log(1 + e.count) * 0.5);
+        // Round 15 audit: Tj's taste weighs as much as the hour (it moved the order by about ±1 against 2-6 for the hour).
+        for (Entry e : l) score.put(e, hits(e, how) + (sc == null ? 0 : 2 * sc.score(e)) + Math.log(1 + e.count) * 0.5);
         l.sort((a, b) -> Double.compare(score.get(b), score.get(a)));
         List<String> out = new ArrayList<>();
         for (int i = 0; i < l.size() && out.size() < n; i++) out.add(l.get(i).user);
@@ -173,8 +189,12 @@ final class Catalog {
         parse(b.toString());
     }
 
-    /** Writes the file whole (to a temporary name, then renamed, so a cut write never loses the old one). */
-    void store(File dir) {
+    /** Writes the file whole (to a temporary name, then renamed, so a cut write never loses the old one). One at a time. */
+    void store(File dir) { synchronized (STORE_LOCK) { storeNow(dir); } }
+
+    private static final Object STORE_LOCK = new Object();
+
+    private void storeNow(File dir) {
         String text = save();
         File tmp = new File(dir, FILE + ".tmp"), f = new File(dir, FILE);
         try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {

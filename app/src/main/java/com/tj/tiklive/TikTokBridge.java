@@ -3013,7 +3013,13 @@ public final class TikTokBridge {
         synchronized (lock) {
             if (!force && fypAt >= 0 && t0 - fypAt < FYP_FRESH_MS) return new ArrayList<>(fypRooms);
             // Round 15 (N10): even when asked again (force), a page that finds almost nothing is read at most every 45 min.
-            if (fypSlow && fypAt >= 0 && t0 - fypAt < FYP_SLOW_MS) return new ArrayList<>(fypRooms);
+            if (fypSlow && fypAt >= 0 && t0 - fypAt < FYP_SLOW_MS) {
+                // Round 15 audit: only the lives of that reading seen in the last 10 minutes (the rest have likely ended).
+                List<Room> recent = new ArrayList<>();
+                for (Room r : fypRooms) if (t0 - r.seenAt < 10 * 60_000L) recent.add(r);
+                fypWhy = "the For You page is read every 45 minutes now (it found almost no lives lately)";
+                return recent;
+            }
         }
         if (!signedIn()) { fypWhy = "the phone is not signed in to TikTok"; return new ArrayList<>(); }
         if (manualBusy()) { fypWhy = "the phone's TikTok page is open for sign-in"; return new ArrayList<>(); }
@@ -3239,7 +3245,9 @@ public final class TikTokBridge {
     private final Catalog catalog = new Catalog();
     private volatile boolean catalogLoaded;
     private volatile long catalogSavedAt;
-    static final long CATALOG_SAVE_MS = 10 * 60_000L;
+    static final long CATALOG_SAVE_MS = 30 * 60_000L;          // round 15 audit: was 10 min (~0.6 MB each time); also at sleep
+
+    private boolean catalogLoading;                  // hold lock
 
     private void ensureCatalog() {
         if (catalogLoaded) return;
@@ -3254,7 +3262,14 @@ public final class TikTokBridge {
     /** Lives just seen (page data, the phone's own calls): each creator's hour of the week goes into the catalog. */
     private void catalogSee(List<Room> l) {
         try {
-            ensureCatalog();
+            // Round 15 audit: the first load is not done on the page's script thread (it waited for ~0.6 MB to be read);
+            // the lives seen meanwhile are left out once.
+            if (!catalogLoaded) {
+                boolean go;
+                synchronized (lock) { go = !catalogLoading; catalogLoading = true; }
+                if (go) new Thread(() -> { try { ensureCatalog(); } catch (Throwable e) { Diag.log("catalog: " + e); } }, "catalog-load").start();
+                return;
+            }
             long wall = System.currentTimeMillis();
             int how = Catalog.hourOfWeek(wall, java.util.TimeZone.getDefault());
             for (Room r : l) catalog.see(r, wall, how);
