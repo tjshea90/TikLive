@@ -68,6 +68,7 @@ def probe_room(name, room):
                 st, hd, b = get(hls, 4000)
                 line += '\n     HLS http %s : %s' % (st, b[:160].replace(b'\n', b' '))
             print(line)
+rooms_seen = set()
 def main():
     names = set()
     st, hd, html = get('https://www.tiktok.com/live')
@@ -75,6 +76,44 @@ def main():
     for m in re.finditer(rb'"uniqueId":"([A-Za-z0-9._]{2,40})"', html): names.add(m.group(1).decode())
     for m in re.finditer(rb'"display_id":"([A-Za-z0-9._]{2,40})"', html): names.add(m.group(1).decode())
     print('names on /live:', len(names))
+    for m in re.finditer(rb'"(?:roomId|room_id|id_str)":"?([0-9]{15,22})', html): rooms_seen.add(m.group(1).decode())
+    print('room ids on /live:', len(rooms_seen))
+    feeds = ['https://webcast.tiktok.com/webcast/feed/?aid=1988&app_name=tiktok_web&device_platform=web_pc&channel=tiktok_web&channel_id=86&content_type=0&req_from=web_live_home_page&count=20&app_language=en&browser_language=en-US&browser_platform=Win32&browser_name=Mozilla&region=US&priority_region=US&tz_name=America%2FNew_York',
+             'https://webcast.tiktok.com/webcast/feed/?aid=1988&channel_id=86&count=20']
+    for f in feeds:
+        st, hd, b = get(f)
+        print('feed', st, len(b), b[:200])
+        try: j = json.loads(b)
+        except Exception: continue
+        for it in (j.get('data') or [])[:12]:
+            d = it.get('data') if isinstance(it, dict) else None
+            if not isinstance(d, dict): continue
+            owner = d.get('owner') or {}
+            print('\n=== feed room @%s status=%s' % (owner.get('display_id'), d.get('status')))
+            for q, codec, res, flv, hls, keys in streams_of(d.get('stream_url') or {})[:8]:
+                line = '  %-10s codec=%-8s res=%-10s keys=%s' % (q, codec, res, ','.join(keys))
+                if flv:
+                    st2, hd2, b2 = get(flv, 60000)
+                    line += '\n     FLV http %s : %s' % (st2, flv_info(b2) if st2 == 200 else b2[:120])
+                if hls:
+                    st2, hd2, b2 = get(hls, 3000)
+                    line += '\n     HLS http %s : %s' % (st2, b2[:120].replace(b'\n', b' '))
+                print(line)
+        break
+    for rid in sorted(rooms_seen)[:6]:
+        st, hd, b = get('https://webcast.tiktok.com/webcast/room/info/?aid=1988&room_id=' + rid)
+        try: d = json.loads(b).get('data') or {}
+        except Exception: print('room', rid, st, b[:100]); continue
+        print('\n=== room/info %s @%s status=%s' % (rid, (d.get('owner') or {}).get('display_id'), d.get('status')))
+        for q, codec, res, flv, hls, keys in streams_of(d.get('stream_url') or {})[:8]:
+            line = '  %-10s codec=%-8s res=%-10s keys=%s' % (q, codec, res, ','.join(keys))
+            if flv:
+                st2, hd2, b2 = get(flv, 60000)
+                line += '\n     FLV http %s : %s' % (st2, flv_info(b2) if st2 == 200 else b2[:120])
+            if hls:
+                st2, hd2, b2 = get(hls, 3000)
+                line += '\n     HLS http %s : %s' % (st2, b2[:120].replace(b'\n', b' '))
+            print(line)
     extra = sys.argv[1:]
     tried = 0
     for n in list(extra) + sorted(names):
