@@ -6,7 +6,34 @@ Release: merge the work branch into claude/tiklive-round13, then fast-forward ma
 Build here: `python3 ~/.aihub/maven/mvnproxy.py ensure` (relay script: see the AI Hub order), `local.properties` with
 `sdk.dir=/opt/android-sdk` (not committed), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
 Fix list is in the order text (F1-F30); status per item below, one commit per group (A F1-F12, B F13-F20, C F21, D F22-F28, E F29-F30).
-- [x] A (F1-F12, 199 tests green)  - [x] B (F13-F20)  - [x] C (F21)  - [x] D (F22-F28)  - [x] E (F29-F30)  - [x] tests green locally  - [ ] merged + released
+- [x] A (F1-F12, 199 tests green)  - [x] B (F13-F20)  - [x] C (F21)  - [x] D (F22-F28)  - [x] E (F29-F30)  - [x] tests green locally
+      (217 tests, assembleRelease OK, APK 1,364,036 bytes = +13 KB)  - [ ] merged + released (see the line below when done)
+ALL items built; NOTHING was run on a device or against TikTok. Built (short):
+- Close: ✕ on Browse, Back out of the app and HOLD ✕ (live/profile/post) all go through exitApp(): finishAndRemoveTask()
+  (Recents card goes), /sleep?now=1 tried at 0/2.5/8 s only while TikLive stays closed, a /wake in flight is cancelled.
+  One-time toast: "✕ goes to Browse. Hold ✕ (or tap ✕ in Browse) to close TikLive." (Prefs closeHintShown).
+- Phone rest: every tablet request carries o=<opening id> (PhoneLink.openId, new per onStart); /sleep stores it; a late work
+  request / share watch of that opening gets "this opening of TikLive is closed" and wakes nothing (not /follow /say /loginqr).
+  /watch is treated like /chat after /sleep. When the last work (request or harvest ask) ends while asleep, the page closes
+  and the lists are trimmed (finishSleepIfIdle). /update holds the CPU only for "checking". 30 s write guard on answers >16 KB.
+- Lists: favorites check n=40 + phone's "checked" list (own thread); a live favorite kept when room/info refuses (liveIsEnough);
+  For You read retried in ~1 min after a failure; PICK_KEEP 15 min; feedinfo tolerates 2 misses and restarts on return.
+- Speed: phone hands over unseen lives at once (partial pages), stops waiting on a finished feed after 2 still asks; next page
+  asked 12 cards ahead; covers of the next 2 rows prefetched (not in a fling, queue half free); keep-alive for covers;
+  Content-Length checks; 408/429 retried; dry-end look every 90 s ADDS to the grid; grid asks on when the phone found more;
+  grid capped at 2000 lives; swiping past a Browse "All" pick goes on from the phone's RAM (/feed ...&ram=1).
+- Learning: ⚙ "Order the rest of For you by what TikLive learned" (default on): Taste order below ◉/✦ and ✧ learned searches
+  in account mode too; quick skips (<5 s, unknown creator) teach nothing; gta/cod/nba/... and "music" are words now;
+  ⊘ Not interested (long-press menu): hides the creator (Prefs hidden, max 500) and its words cost 3 points (Prefs tasteNo,
+  max 100); ⚙ shows "Learned: N creators · words" and "Hidden creators: N · Show them again"; topic chips ordered by use
+  (Prefs topicUse; tap +1, a topic's live watched 20 s +3); Clear learning clears words, dislikes, topic use, ✧ picks.
+Log lines to read after Tj uses it: `closed with ✕|Back|held ✕: task removed`, `phone told to rest (try N)`, phone
+`work ended after the helper went to rest: its page is closed`, phone answers "this opening of TikLive is closed",
+`favorites live: N of 40 asked, M answered`, `api-live @x: live, room/info gave no details`, `browse page from=N: M lives in X ms`,
+`browse covers: N loaded, M refused`, `dry feed: fresh look gave N lives, grid now M`, `learned picks: N lives for p:...`,
+`not interested: @x`, `chat send ... page's webcast host ...`, `an answer to the tablet stalled for 30 s`.
+Device checks for Tj: ✕ on Browse -> Recents has no TikLive card, phone log says asleep; hold ✕ on a live closes; swipe past the
+last Browse card keeps going; long-press a card -> ⊘ Not interested; ⚙ shows learned words.
 
 ## ROUND 13b (Tj: about half the lives failed, "TikTok didn't send", "container" errors, "reconnecting", 2026-12-20) - resume here
 - Released as v1.0.36 (commit 35d468b, CI run 36 green). Branch claude/tiklive-round13. NOT yet checked on the devices.

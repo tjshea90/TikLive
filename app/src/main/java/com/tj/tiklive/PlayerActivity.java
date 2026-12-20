@@ -1616,6 +1616,8 @@ public final class PlayerActivity extends Activity {
      * line says ⟳ shows them).
      */
     private int feedInfoFails;
+    /** Round 14 F22: the phone's count at the last automatic "ask on" (reset by a fresh list). */
+    private int resumeTotal;
 
     private void pollFeedInfo() {
         if (!started || destroyed || !browseOpen || !phoneLooking) return;
@@ -1641,7 +1643,9 @@ public final class PlayerActivity extends Activity {
                 phoneTotal = total;
                 // Round 14 F22: the grid stopped asking (an empty page came earlier) while the phone found more: ask on, from
                 // what the phone holds (no page load there), so an endless scroll is not stuck behind a ⟳.
-                if (browse.isEnd() && total > browseFetched && !browseLoading && started && !profileOpen()) {
+                // Only for lives found since the last such resume (resumeTotal), so it can never keep the phone busy by itself.
+                if (browse.isEnd() && total > browseFetched && total > resumeTotal && !browseLoading && started && !profileOpen()) {
+                    resumeTotal = total;
                     browse.setEnd(false);
                     loadBrowse(false);
                 }
@@ -1869,7 +1873,7 @@ public final class PlayerActivity extends Activity {
                     if (!g.isEmpty()) browse.setEnd(false);
                     Diag.log("dry feed: fresh look gave " + g.size() + " lives, grid now " + browse.shownRooms().size());
                 }
-                else if (fresh) { browseFetched = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
+                else if (fresh) { browseFetched = 0; resumeTotal = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
                 else browse.addAll(g);
                 if (fresh && !dry && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
                 browseFetched += g.size();
