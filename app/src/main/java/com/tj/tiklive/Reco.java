@@ -215,7 +215,9 @@ final class Reco {
      * updated in place and the new mode returned. A hard gate (not signed in, expired, a check, an empty list) goes to
      * BACKUP at once and remembers the mode before it, which comes back at once when the gate clears. Otherwise a worse
      * mode only after 2 sessions in a row below its threshold, a better one only after 3 healthy sessions in a row, one
-     * step at a time. Health -1 (an older phone): no change. Pure, unit-tested.
+     * step at a time. Round 15 audit: health alone goes down to BLENDED at most (its biggest penalties read TikTok parameters
+     * that are not proven yet; BACKUP stops the ◉ follows), so BACKUP comes only with a hard gate; and health -1 (an older
+     * phone, which sends none) counts as healthy, so a mode a newer phone left behind does not stick. Pure, unit-tested.
      */
     static int nextMode(int[] st, int health, boolean gate) {
         if (gate) {
@@ -225,8 +227,8 @@ final class Reco {
             return st[0];
         }
         if (st[3] >= 0) { st[0] = st[3]; st[3] = -1; st[1] = 0; st[2] = 0; }
-        if (health < 0) return st[0];
-        int want = health >= HEALTHY ? MODE_ACCOUNT : health >= POOR ? MODE_BLENDED : MODE_BACKUP;
+        if (health < 0) health = HEALTHY;
+        int want = health >= HEALTHY ? MODE_ACCOUNT : MODE_BLENDED;
         if (want > st[0]) {                      // worse
             st[2] = 0;
             if (++st[1] >= 2) { st[0] = Math.min(MODE_BACKUP, st[0] + 1); st[1] = 0; }
@@ -239,7 +241,7 @@ final class Reco {
 
     /**
      * Round 15 (S1 R3 with C1/C2): Tj's own verdict. When TikLive's picks (✧) lead to good watches clearly more often than
-     * TikTok's (◉ ✦ ⟡ and the feed), with enough looks at both, TikTok's picks are not what he likes: a health penalty with
+     * TikTok's (◉ ✦ ◈ and the feed), with enough looks at both, TikTok's picks are not what he likes: a health penalty with
      * its reason; else {0, ""}. Pure.
      */
     static Object[] outcomePenalty(double[] seen, double[] good) {
@@ -306,8 +308,8 @@ final class Reco {
     static String modeLine(int mode, String name, String why, boolean tuned) {
         String n = cleanName(name).isEmpty() ? "" : " @" + cleanName(name);
         if (mode == MODE_ACCOUNT) {
-            return "Source: your TikTok account" + n + " (◉ you follow · ✦ your For You page · ⟡ like what you watched · then TikTok's LIVE feed"
-                    + (tuned ? " ordered by what you watch; ✧ TikLive's own picks mixed in a little)" : " in TikTok's order)");
+            return "Source: your TikTok account" + n + " (◉ you follow · ✦ your For You page · ◈ like what you watched · then TikTok's LIVE feed"
+                    + (tuned ? " ordered by what you watch; then ✧ TikLive's own picks)" : " in TikTok's order)");
         }
         if (mode == MODE_BLENDED) {
             return "Source: your TikTok account" + n + " mixed with TikLive's own picks (✧), because "
@@ -371,7 +373,7 @@ final class Reco {
 
     /**
      * Where a live goes in "For you": accounts Tj follows, his For You page's lives, round 15: lives TikTok showed beside
-     * what he watched (⟡), then the backup's picks, then the rest.
+     * what he watched (◈), then the backup's picks, then the rest.
      */
     static int rank(int pick, int follow) {
         if (pick == Room.PICK_FOLLOWING || follow > 0) return 0;

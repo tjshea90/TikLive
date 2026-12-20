@@ -144,7 +144,7 @@ public class Round13Test {
         assertEquals(0, Reco.rank(Room.PICK_FOLLOWING, 0));
         assertEquals(0, Reco.rank(Room.PICK_NONE, 1));        // TikTok says Tj follows them
         assertEquals(1, Reco.rank(Room.PICK_FYP, 0));
-        assertEquals(Reco.RANK_BACKUP, Reco.rank(Room.PICK_BACKUP, 0));        // round 15: ⟡ related goes at 2
+        assertEquals(Reco.RANK_BACKUP, Reco.rank(Room.PICK_BACKUP, 0));        // round 15: ◈ related goes at 2
         assertEquals(2, Reco.rank(Room.PICK_RELATED, 0));
         assertEquals(Reco.RANK_REST, Reco.rank(Room.PICK_NONE, 0));
         assertEquals(4, BrowseView.PICK_GLYPH.length);

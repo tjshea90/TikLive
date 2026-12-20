@@ -235,6 +235,9 @@ final class Discover {
 
         void stop(String why) { stopped = true; stopWhy = why; }
 
+        /** Round 15 audit: still worth asking: not stopped, more to come, and not asked yet or its last answer brought new lives. */
+        boolean productive() { return !stopped && hasMore && !template.isEmpty() && (answers == 0 || (emptyRun == 0 && staleRun == 0)); }
+
         String text() {
             return ch + (main ? " (the page's main)" : ours ? " (started by TikLive)" : " (the page's)") + ": " + asks + " asks, " + answers + " answers, " + rooms
                     + " rooms, " + added + " new" + (hasMore ? "" : ", no more") + (stopped ? ", stopped: " + stopWhy : "");
@@ -395,6 +398,19 @@ final class Discover {
         synchronized void misc(String line) { push(misc, line, 12); }
         /** One named value shown as "name: value" (replaced each time). */
         synchronized void set(String name, String value) { latest.put(name, value == null ? "" : value); }
+
+        /**
+         * Round 15 audit: the report cut for /diag (each line at most {@code lineMax} characters, the whole at most
+         * {@code totalMax}): the tablet keeps only the end of the phone's text, and the full block pushed the phone's log out.
+         */
+        synchronized String report(int lineMax, int totalMax) {
+            StringBuilder b = new StringBuilder();
+            for (String line : report().split("\n")) {
+                if (b.length() + Math.min(line.length(), lineMax) + 1 > totalMax) { b.append("  … (cut; the phone's own log has all of it)\n"); break; }
+                b.append(line.length() > lineMax ? line.substring(0, lineMax) + "…" : line).append('\n');
+            }
+            return b.toString();
+        }
 
         synchronized String report() {
             StringBuilder b = new StringBuilder("discovery (round 15):\n");

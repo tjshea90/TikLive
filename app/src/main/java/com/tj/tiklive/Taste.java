@@ -192,7 +192,7 @@ final class Taste {
 
     /**
      * Round 14 F17: the words of the titles seen lately, so a rebuild (every merge of a page, every filter tap) does not
-     * split every title again. Main thread only (as the rest of Taste); at most {@link #WORDS_KEPT} texts.
+     * split every title again. Locked (round 15: the phone sorts on two threads); at most {@link #WORDS_KEPT} texts.
      */
     private static final int WORDS_KEPT = 600;
     private static final LinkedHashMap<String, List<String>> WORDS_CACHE = new LinkedHashMap<String, List<String>>(64, 0.75f, true) {
@@ -202,9 +202,13 @@ final class Taste {
     /** {@link #words}, remembered for the titles seen lately (the list returned must not be changed). */
     static List<String> wordsCached(String text) {
         if (text == null) return Collections.emptyList();
-        List<String> w = WORDS_CACHE.get(text);
-        if (w == null) { w = Collections.unmodifiableList(words(text)); WORDS_CACHE.put(text, w); }
-        return w;
+        // Round 15 audit: the phone now reaches this from two request threads (the For-you sort and the /picks catalog
+        // scorer), and an access-ordered LinkedHashMap breaks under parallel use. The lock is uncontended on the tablet.
+        synchronized (WORDS_CACHE) {
+            List<String> w = WORDS_CACHE.get(text);
+            if (w == null) { w = Collections.unmodifiableList(words(text)); WORDS_CACHE.put(text, w); }
+            return w;
+        }
     }
 
     /** Words worth comparing: 4+ letters or digits, lower case, not in the stop list (and a few short ones, round 14 F26). */

@@ -51,6 +51,15 @@ public final class Room {
      * sends none. UNPROVEN field names (see {@link #tagOf}); the phone logs a room's field names so they can be pinned.
      */
     public String tag = "";
+
+    /** Round 15 audit: the model's features of this live, kept with it (see Model.featuresCached). Not saved or sent. */
+    transient volatile Feats feats;
+
+    static final class Feats {
+        final int key;
+        final java.util.List<String> list;
+        Feats(int key, java.util.List<String> list) { this.key = key; this.list = list; }
+    }
     /** The quality the phone trimmed the streams for (toJson(q)), or -1 when they are all there. */
     public int fq = -1;
     private String normCache, rawCache;     // title + names, ready for topic matching (worked out once)

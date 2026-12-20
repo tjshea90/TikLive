@@ -193,11 +193,14 @@ public final class TikTokBridge {
         return c;
     }
 
-    /** Round 15: whether the LIVE feed may have more: the main chain says so, or a running extra chain does. Hold {@code lock}. */
+    /**
+     * Round 15: whether the LIVE feed may have more: the main chain says so, or an extra chain that still brings new lives
+     * (audit: one merely not stopped yet kept the harvest going, and its early "nothing here" exit off). Hold {@code lock}.
+     */
     private boolean anyMore() {
         Discover.Chain m = mainCh.isEmpty() ? null : chains.get(mainCh);
         if (m == null || m.hasMore) return true;
-        for (Discover.Chain c : chains.values()) if (c != m && !c.stopped && c.hasMore && !c.template.isEmpty()) return true;
+        for (Discover.Chain c : chains.values()) if (c != m && c.productive()) return true;
         return false;
     }
 
@@ -852,7 +855,9 @@ public final class TikTokBridge {
                 }
                 feedInner(0, n, Math.min(waitMs, 20000), true, true);
                 // "Top now": a few more pages before ranking, within the time the tablet waits.
-                if (warm && sort != SORT_NONE && !"taken".equals(lastWhy())) {
+                // Round 15 audit: not for "For you" ranked here (sort 3): the warm-up is for the viewer orders; it made every
+                // fresh For-you list up to 20 s slower and doubled its feed asks.
+                if (warm && sort != SORT_NONE && sort != SORT_FORYOU && !"taken".equals(lastWhy())) {
                     for (int round = 0; round < 4; round++) {
                         long left = waitMs - (SystemClock.elapsedRealtime() - t0);
                         if (left < 4000 || Thread.currentThread().isInterrupted()) break;
@@ -974,7 +979,8 @@ public final class TikTokBridge {
      * exploration included). No model: as TikTok gave them. Callers hold the bridge's lock (the model is used by one thread).
      */
     static void sortForYou(List<Room> l, Model m, int hourOfDay) {
-        if (m == null || l.size() < 2) return;
+        // Round 15 audit: until the model has a few clear examples, TikTok's own order stands (as "For you" was before).
+        if (m == null || l.size() < 2 || !m.trained()) return;
         List<Room> fol = new ArrayList<>(), rest = new ArrayList<>();
         for (Room r : l) (r.follow > 0 || r.pick == Room.PICK_FOLLOWING ? fol : rest).add(r);
         synchronized (m) { m.sort(rest, null, hourOfDay, SystemClock.elapsedRealtime(), Model.today()); }
@@ -1190,14 +1196,19 @@ public final class TikTokBridge {
                 if (pick != null) {
                     pick.lastAskAt = now;
                     String nx = nextFeedUrl(pick.template, pick.cursor);
-                    if (!nx.equals(pick.lastSent) || now - pick.sentAt > 30_000) {     // an answer that never came: once more after 30 s
+                    // An answer that never came (or never reached the page as JSON): counted as empty, once more after 30 s;
+                    // so one that never answers stops after 3 (audit: it was re-sent forever).
+                    boolean again = nx.equals(pick.lastSent) && now - pick.sentAt > 30_000;
+                    if (again) pick.answered(0);
+                    if (!pick.stopped && (!nx.equals(pick.lastSent) || again)) {
                         extra = nx; extraCh = pick.ch; pick.lastSent = nx; pick.sentAt = now; pick.asks++;
                     }
                 }
             }
         }
         if (started != null) Diag.log("feed chains started beside the page's channel " + mainCh + ": " + started);
-        js("window.__tlMore && window.__tlMore(" + (moreSwitches(next != null, grew, inFlight) ? "1" : "0") + ")");
+        // Round 15 audit: an extra chain's replay counts as a replay too (the hidden live is not switched while replays work).
+        js("window.__tlMore && window.__tlMore(" + (moreSwitches(next != null || extra != null, grew, inFlight) ? "1" : "0") + ")");
         if (next != null) replay(next, nextCh);
         if (extra != null) replay(extra, extraCh);
     }
@@ -1208,6 +1219,8 @@ public final class TikTokBridge {
         synchronized (lock) {
             replayCh.put(id, ch);
             while (replayCh.size() > 32) evictFirst(replayCh);
+            recentReplays.put(replayKey(url), ch);              // audit: kept across a fresh look (not cleared with the chains)
+            while (recentReplays.size() > 32) evictFirst(recentReplays);
         }
         js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(url) + ")");
     }
@@ -1217,11 +1230,22 @@ public final class TikTokBridge {
         if (it.hasNext()) { it.next(); it.remove(); }
     }
 
-    /** Whether an address is one of the phone's own replays (the last one sent on any chain). Hold {@code lock}. */
+    /**
+     * Whether an address is one of the phone's own replays. Round 15 audit: compared without signature values (a signer that
+     * adds them in the page made every replay look like the page's own), against the last 32 replays, also those sent before a
+     * fresh look (a late answer of an old replay must not become the new look's main channel). Hold {@code lock}.
+     */
     private boolean isOurReplay(String abs) {
         for (Discover.Chain c : chains.values()) if (abs.equals(c.lastSent)) return true;
-        return false;
+        return !recentReplays.isEmpty() && recentReplays.containsKey(replayKey(abs));
     }
+
+    private final LinkedHashMap<String, String> recentReplays = new LinkedHashMap<>();       // hold lock
+    private final java.util.HashSet<String> roomKeysLogged = new java.util.HashSet<>();      // hold lock
+    private String wsNamesLogged = "";                                                       // hold lock
+
+    /** Pure: an address without its signature values (as nextFeedUrl builds a replay). */
+    static String replayKey(String url) { return url == null ? "" : nextFeedUrl(url, java.util.Collections.emptyMap()); }
 
     private String chainsTextLocked() {
         StringBuilder b = new StringBuilder();
@@ -1229,7 +1253,7 @@ public final class TikTokBridge {
         return b.toString();
     }
 
-    private static final Pattern SIGNATURE = Pattern.compile("^(X-Bogus|X-Gnarly|_signature|msToken)$");
+    private static final Pattern SIGNATURE = Pattern.compile("^(X-Bogus|X-Gnarly|_signature|msToken|a_bogus)$");      // audit: a_bogus too
 
     /**
      * The LIVE feed address for the next page: TikTok's last feed address without its signature (the page signs the
@@ -1359,12 +1383,23 @@ public final class TikTokBridge {
                 return slice(pool.rooms, from, n);
             }
         }
+        // Round 15 audit: the page's owner is read BEFORE the search calls, so a request that took the page meanwhile (a live
+        // Tj tapped) keeps it and this topic ends "taken", as before round 15.
+        int my = jobNow();
         // Round 15 (study R5): a first page tries TikTok's live search as calls in the open page first (signed, several
         // words at once, about a second each, no search page loads). Enough lives from them: no page is walked this time.
-        if (from == 0 && searchApiUsable()) {
+        // Audit: not again for the same topic within 3 minutes while its pool still holds enough lives.
+        boolean apiAgain;
+        synchronized (lock) {
+            Long last = searchApiTopicAt.get(id);
+            apiAgain = last == null || SystemClock.elapsedRealtime() - last >= SEARCH_API_TOPIC_MS || pool.rooms.size() < 12;
+        }
+        if (from == 0 && apiAgain && searchApiUsable()) {
             long apiMs = Math.min(waitMs - 6000, 14_000);
-            List<Room> api = apiMs >= 4000 ? searchApi(Topics.words(id), apiMs) : new ArrayList<>();
+            synchronized (lock) { searchApiTopicAt.put(id, SystemClock.elapsedRealtime()); while (searchApiTopicAt.size() > 40) evictFirst(searchApiTopicAt); }
+            List<Room> api = apiMs >= 4000 ? searchApi(Topics.words(id), apiMs, "topic") : new ArrayList<>();
             synchronized (lock) {
+                if (job != my) { why.set("taken"); return slice(pool.rooms, from, n); }
                 long now = SystemClock.elapsedRealtime();
                 for (Room r : api) {
                     Room old = pool.rooms.get(r.key());
@@ -1378,7 +1413,6 @@ public final class TikTokBridge {
                 }
             }
         }
-        int my = jobNow();
         long start = SystemClock.elapsedRealtime(), end = start + waitMs;
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             long now = SystemClock.elapsedRealtime();
@@ -3184,12 +3218,12 @@ public final class TikTokBridge {
 
     // ---------------------------------------------------------------- round 15: finding more (study R4, R5, N5, N6)
 
-    /** Lives TikTok showed beside the creator Tj watched (related, ⟡): at most this many, for this long. */
+    /** Lives TikTok showed beside the creator Tj watched (related, ◈): at most this many, for this long. */
     static final int MAX_RELATED = 200;
     static final long RELATED_KEEP_MS = 15 * 60_000L;
     private final LinkedHashMap<String, Room> related = new LinkedHashMap<>();     // hold lock
 
-    /** Round 15 (R4): the related lives (⟡) seen in the last 15 minutes, newest first, at most {@code n}. */
+    /** Round 15 (R4): the related lives (◈) seen in the last 15 minutes, newest first, at most {@code n}. */
     public List<Room> relatedLives(int n) {
         synchronized (lock) {
             long now = SystemClock.elapsedRealtime();
@@ -3243,8 +3277,28 @@ public final class TikTokBridge {
     private String searchTemplate = "";              // hold lock
     private int searchApiBad;                        // calls in a row that TikTok refused or answered with no list
     private long searchApiDeadUntil = -1;            // elapsedRealtime: no search calls until then (-1: never stopped)
-    static final int SEARCH_API_BAD_STOP = 3, SEARCH_API_WORDS = 8, SEARCH_API_PARALLEL = 3;
-    static final long SEARCH_API_DEAD_MS = 30 * 60_000L, SEARCH_API_STAGGER_MS = 400;
+    // Round 15 audit: 2 calls at a time (was 3), every signed call of round 15 (search, catalog, co-hosts) paced by one clock.
+    static final int SEARCH_API_BAD_STOP = 3, SEARCH_API_WORDS = 8, SEARCH_API_PARALLEL = 2, SEARCH_API_EMPTY_STOP = 2;
+    static final long SEARCH_API_DEAD_MS = 30 * 60_000L, SEARCH_API_STAGGER_MS = 400, SEARCH_API_TOPIC_MS = 3 * 60_000L;
+    private int searchApiEmpty;                      // batches in a row that answered with no lives at all (hold lock)
+    private final LinkedHashMap<String, Long> searchApiTopicAt = new LinkedHashMap<>();   // topic -> its last search calls
+    private final java.util.HashMap<String, Integer> searchGen = new java.util.HashMap<>();  // per caller kind; hold lock
+
+    /** The shared pace of round 15's signed calls: at most one every {@link #SIGNED_GAP_MS} (about 75 a minute). */
+    static final long SIGNED_GAP_MS = 800;
+    private long nextSignedAt;                       // hold lock
+
+    /** Waits for this call's turn; false when interrupted. */
+    private boolean paceSigned() {
+        long wait;
+        synchronized (lock) {
+            long now = SystemClock.elapsedRealtime(), at = Math.max(now, nextSignedAt);
+            nextSignedAt = at + SIGNED_GAP_MS;
+            wait = at - now;
+        }
+        if (wait <= 0) return true;
+        try { Thread.sleep(wait); return true; } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+    }
 
     /** Whether TikLive tries TikTok's live search as a direct call now (signed in only; not stopped for failing). */
     public boolean searchApiUsable() {
@@ -3288,12 +3342,36 @@ public final class TikTokBridge {
     }
 
     /**
+     * Pure (round 15 audit): the bad-answer count after one answer: "no answer" (the page moved on, the helper slept) changes
+     * nothing; a bad one adds one; a good one starts again at 0. {@code [count, stop]}: stop 1 when it reached the stop.
+     */
+    static int[] searchStrike(int count, boolean noAnswer, boolean bad) {
+        if (noAnswer) return new int[]{count, 0};
+        if (!bad) return new int[]{0, 0};
+        int c = count + 1;
+        return c >= SEARCH_API_BAD_STOP ? new int[]{0, 1} : new int[]{c, 0};
+    }
+
+    /** Pure (round 15 audit): whether an address the page asked is its live search (not a suggestion that says "live"). */
+    static boolean isLiveSearchUrl(String abs) {
+        if (abs == null || !abs.startsWith("https://www.tiktok.com/api/search/live/")) return false;
+        int q = abs.indexOf('?');
+        return q > 0 && !abs.substring(0, q).contains("/sug");
+    }
+
+    /**
      * Round 15 (study R5): TikTok's live search for each word as a call made IN the open page (signed, its cookies; no page
      * load), up to {@link #SEARCH_API_PARALLEL} at a time, {@link #SEARCH_API_STAGGER_MS} apart, at most
      * {@link #SEARCH_API_WORDS} words. Rooms count as live (search lists lives). Stops for 30 minutes after
      * {@link #SEARCH_API_BAD_STOP} bad answers in a row (the topic's search pages are used then, as before). Worker thread.
      */
-    public List<Room> searchApi(List<String> words, long ms) {
+    public List<Room> searchApi(List<String> words, long ms) { return searchApi(words, ms, "topic"); }
+
+    /**
+     * {@code kind} ("topic", "picks"): a newer batch of the same kind stops an older one taking more words (round 15 audit:
+     * chip-hopping no longer piles batches up).
+     */
+    public List<Room> searchApi(List<String> words, long ms, String kind) {
         final List<Room> out = java.util.Collections.synchronizedList(new ArrayList<>());
         if (words == null || words.isEmpty() || ms < 3000 || !searchApiUsable()) return out;
         final long t0 = SystemClock.elapsedRealtime(), deadline = t0 + ms;
@@ -3301,44 +3379,62 @@ public final class TikTokBridge {
         if (!ensurePage(Math.min(ms - 2000, 8000))) return out;
         final Map<String, String> common = common(false);
         final String tpl;
-        synchronized (lock) { tpl = searchTemplate; }
+        final int gen;
+        synchronized (lock) {
+            tpl = searchTemplate;
+            Integer g = searchGen.get(kind);
+            gen = g == null ? 1 : g + 1;
+            searchGen.put(kind, gen);
+        }
         final java.util.concurrent.ConcurrentLinkedQueue<String> todo = new java.util.concurrent.ConcurrentLinkedQueue<>();
         for (String w : words) { if (todo.size() >= SEARCH_API_WORDS) break; if (w != null && !w.trim().isEmpty() && !todo.contains(w.trim())) todo.add(w.trim()); }
-        final java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger asked = new java.util.concurrent.atomic.AtomicInteger(),
+                answered = new java.util.concurrent.atomic.AtomicInteger(), bads = new java.util.concurrent.atomic.AtomicInteger();
+        final StringBuilder detail = new StringBuilder();
         List<Thread> ts = new ArrayList<>();
         for (int i = 0; i < Math.min(SEARCH_API_PARALLEL, todo.size()); i++) {
             final long delay = i * SEARCH_API_STAGGER_MS;
             Thread t = new Thread(() -> {
-                try { Thread.sleep(delay); } catch (InterruptedException e) { return; }
-                String w;
-                while ((w = todo.poll()) != null) {
-                    long left = deadline - SystemClock.elapsedRealtime();
-                    if (left < 2500 || !searchApiUsable()) break;
-                    String url = searchApiUrl(tpl, w, common);
-                    if (url == null) continue;
-                    long a0 = SystemClock.elapsedRealtime();
-                    String[] a = apiCall("GET", url, "", true, Math.min(left - 500, 9000));
-                    asked.incrementAndGet();
-                    int http = a == null ? 0 : parseInt(a[0]);
-                    String text = a == null ? "" : a[1];
-                    List<Room> rs = Discover.roomsOf(text, 80);
-                    for (Room r : rs) { liveBySearch(r); r.seenAt = SystemClock.elapsedRealtime(); }
-                    int live = 0;
-                    for (Room r : rs) if (r.isLive()) { out.add(r); live++; }
-                    boolean bad = a == null || searchAnswerBad(http, text, rs.size());
-                    String line = "api '" + w + "': " + (a == null ? "no answer" : "http " + http + ", " + live + " lives, status_code "
-                            + Discover.statusCode(text) + (a[2].isEmpty() ? "" : " (" + a[2] + ")")) + " in " + (SystemClock.elapsedRealtime() - a0) + " ms";
-                    Discover.STATS.search(line);
-                    Diag.log("search " + line);
-                    if (http == 403 || http == 429) refusedBy(http, "a live search");
-                    boolean dead = false;
-                    synchronized (lock) {
-                        if (bad) { if (++searchApiBad >= SEARCH_API_BAD_STOP && searchApiDeadUntil < SystemClock.elapsedRealtime()) {
-                            searchApiDeadUntil = SystemClock.elapsedRealtime() + SEARCH_API_DEAD_MS; dead = true; } }
-                        else searchApiBad = 0;
+                try {
+                    Thread.sleep(delay);
+                    String w;
+                    while ((w = todo.poll()) != null) {
+                        synchronized (lock) { if (!Integer.valueOf(gen).equals(searchGen.get(kind))) break; }     // a newer batch
+                        if (deadline - SystemClock.elapsedRealtime() < 2500 || !searchApiUsable() || !paceSigned()) break;
+                        long left = deadline - SystemClock.elapsedRealtime();
+                        if (left < 2500) break;
+                        String url = searchApiUrl(tpl, w, common);
+                        if (url == null) continue;
+                        long a0 = SystemClock.elapsedRealtime();
+                        String[] a = apiCall("GET", url, "", true, Math.min(left - 500, 9000));
+                        asked.incrementAndGet();
+                        int http = a == null ? 0 : parseInt(a[0]);
+                        String text = a == null ? "" : a[1];
+                        List<Room> rs = Discover.roomsOf(text, 80);
+                        for (Room r : rs) { liveBySearch(r); r.seenAt = SystemClock.elapsedRealtime(); }
+                        int live = 0;
+                        for (Room r : rs) if (r.isLive()) { out.add(r); live++; }
+                        boolean noAnswer = a == null, bad = !noAnswer && searchAnswerBad(http, text, rs.size());
+                        if (!noAnswer) answered.incrementAndGet();
+                        if (bad) bads.incrementAndGet();
+                        String line = "api '" + w + "': " + (noAnswer ? "no answer" : "http " + http + ", " + live + " lives, status_code "
+                                + Discover.statusCode(text) + (a[2].isEmpty() ? "" : " (" + a[2] + ")")) + " in " + (SystemClock.elapsedRealtime() - a0) + " ms";
+                        Discover.STATS.search(line);           // each call in the report; the log gets one line per batch
+                        synchronized (detail) { if (detail.length() < 300) detail.append(detail.length() == 0 ? "" : "; ").append(w).append(' ').append(noAnswer ? "-" : http + "/" + live); }
+                        if (http == 403 || http == 429) refusedBy(http, "a live search");
+                        boolean dead = false;
+                        synchronized (lock) {
+                            int[] st = searchStrike(searchApiBad, noAnswer, bad);
+                            searchApiBad = st[0];
+                            if (st[1] == 1 && searchApiDeadUntil < SystemClock.elapsedRealtime()) {
+                                searchApiDeadUntil = SystemClock.elapsedRealtime() + SEARCH_API_DEAD_MS;
+                                dead = true;
+                            }
+                        }
+                        if (dead) Diag.log("search calls stopped for 30 minutes (" + SEARCH_API_BAD_STOP + " bad answers): topics use TikTok's search pages");
                     }
-                    if (dead) Diag.log("search calls stopped for 30 minutes (" + SEARCH_API_BAD_STOP + " bad answers): topics use TikTok's search pages");
-                }
+                } catch (InterruptedException ignored) {
+                } catch (Throwable e) { Diag.log("search calls: " + e); }            // audit: never the helper's process
             }, "search-api");
             t.start();
             ts.add(t);
@@ -3348,8 +3444,21 @@ public final class TikTokBridge {
         }
         List<Room> got;
         synchronized (out) { got = new ArrayList<>(out); }
+        // Round 15 audit: answers with no lives at all, batch after batch (an address TikTok answers but never fills): stop
+        // for 30 minutes after 2 such batches in a row, as for refused answers.
+        boolean emptyDead = false;
+        synchronized (lock) {
+            if (!got.isEmpty()) searchApiEmpty = 0;
+            else if (answered.get() > 0 && bads.get() < answered.get() && ++searchApiEmpty >= SEARCH_API_EMPTY_STOP) {
+                searchApiEmpty = 0;
+                if (searchApiDeadUntil < SystemClock.elapsedRealtime()) { searchApiDeadUntil = SystemClock.elapsedRealtime() + SEARCH_API_DEAD_MS; emptyDead = true; }
+            }
+        }
+        if (emptyDead) Diag.log("search calls stopped for 30 minutes (answers with no lives twice): topics use TikTok's search pages");
         if (!got.isEmpty()) catalogSee(got);
-        Diag.log("search calls: " + asked.get() + " words, " + got.size() + " lives in " + (SystemClock.elapsedRealtime() - t0) + " ms");
+        String sum = "search calls (" + kind + "): " + asked.get() + " words, " + got.size() + " lives in " + (SystemClock.elapsedRealtime() - t0) + " ms";
+        synchronized (detail) { if (detail.length() > 0) sum += " [" + detail + "]"; }
+        Diag.log(sum);
         return got;
     }
 
@@ -3359,10 +3468,13 @@ public final class TikTokBridge {
     private final LinkedHashMap<String, Long> cohostTried = new LinkedHashMap<>();             // hold lock
     private boolean cohostRunning;                                                           // hold lock
     static final long COHOST_GAP_MS = 30_000, COHOST_RETRY_MS = 20 * 60_000L;
+    static final int COHOST_PER_LIVE = 6;
+    private String cohostWatched = "";                                                       // hold lock
+    private int cohostCount;                                                                 // hold lock
 
     /**
      * Round 15 (N6): handles the watch page's socket named in a battle / co-host message (bridge.js). Each is looked up once
-     * (signed, through the page already open: no page load), at most one every 30 s; a live one joins the related lives (⟡).
+     * (signed, through the page already open: no page load), at most one every 30 s; a live one joins the related lives (◈).
      */
     private void cohosts(String watched, List<String> names) {
         if (!signedIn() || names.isEmpty()) return;
@@ -3393,6 +3505,12 @@ public final class TikTokBridge {
                     while (cohostTried.size() > 200) evictFirst(cohostTried);
                 }
                 if (backoffActive() || captcha || !signedIn()) return;
+                // Round 15 audit: battle messages can list viewers too: at most 6 lookups per live watched.
+                synchronized (lock) {
+                    if (!watched.equalsIgnoreCase(cohostWatched)) { cohostWatched = watched; cohostCount = 0; }
+                    if (++cohostCount > COHOST_PER_LIVE) return;
+                }
+                if (!paceSigned()) return;
                 Room r = lookupSigned("@" + n, 9000, false);
                 if (r != null && r.isLive()) {
                     r.seenAt = SystemClock.elapsedRealtime();
@@ -3408,6 +3526,7 @@ public final class TikTokBridge {
                 Thread.sleep(COHOST_GAP_MS);
             }
         } catch (InterruptedException ignored) {
+        } catch (Throwable e) { Diag.log("co-hosts: " + e);                  // audit: never the helper's process
         } finally {
             synchronized (lock) { cohostRunning = false; cohostQueue.clear(); }
         }
@@ -3434,9 +3553,9 @@ public final class TikTokBridge {
     void setCatalogScorer(Catalog.Scorer s) { catalogScorer = s; }
 
     /**
-     * Round 15 (S1 4.4, N5, R4, R5): the backup's candidates in one ask: the related lives (⟡), catalog creators likely live
+     * Round 15 (S1 4.4, N5, R4, R5): the backup's candidates in one ask: the related lives (◈), catalog creators likely live
      * at this hour (looked up, at most {@link #PICKS_CATALOG}), and TikTok's live search for {@code terms}. Marked: related
-     * ⟡, the rest ✧ (◉ when followed). {@code note} gets a one-line account. Worker thread; never loads a page except
+     * ◈, the rest ✧ (◉ when followed). {@code note} gets a one-line account. Worker thread; never loads a page except
      * when none is open.
      */
     public List<Room> picks(List<String> terms, long ms, StringBuilder note) {
@@ -3460,18 +3579,24 @@ public final class TikTokBridge {
             else if (todo.size() < PICKS_CATALOG) todo.add(u);
         }
         final List<Room> found = java.util.Collections.synchronizedList(new ArrayList<>());
-        if (!todo.isEmpty() && signedIn() && !backoffActive()) {
-            looked = todo.size();
+        final java.util.concurrent.atomic.AtomicInteger lookedUp = new java.util.concurrent.atomic.AtomicInteger();
+        // Round 15 audit: a page that is ready first (right after a For You page reading the LIVE page is still loading:
+        // every lookup returned nothing and those creators were skipped for 10 minutes).
+        if (!todo.isEmpty() && signedIn() && !backoffActive() && ensurePage(Math.min(6000, ms / 4))) {
             final long until = Math.min(deadline - 2000, t0 + ms / 2);
             List<Thread> ts = new ArrayList<>();
-            for (int i = 0; i < Math.min(3, todo.size()); i++) {
+            for (int i = 0; i < Math.min(2, todo.size()); i++) {
                 Thread t = new Thread(() -> {
-                    String u;
-                    while ((u = todo.poll()) != null && SystemClock.elapsedRealtime() < until - 2500) {
-                        catalog.checked(u, SystemClock.elapsedRealtime());
-                        Room r = lookupSigned("@" + u, until - SystemClock.elapsedRealtime(), false);
-                        if (r != null && r.isLive()) { if (r.user.isEmpty()) r.user = u; r.seenAt = SystemClock.elapsedRealtime(); r.trimStreams(); found.add(r); }
-                    }
+                    try {
+                        String u;
+                        while ((u = todo.poll()) != null && SystemClock.elapsedRealtime() < until - 2500) {
+                            if (!pageReadyNow() || !paceSigned()) break;
+                            Room r = lookupSigned("@" + u, until - SystemClock.elapsedRealtime(), false);
+                            catalog.checked(u, SystemClock.elapsedRealtime());      // only once it was really looked up
+                            lookedUp.incrementAndGet();
+                            if (r != null && r.isLive()) { if (r.user.isEmpty()) r.user = u; r.seenAt = SystemClock.elapsedRealtime(); r.trimStreams(); found.add(r); }
+                        }
+                    } catch (Throwable e) { Diag.log("picks: catalog lookup: " + e); }
                 }, "picks-catalog");
                 t.start();
                 ts.add(t);
@@ -3480,6 +3605,7 @@ public final class TikTokBridge {
                 try { t.join(Math.max(1, until - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
             }
         }
+        looked = lookedUp.get();
         int catalogLive;
         synchronized (found) {
             catalogLive = found.size();
@@ -3490,7 +3616,7 @@ public final class TikTokBridge {
         boolean searchOn = searchApiUsable();
         long left = deadline - SystemClock.elapsedRealtime();
         if (searchOn && terms != null && !terms.isEmpty() && left > 5000) {
-            for (Room r : searchApi(terms, left - 1000)) {
+            for (Room r : searchApi(terms, left - 1000, "picks")) {
                 String k = r.user.toLowerCase(java.util.Locale.ROOT);
                 if (!k.isEmpty() && !out.containsKey(k)) { out.put(k, copyAs(r, Room.PICK_BACKUP)); searched++; }
             }
@@ -3500,7 +3626,8 @@ public final class TikTokBridge {
                 + (searchOn ? searched + " lives" : "off") + " in " + (SystemClock.elapsedRealtime() - t0) + " ms";
         Diag.log(line);
         Discover.STATS.set("last picks", line.substring(7));
-        if (note != null) note.append(searchOn ? "searched" : "nosearch");
+        // Round 15 audit: "searched" only when the calls found lives (else the tablet uses its search topic, as before).
+        if (note != null) note.append(searchOn && searched > 0 ? "searched" : "nosearch");
         return new ArrayList<>(out.values());
     }
 
@@ -3541,7 +3668,7 @@ public final class TikTokBridge {
                     LinkedHashMap<String, Room> target = pool != null ? pool.rooms : toFeed ? feed
                             : page.startsWith("search:") ? searchFound : "fyp".equals(page) ? fypFound : found;
                     // Round 15 (study R4): on a creator's live page (chat, /watch, a live lookup) the lives TikTok shows beside
-                    // that creator are its own "more like this" picks for the signed-in account: kept apart (related), marked ⟡.
+                    // that creator are its own "more like this" picks for the signed-in account: kept apart (related), marked ◈.
                     String pageUser = page.startsWith("user:") ? page.substring(5) : null;
                     for (int i = 0; i < a.length(); i++) {
                         Room r = Room.parseAny(a.optJSONObject(i));
@@ -3630,7 +3757,7 @@ public final class TikTokBridge {
                 String abs = absolute(url);
                 if (abs.startsWith("https://www.tiktok.com/api/") && abs.indexOf('?') > 0) apiTemplate = abs;
                 // Round 15 (R5): the page's own live-search address, copied for the phone's own search calls.
-                if (abs.startsWith("https://www.tiktok.com/api/search/") && abs.contains("live") && abs.indexOf('?') > 0 && !abs.contains("/user/")) searchTemplate = abs;
+                if (isLiveSearchUrl(abs)) searchTemplate = abs;        // audit: the live search's own path only
                 else if (abs.startsWith("https://webcast.tiktok.com/webcast/") && abs.indexOf('?') > 0 && !abs.contains("/room/chat")) webcastTemplate = abs;
                 // Round 13b: the webcast host the page really uses (webcast.us.tiktok.com in the US), for signed lookups.
                 if (abs.startsWith("https://webcast") && abs.contains(".tiktok.com/webcast/")) webcastHost = webcastBaseOf(abs);
@@ -3722,7 +3849,12 @@ public final class TikTokBridge {
             if (!trusted() || line == null) return;
             String t = line.length() > 1500 ? line.substring(0, 1500) : line;
             Discover.STATS.keys(t);
-            Diag.log("room fields " + (t.length() > 380 ? t.substring(0, 380) : t));
+            // Round 15 audit: logged once per kind of page per run (each page load sent them again: log spam).
+            int c = t.indexOf(':');
+            String kind = c > 0 && c < 40 ? t.substring(0, c) : t.length() > 40 ? t.substring(0, 40) : t;
+            boolean first;
+            synchronized (lock) { first = roomKeysLogged.add(kind) && roomKeysLogged.size() < 30; }
+            if (first) Diag.log("room fields " + (t.length() > 380 ? t.substring(0, 380) : t));
         }
 
         /** Round 15 (S1 R1/R5): a search answer's http status, TikTok's status_code and its rooms. */
@@ -3755,7 +3887,11 @@ public final class TikTokBridge {
             if (!trusted() || text == null) return;
             String t = (path == null ? "" : path) + ": " + (text.length() > 300 ? text.substring(0, 300) : text);
             Discover.STATS.ws(t);
-            Diag.log("ws methods " + t);
+            // Round 15 audit: the log only when the set of message names changes (the counts change every minute).
+            String names = text.replaceAll("[0-9]+", "");
+            boolean changed;
+            synchronized (lock) { changed = !names.equals(wsNamesLogged); wsNamesLogged = names; }
+            if (changed) Diag.log("ws methods " + t);
         }
 
         /** The sign-in QR code bridge.js found ("" when none), and what it was (canvas, img, svg, none). */
@@ -3840,7 +3976,7 @@ public final class TikTokBridge {
             if (!trusted() || id == null) return;
             synchronized (lock) {
                 if (!apiPending.contains(id)) return;                  // round 12 F16: nobody waits for it any more
-                while (apiReplies.size() >= 8) apiReplies.remove(apiReplies.keySet().iterator().next());
+                while (apiReplies.size() >= 32) apiReplies.remove(apiReplies.keySet().iterator().next());     // audit: was 8
                 apiReplies.put(id, new String[]{Integer.toString(status), text == null ? "" : text, how == null ? "" : how});
                 lock.notifyAll();
             }

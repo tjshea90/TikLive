@@ -273,8 +273,9 @@ final class BrowseView extends LinearLayout {
             "▼ Most viewers first",
             "▲ Fewest viewers first (smaller streamers)",
             "◎ TikTok's own order (your account's LIVE feed when the phone is signed in)",
-            "✦ For you: your TikTok account first (◉ accounts you follow, ✦ your For You page, then TikTok's order for you); "
-                    + "TikLive's learned picks (✧) only when the account can't be used"};
+            "✦ For you: your TikTok account first (◉ accounts you follow, ✦ your For You page, ◈ lives like the one you "
+                    + "watched, then TikTok's order for you); TikLive's learned picks (✧) after those, mixed in when your "
+                    + "account's picks are not working well"};
 
     private void orderMenu() {
         int o = prefs.browseOrder();
@@ -443,12 +444,43 @@ final class BrowseView extends LinearLayout {
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
 
-    void clear() { all.clear(); end = false; emptyPages = 0; rebuild(); }
+    void clear() { all.clear(); end = false; emptyPages = 0; newList(); rebuild(); }
 
     void setTaste(Taste t) { taste = t; }
 
     private Model model;                          // round 15: the learned model (set by the activity)
     void setModel(Model m) { model = m; }
+
+    /**
+     * Round 15 audit: the half-hour part of the model reads one clock per Browse list (a plain redraw never reorders
+     * near-equal cards); the activity moves it on a fresh list and when Tj comes back from a live.
+     */
+    private long sessionNow;
+    void touchSession() { sessionNow = android.os.SystemClock.elapsedRealtime(); }
+
+    // Round 15 audit: the cards counted as looked at, and the passed-over cards the model learned from, in this list (a card
+    // above every tap counted again on each tap).
+    private final java.util.HashSet<String> looked = new java.util.HashSet<>(), paired = new java.util.HashSet<>();
+    boolean firstLook(String key) { return looked.add(key); }
+    boolean firstPair(String key) { return paired.add(key); }
+    private void newList() { looked.clear(); paired.clear(); }
+
+    /** The source a card is shown as (its held pick when it has one): what its looks and plays are counted as. */
+    int srcFor(Room r) { return Events.srcOf(pickOf(r), r.follow); }
+
+    /**
+     * Round 15 audit: cards that sit at the top because of where they come from, not because Tj judged them on this
+     * screen (★ favorites, and ◉ follows in For you): passing over them says nothing.
+     */
+    boolean pinned(Room r) {
+        if (isFav(r)) return true;
+        return prefs.browseOrder() == Prefs.ORDER_FORYOU && Topics.ALL.equals(prefs.browseTopic()) && Reco.rank(pickOf(r), r.follow) == 0;
+    }
+
+    private final Model.Marks gridMarks = new Model.Marks() {
+        @Override public int of(Room r) { return markFor(r); }
+        @Override public int src(Room r) { return srcFor(r); }
+    };
 
     /** Round 13: which source "For you" uses ({@code account}: the account leads in TikTok's order) and the line saying so. */
     void setSource(boolean account, String line) {
@@ -463,15 +495,17 @@ final class BrowseView extends LinearLayout {
 
     // Round 15 (S1 R3, N9): the mode and the blend of TikTok's picks with TikLive's (✧), fixed for one Browse session.
     private int mode = Reco.MODE_ACCOUNT;
-    private double[] blend;                       // weights of ✦ For You page, ⟡ like this, ✧ TikLive (null: no blending)
+    private double[] blend;                       // weights of ✦ For You page, ◈ like this, ✧ TikLive (null: no blending)
     private long blendSeed;
 
     /** The mode and this session's blend weights (from the sources' Thompson samples); redraws keep one order. */
     void setBlend(int mode, double[] weights, long seed) {
+        boolean same = this.mode == mode && blendSeed == seed && java.util.Arrays.equals(blend, weights);
         this.mode = mode;
         blend = weights;
         blendSeed = seed;
-        rebuild();
+        // Round 15 audit: only For you with the account uses the blend; other orders need no redraw.
+        if (!same && accountSource && prefs.browseOrder() == Prefs.ORDER_FORYOU) rebuild();
     }
 
     int mode() { return mode; }
@@ -481,12 +515,21 @@ final class BrowseView extends LinearLayout {
      * Round 13: the lives of one pick kind ({@link Room#PICK_FOLLOWING}, PICK_FYP, PICK_BACKUP), replacing that kind's
      * earlier ones; any older than {@link #PICK_KEEP_MS} go too.
      */
-    void mergePicks(List<Room> rooms, int kind, long now) {
+    void mergePicks(List<Room> rooms, int kind, long now) { mergePicks(rooms, kind, now, true); }
+
+    /** {@link #mergePicks}; {@code redraw} false when the caller merges more kinds and redraws once (round 15 audit). */
+    void mergePicks(List<Room> rooms, int kind, long now, boolean redraw) {
         java.util.HashSet<String> keep = new java.util.HashSet<>();
         for (Room r : rooms) {
             if (r == null || r.user.isEmpty() || !r.isLive()) continue;
-            r.pick = kind;
             String k = PlayerActivity.keyOf(r);
+            // Round 15 audit: a weaker kind never takes a live a stronger one holds (✦ stays ✦ when ◈ or ✧ also has it);
+            // that kind's own merge decides when it goes.
+            Room old = picks.get(k);
+            Long at = pickSeenAt.get(k);
+            if (old != null && old.pick != kind && at != null && now - at <= PICK_KEEP_MS
+                    && Reco.rank(old.pick, 0) < Reco.rank(kind, 0)) continue;
+            r.pick = kind;
             keep.add(k);
             picks.put(k, r);
             pickSeenAt.put(k, now);
@@ -500,7 +543,7 @@ final class BrowseView extends LinearLayout {
                 it.remove();
             }
         }
-        rebuild();
+        if (redraw) rebuild();
     }
 
     /** Round 13: drops one pick kind (another source took over). No redraw when there were none. */
@@ -593,25 +636,21 @@ final class BrowseView extends LinearLayout {
         all.clear();
         end = false;
         emptyPages = 0;
+        newList();
         rebuild();
         listener.onTopic(id);
     }
 
     /** A reload: the new first page replaces the old list, and the card at the top of the screen stays there if it is still live. */
     void replaceAll(List<Room> rooms) {
-        int first = grid.getFirstVisiblePosition();
-        String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         all.clear();
         end = false;
         emptyPages = 0;
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);
         topicScore.put(prefs.browseTopic(), scoreOf(rooms));
-        rebuild();
-        if (topKey != null) {
-            for (int i = 0; i < shown.size(); i++) {
-                if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
-            }
-        }
+        touchSession();
+        newList();
+        rebuild();                                    // keeps the card at the top of the screen (round 15 audit: in rebuild)
         // Round 12 F11: a first page the filter hides completely left a grid with nothing to scroll, so nothing asked
         // for more; it now asks by itself, as a later empty page does (three at most, then the More button).
         if (shouldAskAgain(!shown.isEmpty(), !rooms.isEmpty(), end, 0)) {
@@ -631,16 +670,11 @@ final class BrowseView extends LinearLayout {
         trimOldest(all, MAX_KEPT, topKey);
         String topic = prefs.browseTopic();
         topicScore.put(topic, Math.max(score(topic), scoreOf(all.values())));
-        rebuild();
+        rebuild();                                    // keeps the card at the top of the screen
         if (shouldAskAgain(shown.size() > before, !rooms.isEmpty(), end, emptyPages)) {
             emptyPages++;
             post(() -> { if (!loading && !end) listener.onMore(); });
         } else if (shown.size() > before) emptyPages = 0;
-        if (topKey != null) {
-            for (int i = 0; i < shown.size(); i++) {
-                if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
-            }
-        }
     }
 
     void setLoading(boolean on, String text) {
@@ -652,8 +686,26 @@ final class BrowseView extends LinearLayout {
         updateInfo();
     }
 
-    /** Draws again after a mark or a filter changed. */
+    private String rebuiltTopic = "";
+
+    /**
+     * Draws again after a mark or a filter changed. Round 15 audit: the card at the top of the screen stays there when it
+     * is still shown (merges of picks come every minute and used to shift the grid under the finger); not on a topic change.
+     */
     void rebuild() {
+        int first = grid.getFirstVisiblePosition();
+        String topic0 = prefs.browseTopic();
+        String topKey = first > 0 && first < shown.size() && topic0.equals(rebuiltTopic) ? PlayerActivity.keyOf(shown.get(first)) : null;
+        rebuiltTopic = topic0;
+        rebuildNow();
+        if (topKey != null && (first >= shown.size() || !topKey.equals(PlayerActivity.keyOf(shown.get(first))))) {
+            for (int i = 0; i < shown.size(); i++) {
+                if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
+            }
+        }
+    }
+
+    private void rebuildNow() {
         shown.clear();
         int f = prefs.browseFilter();
         if (f < 0 || f >= FILTERS.length) f = 0;
@@ -746,8 +798,10 @@ final class BrowseView extends LinearLayout {
                 // Round 15 (N8): the learned model, once it has a few examples (with variety and a little exploration);
                 // until then the round-12 order by watched creators and their words.
                 // Nothing watched yet (Taste empty): the model's day-one seeds (GTA 6, cats, women, smaller streamers) order it.
-                if (model != null && (model.trained() || taste == null || taste.isEmpty()) && (!accountSource || prefs.tuneForYou())) {
-                    model.sort(l, this::markFor, Model.hourNow(), android.os.SystemClock.elapsedRealtime(), Model.today());
+                boolean tuned = !accountSource || prefs.tuneForYou() || mode == Reco.MODE_BLENDED;     // audit: blended orders ✧ too
+                if (model != null && (model.trained() || taste == null || taste.isEmpty()) && tuned) {
+                    if (sessionNow == 0) touchSession();
+                    model.sort(l, gridMarks, Model.hourNow(), sessionNow, Model.today());
                 } else if (taste != null && !taste.isEmpty() && (!accountSource || prefs.tuneForYou())) {
                     List<String> favTitles = new ArrayList<>();
                     for (Room r : favRooms.values()) favTitles.add(r.title);
@@ -759,8 +813,10 @@ final class BrowseView extends LinearLayout {
                     // (review: a search hit must not go above the creators Tj watched most).
                     for (Room r : l) { int k = Reco.rank(pickOf(r), r.follow); rk.put(r, !accountSource && k == Reco.RANK_BACKUP ? Reco.RANK_REST : k); }
                     Collections.sort(l, (a, b) -> Integer.compare(rk.get(a), rk.get(b)));
-                    // Round 15 (S1 R3): with the account (or blended), the lives below ◉ come from ✦, ⟡ and ✧ in turn, by
+                    // Round 15 (S1 R3): with the account (or blended), the lives below ◉ come from ✦, ◈ and ✧ in turn, by
                     // weights learned from what Tj watched well from each (one draw per Browse session: no reshuffle).
+                    // Round 15 audit: in ACCOUNT mode only ✦ and ◈ (the account's own picks) are mixed; ✧ follow them, as the
+                    // screens say ("your TikTok account first"). BLENDED mixes all three.
                     if (accountSource && blend != null) {
                         List<Room> fol = new ArrayList<>(), rest = new ArrayList<>();
                         List<List<Room>> groups = new ArrayList<>();
@@ -771,9 +827,12 @@ final class BrowseView extends LinearLayout {
                             else if (k >= 1 && k <= Reco.RANK_BACKUP) groups.get(k - 1).add(r);
                             else rest.add(r);
                         }
+                        List<Room> backup = null;
+                        if (mode != Reco.MODE_BLENDED) { backup = groups.get(2); groups.set(2, new ArrayList<>()); }
                         l.clear();
                         l.addAll(fol);
                         l.addAll(Reco.interleave(groups, blend, new java.util.Random(blendSeed)));
+                        if (backup != null) l.addAll(backup);
                         l.addAll(rest);
                     }
                 }
@@ -800,7 +859,7 @@ final class BrowseView extends LinearLayout {
     private String tunedNote() {
         if (prefs.browseOrder() != Prefs.ORDER_FORYOU || !accountSource || !prefs.tuneForYou() || taste == null || taste.isEmpty()) return "";
         int learned = pickCount(Room.PICK_BACKUP);
-        return " The rest is ordered by what you watch" + (learned > 0 ? " (✧ " + learned + " learned)." : ".");
+        return learned > 0 ? " ✧ " + learned + " learned." : "";       // round 15 audit: the mode line already says the rest
     }
 
     /** The phone is still looking for lives (Browse "All"): the count line says so. */
@@ -854,7 +913,7 @@ final class BrowseView extends LinearLayout {
     }
 
     /** Round 13: the corner mark of a pick, by {@link Reco#rank}. */
-    static final String[] PICK_GLYPH = {"◉", "✦", "⟡", "✧"};
+    static final String[] PICK_GLYPH = {"◉", "✦", "◈", "✧"};
     private static final int[] PICK_COLOR = {0xFF4FC3F7, 0xFFCE93D8, 0xFF80CBC4, 0xFFB0BEC5};
     private static final String[] PICK_SAYS = {"An account you follow", "From your For You page", "Like what you watched", "Picked by TikLive"};
 

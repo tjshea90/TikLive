@@ -720,6 +720,7 @@ public final class PlayerActivity extends Activity {
         if (browse != null) browse.release();       // no picture work in the background
         // Round 11 (T15): the creator whose chat was read last is saved once here, not on every live swiped past.
         if (!lastChatUser.isEmpty()) prefs.setLastCreator(lastChatUser);
+        playEnded();                                // round 15 audit: the live left by Home counts now (the process may die)
         saveTaste();                                // round 12 F29: what "For you" learned, once per stop
         Updater.activityStopped();
         super.onStop();
@@ -871,7 +872,7 @@ public final class PlayerActivity extends Activity {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
                     if (bufferingSince == 0) bufferingSince = SystemClock.elapsedRealtime();
-                    if (countsAsStall(sourceAt, SystemClock.elapsedRealtime(), seekAt)) { rebuffers++; noteStall(); }
+                    if (countsAsStall(sourceAt, SystemClock.elapsedRealtime(), seekAt)) { rebuffers++; watchStalls++; noteStall(); }
                 } else {
                     bufferingSince = 0;
                 }
@@ -1423,7 +1424,7 @@ public final class PlayerActivity extends Activity {
                 : fromGrid
                 // Round 14 F23: past a Browse pick: the phone's kept "All" list from where the grid stopped (ram=1: what it
                 // holds, no page load, no harvest); an empty answer ends it and swiping wraps round as before.
-                ? "/feed?from=" + swipeFrom + "&n=20&keep=1&ram=1&sort=" + phoneSort(prefs.browseOrder()) + "&quality=" + prefs.quality()
+                ? "/feed?from=" + swipeFrom + "&n=20&keep=1&ram=1&sort=" + swipeSort() + "&quality=" + prefs.quality()
                 : "/feed?from=" + fetched + "&n=" + n + "&quality=" + prefs.quality();
         final int timeout = kind.equals("search") ? 40000 : fromGrid ? 12000 : 35000;     // the phone's search may use up to 32 s
         bg.execute(() -> {
@@ -1595,6 +1596,10 @@ public final class PlayerActivity extends Activity {
         }
         browseOpen = true;
         stopChat();
+        // Round 15 audit: the live just left counts now (its good watch leans the grid Tj is about to see), and the grid's
+        // half-hour clock moves on.
+        playEnded();
+        browse.touchSession();
         // A feed page still on its way must not take the phone's one page from the grid's load ("busy"): drop it.
         listGen++;
         loadingMore = false;
@@ -1812,8 +1817,11 @@ public final class PlayerActivity extends Activity {
         if (fresh && all && order == Prefs.ORDER_FORYOU) sendTaste();
         // Round 15 (N1): "For you" asks the phone to rank everything it holds with Tj's model (once the phone took it), unless
         // the account leads and "Order the rest by what TikLive learned" is off (then TikTok's own order, as before).
-        final int sort = order == Prefs.ORDER_FORYOU && phoneRanks && (prefs.tuneForYou() || browse == null || !browse.accountSource())
+        // Round 15 audit: one order per list: a fresh list decides it, its later pages and the swipe past the grid keep it.
+        if (order != Prefs.ORDER_FORYOU) browseSort = phoneSort(order);
+        else if (fresh || browseSort < 0) browseSort = phoneRanks && (prefs.tuneForYou() || browse == null || !browse.accountSource())
                 ? TikTokBridge.SORT_FORYOU : phoneSort(order);
+        final int sort = browseSort;
         final boolean force = fresh && forceSearch;
         forceSearch = false;
         final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> handle = new java.util.concurrent.atomic.AtomicReference<>();
@@ -1925,6 +1933,7 @@ public final class PlayerActivity extends Activity {
     private volatile boolean picksWanted;       // false once Browse closes or TikLive leaves the screen: no more picks asks
     private final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> picksCall = new java.util.concurrent.atomic.AtomicReference<>();
     private String backupTopic = "";
+    private long modeCountedAt = -10 * 60_000L;
     static final long ACCOUNT_PICKS_MS = 60_000L, FYP_ASK_MS = 10 * 60_000L, BACKUP_PICKS_MS = 10 * 60_000L;
 
     /**
@@ -1947,19 +1956,26 @@ public final class PlayerActivity extends Activity {
         int health = ph < 0 ? -1 : Math.max(0, ph - (Integer) verdict[0]);
         int[] ms = prefs.modeState();
         int before = ms[0];
-        int mode = Reco.nextMode(ms, health, gate);
-        prefs.setModeState(ms);
+        // Round 15 audit: the hysteresis counts sessions, not ⟳ taps: one step per 5 minutes (a gate, or its end, at once).
+        long nowE = SystemClock.elapsedRealtime();
+        int mode = ms[0];
+        if (gate || ms[3] >= 0 || nowE - modeCountedAt >= 5 * 60_000L) {
+            int[] old = ms.clone();
+            mode = Reco.nextMode(ms, health, gate);
+            modeCountedAt = nowE;
+            if (!java.util.Arrays.equals(old, ms)) prefs.setModeState(ms);
+        }
         String healthWhy = joinWhy(meta.length > 11 ? meta[11] : "", (String) verdict[1]);
         int src = mode == Reco.MODE_BACKUP ? Reco.SRC_BACKUP : Reco.SRC_ACCOUNT;
         String why = gate ? Reco.backupWhy(meta[5], meta[6], check, lives) : healthWhy;
         String line = order == Prefs.ORDER_FORYOU ? Reco.modeLine(mode, meta[7], why, prefs.tuneForYou()) : otherOrderLine(src, meta[7], why, order);
         browse.setSource(order == Prefs.ORDER_FORYOU && src == Reco.SRC_ACCOUNT, line);
-        // This session's blend: one Thompson draw per source (✦ For You page, ⟡ like this, ✧ TikLive), weighted by mode.
+        // This session's blend: one Thompson draw per source (✦ For You page, ◈ like this, ✧ TikLive), weighted by mode.
         java.util.Random rng = new java.util.Random();
         double[] w = Reco.blendWeights(mode, new double[]{st.sample(Events.SRC_FYP, rng), st.sample(Events.SRC_RELATED, rng), st.sample(Events.SRC_BACKUP, rng)});
         browse.setBlend(mode, w, rng.nextLong());
         Discover.STATS.set("browse mode", Reco.MODE_NAME[mode] + ", health " + health + (why.isEmpty() ? "" : " (" + why + ")")
-                + String.format(java.util.Locale.US, ", blend ✦ %.2f ⟡ %.2f ✧ %.2f", w[0], w[1], w[2]));
+                + String.format(java.util.Locale.US, ", blend ✦ %.2f ◈ %.2f ✧ %.2f", w[0], w[1], w[2]));
         if (mode != before || src != lastSource) {
             lastSource = src;
             Diag.log("mode: " + Reco.MODE_NAME[before] + " -> " + Reco.MODE_NAME[mode] + (why.isEmpty() ? "" : " because " + why)
@@ -2056,13 +2072,15 @@ public final class PlayerActivity extends Activity {
                 if (askFyp) fypAskAt = nextAskAt(t, f2 != null && (!f2.isEmpty() || w.isEmpty()), FYP_ASK_MS);
                 if (destroyed || browse == null || !picksWanted) return;
                 if (prefs.browseOrder() != Prefs.ORDER_FORYOU || !browse.accountSource()) return;    // the source changed meanwhile
+                // Round 15 audit: one redraw for the three merges (each re-sorted the whole grid).
                 if (f1 != null) {
                     List<Room> mine = new ArrayList<>();
                     for (Room r : f1) if (r.pick == Room.PICK_FOLLOWING || r.follow > 0) mine.add(r);    // not the favorites (★)
-                    browse.mergePicks(mine, Room.PICK_FOLLOWING, t);
+                    browse.mergePicks(mine, Room.PICK_FOLLOWING, t, false);
                 }
-                if (f2 != null) browse.mergePicks(f2, Room.PICK_FYP, t);
-                if (f3 != null) browse.mergePicks(notHidden(f3), Room.PICK_RELATED, t);
+                if (f2 != null) browse.mergePicks(f2, Room.PICK_FYP, t, false);
+                if (f3 != null) browse.mergePicks(notHidden(f3), Room.PICK_RELATED, t, false);
+                if (f1 != null || f2 != null || f3 != null) browse.rebuild();
                 Diag.log("account picks: " + browse.pickCount(Room.PICK_FOLLOWING) + " followed live, " + browse.pickCount(Room.PICK_FYP)
                         + " from the For You page, " + browse.pickCount(Room.PICK_RELATED) + " like what you watched"
                         + (f2 != null && f2.isEmpty() && !w.isEmpty() ? " (" + w + ")" : ""));
@@ -2100,6 +2118,7 @@ public final class PlayerActivity extends Activity {
         final String qs = "&quality=" + prefs.quality();
         new Thread(() -> {
             List<Room> got = null, rel = null;
+            final List<Room> fol = new ArrayList<>();
             String how = "";
             if (picksWanted && !picksUnsupported) {
                 // Round 15 (S1 4.4): related lives, catalog creators likely live now and search calls, in one ask.
@@ -2111,7 +2130,11 @@ public final class PlayerActivity extends Activity {
                     List<Room> all = PhoneLink.parseRooms(o);
                     rel = new ArrayList<>();
                     got = new ArrayList<>();
-                    for (Room r : all) (r.pick == Room.PICK_RELATED ? rel : got).add(r);
+                    for (Room r : all) {
+                        if (r.pick == Room.PICK_RELATED) rel.add(r);
+                        else if (r.pick == Room.PICK_FOLLOWING || r.follow > 0) fol.add(r);     // audit: ◉ stays ◉, not ✧
+                        else got.add(r);
+                    }
                     how = o.optBoolean("search") ? "picks" : "picks+topic";
                 } catch (PhoneLink.HelperError e) {
                     if (String.valueOf(e.getMessage()).startsWith("unknown")) { picksUnsupported = true; Diag.log("backup picks: the phone has an older TikLive (search topic used)"); }
@@ -2120,7 +2143,10 @@ public final class PlayerActivity extends Activity {
                 } catch (Exception e) { if (picksWanted) Diag.log("backup picks: " + e.getMessage()); }
             } else how = "topic";
             // The old way (one search topic of learned words) when /picks could not search or the phone is older.
-            if (picksWanted && id != null && how.endsWith("topic")) {
+            // Round 15 audit: that page-load search is the phone's heaviest backup work: at most every 10 minutes, as
+            // before /picks (it ran with every /picks, every 5 minutes, when the phone could not search).
+            if (picksWanted && id != null && how.endsWith("topic") && SystemClock.elapsedRealtime() - topicAt >= BACKUP_PICKS_MS) {
+                topicAt = SystemClock.elapsedRealtime();
                 try {
                     List<Room> t = link.rooms("/topic?t=" + Uri.encode(id) + "&from=0&n=40&sort=0" + qs, 45000, null, picksCall);
                     if (got == null) got = new ArrayList<>();
@@ -2135,8 +2161,9 @@ public final class PlayerActivity extends Activity {
                 if (prefs.browseOrder() != Prefs.ORDER_FORYOU) return;
                 if (browse.accountSource() && !prefs.tuneForYou() && browse.mode() != Reco.MODE_BLENDED) return;     // account, tuning off
                 long t = SystemClock.elapsedRealtime();
-                browse.mergePicks(notHidden(g), Room.PICK_BACKUP, t);
-                if (g2 != null) browse.mergePicks(notHidden(g2), Room.PICK_RELATED, t);
+                if (!fol.isEmpty()) browse.mergePicks(notHidden(fol), Room.PICK_FOLLOWING, t, false);
+                if (g2 != null) browse.mergePicks(notHidden(g2), Room.PICK_RELATED, t, false);
+                browse.mergePicks(notHidden(g), Room.PICK_BACKUP, t);              // one redraw for all three
                 Diag.log((browse.accountSource() ? "learned picks: " : "backup picks: ") + browse.pickCount(Room.PICK_BACKUP) + " lives"
                         + (g2 == null ? "" : ", " + browse.pickCount(Room.PICK_RELATED) + " like what you watched") + " (" + h + ", " + id + ")");
             });
@@ -2153,8 +2180,9 @@ public final class PlayerActivity extends Activity {
     /** Round 15: the room tags of the lives Tj watched well (taste model), most liked first: extra search terms. */
     private List<String> tasteTags() { return model().topTags(4); }
 
-    private boolean picksUnsupported, relatedUnsupported;
+    private volatile boolean picksUnsupported, relatedUnsupported;      // round 15 audit: set on worker threads
     static final long PICKS_MS = 5 * 60_000L;
+    private volatile long topicAt = -10 * 60_000L;
 
     /** Round 13 (review H1): no more picks asks, and the one on its way ends (Browse closed, or TikLive left the screen). */
     private void stopPicks() {
@@ -2201,6 +2229,13 @@ public final class PlayerActivity extends Activity {
     private final java.util.HashSet<String> favWordsLearned = new java.util.HashSet<>();
 
     /** Round 12 F23: the phone's order for a Browse order (1 most, 2 fewest, 0 as TikTok served them). Pure. */
+    /** The order the grid's list was asked in (round 15 audit), so the lives swiped past it follow the same order. */
+    private int browseSort = -1;
+    private int swipeSort() {
+        int o = prefs.browseOrder();
+        return o == Prefs.ORDER_FORYOU && browseSort >= 0 ? browseSort : phoneSort(o);
+    }
+
     static int phoneSort(int order) {
         return order == Prefs.ORDER_FEWEST ? 2 : order == Prefs.ORDER_TIKTOK || order == Prefs.ORDER_FORYOU ? 0 : 1;
     }
@@ -2679,8 +2714,16 @@ public final class PlayerActivity extends Activity {
             watchRoom = r;
             watchLiveSecs = 0;
             watchGood = false;
+            watchNo = false;
+            watchFav = false;
+            watchCounted = false;
+            watchCountedGood = false;
+            watchStalls = 0;
             watchKind = kind;
             watchHour = hourNow();
+            watchPos = pos;
+            // Round 15 audit: the source the grid showed it as (its ✦/◈/✧ mark), not only what the phone said on it.
+            watchSrc = "browse".equals(kind) && browse != null ? browse.srcFor(r) : Events.srcOf(r.pick, r.follow);
             // Round 14 F8: the last creator's 10 s ping goes (it fired 1 s into the next live and opened its page on the phone);
             // onIsPlayingChanged posts a fresh one for this live.
             main.removeCallbacks(watchPing);
@@ -2720,6 +2763,10 @@ public final class PlayerActivity extends Activity {
 
     private Events.Sources srcStats;
     private boolean srcDirty, watchGood, modelDirty;
+    // Round 15 audit: ⊘ and ★ on the live that plays, its outcome already counted (left for Browse or Home, then maybe
+    // back), stalls while it played, and where it was and what it was shown as when it started.
+    private boolean watchNo, watchFav, watchCounted, watchCountedGood;
+    private int watchStalls, watchPos = -1, watchSrc = -1;
     private Model modelObj;
     private int watchHour = -1;
 
@@ -2742,6 +2789,8 @@ public final class PlayerActivity extends Activity {
     private int modelVersion, modelSentVersion = -1;
     private long tasteSentAt = -10 * 60_000L;
     private volatile boolean phoneRanks, tasteSending;
+    private boolean tasteUnsupported;
+    private int tasteFails;
 
     /**
      * Round 15 (N1): the model goes to the phone (POST /taste) when it changed, at most every 2 minutes; the phone then
@@ -2749,7 +2798,7 @@ public final class PlayerActivity extends Activity {
      */
     private void sendTaste() {
         long now = SystemClock.elapsedRealtime();
-        if (tasteSending || (modelSentVersion == modelVersion && phoneRanks) || now - tasteSentAt < 2 * 60_000L) return;
+        if (tasteUnsupported || tasteSending || (modelSentVersion == modelVersion && phoneRanks) || now - tasteSentAt < 2 * 60_000L) return;
         tasteSending = true;
         tasteSentAt = now;
         final int v = modelVersion;
@@ -2766,15 +2815,23 @@ public final class PlayerActivity extends Activity {
             final String w = why;
             main.post(() -> {
                 tasteSending = false;
-                if (good) { modelSentVersion = v; if (!phoneRanks) Diag.log("taste sent to the phone: " + body.length() + " bytes, the phone ranks For you"); phoneRanks = true; }
-                else if (w.startsWith("unknown")) { phoneRanks = false; modelSentVersion = v; }      // an older phone: not again this run
+                if (good) { tasteFails = 0; modelSentVersion = v; if (!phoneRanks) Diag.log("taste sent to the phone: " + body.length() + " bytes, the phone ranks For you"); phoneRanks = true; }
+                // An older phone answers "unknown", or (not reading the body) drops the connection: not again this run
+                // (round 15 audit: it was sent again every 2 minutes).
+                else if (w.startsWith("unknown") || ++tasteFails >= 2) {
+                    phoneRanks = false; modelSentVersion = v; tasteUnsupported = true;
+                    Diag.log("taste: the phone does not take TikLive's model (" + w + "); For you stays in TikTok's order there");
+                }
             });
         }, "taste").start();
     }
 
-    private void teach(Room r, boolean good, double weight) {
+    private void teach(Room r, boolean good, double weight) { teach(r, good, weight, hourNow(), srcOf(r)); }
+
+    /** {@code hour}: when it was watched (the live's start for an outcome, now for ⊘ and ★); {@code src}: shown as. */
+    private void teach(Room r, boolean good, double weight, int hour, int src) {
         if (r == null || r.user.isEmpty()) return;
-        java.util.List<String> f = Model.features(r, prefs.markOf(r.user), watchHour >= 0 ? watchHour : hourNow());
+        java.util.List<String> f = Model.features(r, prefs.markOf(r.user), hour, src);
         model().learn(f, good, weight);
         modelVersion++;
         if (good) model().recentGood(f, SystemClock.elapsedRealtime());
@@ -2787,39 +2844,83 @@ public final class PlayerActivity extends Activity {
         return srcStats;
     }
 
-    /** A card was tapped in Browse: the cards before it (at most 30) were seen and passed over (skip-above). */
+    /** The source a live is shown as in the grid (its held pick), else what the phone said on it. */
+    private int srcOf(Room r) { return browse != null ? browse.srcFor(r) : Events.srcOf(r.pick, r.follow); }
+
+    /**
+     * A card was tapped in Browse: the cards before it (at most 30) were seen and passed over (skip-above).
+     * Round 15 audit: pinned cards (★, ◉ in For you) are not judged by being passed; each card counts as looked at once per
+     * list, and only in "All" with "For you" (the comparison of sources); the model learns "the tapped one beats the one
+     * passed over" (a pair: features both share, such as a topic's own word, do not move), each pair once per list.
+     */
     private void noteOpen(List<Room> shown, int index) {
+        if (browse == null || index < 0 || index >= shown.size()) return;
+        Room tapped = shown.get(index);
+        boolean forYou = Topics.ALL.equals(prefs.browseTopic()) && prefs.browseOrder() == Prefs.ORDER_FORYOU;
         Events.Sources st = srcStats();
-        for (int i = Math.max(0, index - 30); i < index && i < shown.size(); i++) { Room x = shown.get(i); st.look(Events.srcOf(x.pick, x.follow)); }
-        // The model: the nearest cards passed over are a weak "no" (skip-above, supplement N8); cards after it teach nothing.
-        for (int i = Math.max(0, index - 12); i < index && i < shown.size(); i++) teach(shown.get(i), false, 0.15);
-        srcDirty = true;
-        Room r = shown.get(index);
-        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "open", r.user, Events.srcOf(r.pick, r.follow), index, r.viewers, 0,
+        int hour = hourNow();
+        List<String> tf = Model.features(tapped, prefs.markOf(tapped.user), hour, srcOf(tapped));
+        int taught = 0;
+        for (int i = index - 1; i >= Math.max(0, index - 30); i--) {
+            Room x = shown.get(i);
+            if (browse.pinned(x)) continue;
+            String k = keyOf(x);
+            if (forYou && browse.firstLook(k)) { st.look(srcOf(x)); srcDirty = true; }
+            if (taught < 12 && i >= index - 12 && browse.firstPair(k)) {
+                model().learnPair(tf, Model.features(x, prefs.markOf(x.user), hour, srcOf(x)), 0.2);
+                modelVersion++;
+                modelDirty = true;
+                taught++;
+            }
+        }
+        if (forYou) browse.firstLook(keyOf(tapped));        // played() counts its look
+        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "open", tapped.user, srcOf(tapped), index, tapped.viewers, 0,
                 prefs.browseTopic() + "/" + prefs.browseOrder()));
     }
 
-    /** The live that played last has ended for Tj (another one plays, or TikLive closes): its outcome, once. */
+    /**
+     * The live that played last was left (another one plays, Tj went back to Browse or Home, TikLive closes): its outcome.
+     * Round 15 audit: counted when it is left (not only when the next live starts), once; if Tj comes back to it and it
+     * becomes good, the good is added once. ⊘ on it is its outcome already (no good watch after it).
+     */
     private void playEnded() {
+        watchStop();
         Room r = watchRoom;
         if (r == null || watchLiveSecs <= 0) return;
-        int src = Events.srcOf(r.pick, r.follow);
-        boolean good = Events.good(watchLiveSecs, watchGood);
-        // Only lives that came from Browse count for the sources (a favorites list or a search says nothing about them).
-        if ("browse".equals(watchKind)) { srcStats().played(src, good); srcDirty = true; }
-        // The model: a good watch is a yes; left within 8 s a clear no; 8-60 s a weak no (N8).
-        if (good) teach(r, true, watchGood ? 2 : 1);
-        else teach(r, false, watchLiveSecs < 8 ? 1 : 0.3);
-        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "play", r.user, src, pos, r.viewers, watchLiveSecs,
-                watchKind + (good ? " good" : "") + (r.tag.isEmpty() ? "" : " tag=" + r.tag)));
-        watchLiveSecs = 0;
-        watchGood = false;
+        int src = watchSrc >= 0 ? watchSrc : Events.srcOf(r.pick, r.follow);
+        boolean good = !watchNo && Events.good(watchLiveSecs, watchGood);
+        boolean fromBrowse = "browse".equals(watchKind);
+        int hour = watchHour >= 0 ? watchHour : hourNow();
+        if (watchCounted) {
+            if (!good || watchCountedGood) return;
+            watchCountedGood = true;                         // back to it, and now a good watch: the good only
+            if (fromBrowse) { srcStats().goodLater(src); srcDirty = true; }
+            if (!watchFav) teach(r, true, 1, hour, src);
+        } else {
+            watchCounted = true;
+            watchCountedGood = good;
+            // Only lives that came from Browse count for the sources (a favorites list or a search says nothing about them).
+            if (fromBrowse) { srcStats().played(src, good); srcDirty = true; }
+            if (watchNo) { /* the ⊘ taught it already */ }
+            else if (good) teach(r, true, watchFav ? 1 : watchGood ? 2 : 1, hour, src);      // a ★ taught +2 already
+            else if (watchStalls == 0 && watchLiveSecs >= 2) {
+                // Left soon: a clear no only for a card Tj chose in the grid (a live swiped past was served, not chosen);
+                // a live that stalled says nothing about what it shows.
+                teach(r, false, fromBrowse && watchLiveSecs < 8 ? 1 : 0.3, hour, src);
+            }
+        }
+        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "play", r.user, src, watchPos, r.viewers, watchLiveSecs,
+                watchKind + (good ? " good" : "") + (watchNo ? " no" : "") + (r.tag.isEmpty() ? "" : " tag=" + r.tag)));
     }
 
     /** Round 15: a favorite or a chat during the live that plays makes its watch a good one; also written to the file. */
     private void noteAction(String ev, String user) {
-        if (watchRoom != null && user != null && user.equalsIgnoreCase(watchRoom.user)) watchGood = true;
-        Room r = watchRoom != null && user != null && user.equalsIgnoreCase(watchRoom.user) ? watchRoom : null;
+        boolean playing = watchRoom != null && user != null && user.equalsIgnoreCase(watchRoom.user);
+        // Round 15 audit: only ★ and chat make the watch good; ⊘ makes it a "no" (it used to set "good" too).
+        if (playing && ("fav".equals(ev) || "chat".equals(ev))) watchGood = true;
+        if (playing && "no".equals(ev)) { watchNo = true; watchGood = false; }
+        if (playing && "fav".equals(ev)) watchFav = true;
+        Room r = playing ? watchRoom : null;
         if (r == null && browse != null && user != null) for (Room x : browse.shownRooms()) if (user.equalsIgnoreCase(x.user)) { r = x; break; }
         if ("fav".equals(ev)) teach(r, true, 2);
         else if ("no".equals(ev)) teach(r, false, 3);
@@ -3257,7 +3358,8 @@ public final class PlayerActivity extends Activity {
         col.addView(check("Order the rest of For you by what TikLive learned (your TikTok account still leads: follows and "
                 + "your For You page stay first; ✧ adds lives like the ones you watch)", prefs.tuneForYou(), on -> {
             prefs.setTuneForYou(on);
-            if (!on && browse != null && browse.accountSource()) browse.clearPicks(Room.PICK_BACKUP);
+            // Round 15 audit: blended keeps ✧ whatever this says (that is what blended means).
+            if (!on && browse != null && browse.accountSource() && browse.mode() != Reco.MODE_BLENDED) browse.clearPicks(Room.PICK_BACKUP);
             if (browse != null) browse.rebuild();
         }));
         // Round 14 F26: what was learned, in words.
@@ -3277,7 +3379,7 @@ public final class PlayerActivity extends Activity {
             col.addView(unhide, topGap(8));
         }
         // Round 12 F29: what the "For you" order learned (watch time per creator, a few words), kept on this tablet only.
-        Button forget = Ui.button(this, "Clear what TikLive learned for its backup picks (" + taste().size() + " creators)", false);
+        Button forget = Ui.button(this, "Clear what TikLive learned for For you (" + taste().size() + " creators)", false);
         forget.setOnClickListener(v -> {
             taste().clear();
             prefs.setTaste("");
@@ -3288,14 +3390,22 @@ public final class PlayerActivity extends Activity {
             backupTopic = "";
             favWordsLearned.clear();
             prefs.setTasteNo("");                   // round 14 F28: the "not interested" words
-            modelObj = Model.parse("", "");         // round 15: the learned model starts again from the stated interests
+            // Round 15 (audit): the learned model starts again from the stated interests IN PLACE, so the grid (which holds
+            // it) and the phone (sent at once) stop using the old one; the event file (creator history) goes too.
+            model().clear();
+            modelVersion++;
             modelDirty = true;
+            prefs.setModel(modelObj.save(), modelObj.saveNamed());
+            modelDirty = false;
+            tasteSentAt = -10 * 60_000L;
+            if (!tasteUnsupported) sendTaste();
+            Events.clear(getFilesDir());
             prefs.setSrcStats("");
             srcStats = null;
             prefs.setTopicUse("");                  // round 14 F27: the topic chips' use
             watchLiveSecs = 0;
             if (watchSince != 0) watchSince = SystemClock.elapsedRealtime();
-            forget.setText("Clear what TikLive learned for its backup picks (0 creators)");
+            forget.setText("Clear what TikLive learned for For you (0 creators)");
             if (browse != null) browse.rebuild();
             toast("Forgotten.");
         });

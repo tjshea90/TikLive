@@ -12,7 +12,7 @@ import java.util.concurrent.Executors;
 /**
  * Round 15 (study S1 R3, supplement C1/C2/N8), tablet: what Tj does with the lives each source brings, kept two ways.
  *
- * 1. {@link Sources}: per source (◉ followed, ✦ For You page, ⟡ like what he watched, ✧ TikLive's picks, the rest of
+ * 1. {@link Sources}: per source (◉ followed, ✦ For You page, ◈ like what he watched, ✧ TikLive's picks, the rest of
  *    TikTok's LIVE feed), how many of its cards he looked at and how many of those led to a GOOD watch (opened and
  *    watched 60 s or more, or saved, or chatted). "Looked at" follows the skip-above rule: the cards before the one he
  *    tapped were seen and passed over; cards after it say nothing. That counts a source by what Tj chose among the cards
@@ -27,7 +27,7 @@ final class Events {
 
     /** Sources, in the order shown in the log. */
     static final int SRC_FEED = 0, SRC_FOLLOW = 1, SRC_FYP = 2, SRC_BACKUP = 3, SRC_RELATED = 4, N_SRC = 5;
-    static final String[] SRC_NAME = {"feed", "◉ followed", "✦ for you page", "✧ TikLive", "⟡ like this"};
+    static final String[] SRC_NAME = {"feed", "◉ followed", "✦ for you page", "✧ TikLive", "◈ like this"};
 
     /** The source of a card from what the phone said of it. Pure. */
     static int srcOf(int pick, int follow) {
@@ -88,6 +88,9 @@ final class Events {
             if (isGood) good[src] = Math.min(seen[src], good[src] + 1);
         }
 
+        /** Round 15 audit: a live counted as played earlier became good later (Tj came back to it): the good only. */
+        void goodLater(int src) { if (src >= 0 && src < N_SRC) good[src] = Math.min(seen[src], good[src] + 1); }
+
         /** The mean good rate with a Beta(1, 4) prior (a source with no data starts at 20 %, about a plain feed card). */
         double rate(int src) { return (good[src] + 1) / (seen[src] + 5); }
 
@@ -144,10 +147,9 @@ final class Events {
     }
 
     /** Appends a line on the file's own thread; the file is cut to its newest half past {@link #MAX_BYTES}. */
-    static synchronized void write(final File dir, final String line) {
+    static void write(final File dir, final String line) {
         if (dir == null || line == null) return;
-        if (io == null) io = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "events"); t.setDaemon(true); return t; });
-        io.execute(() -> {
+        run(() -> {
             File f = new File(dir, FILE);
             try {
                 if (f.length() > MAX_BYTES) trim(f);
@@ -156,17 +158,36 @@ final class Events {
         });
     }
 
+    /** Round 15 audit: "Clear what TikLive learned" deletes the file too (it holds creators and times), on its own thread. */
+    static void clear(final File dir) {
+        if (dir == null) return;
+        run(() -> { File f = new File(dir, FILE); if (f.exists() && !f.delete()) Diag.log("events: could not delete " + FILE); });
+    }
+
+    private static synchronized void run(Runnable job) {
+        if (io == null) io = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "events"); t.setDaemon(true); return t; });
+        io.execute(job);
+    }
+
+    /** The newest {@link #KEEP_BYTES} from a whole line on, streamed through a small buffer into a new file (round 15 audit). */
     private static void trim(File f) throws Exception {
-        byte[] keep;
-        try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
-            long len = r.length(), from = Math.max(0, len - KEEP_BYTES);
-            r.seek(from);
-            keep = new byte[(int) (len - from)];
-            r.readFully(keep);
+        File tmp = new File(f.getPath() + ".tmp");
+        try (RandomAccessFile r = new RandomAccessFile(f, "r"); FileOutputStream o = new FileOutputStream(tmp, false)) {
+            long len = r.length();
+            r.seek(Math.max(0, len - KEEP_BYTES));
+            byte[] b = new byte[16 * 1024];
+            boolean lineStart = len <= KEEP_BYTES;
+            int k;
+            while ((k = r.read(b)) > 0) {
+                int off = 0;
+                if (!lineStart) {
+                    while (off < k && b[off] != '\n') off++;
+                    if (off < k) { lineStart = true; off++; }
+                }
+                if (lineStart && off < k) o.write(b, off, k - off);
+            }
         }
-        int start = 0;
-        while (start < keep.length && keep[start] != '\n') start++;      // from a whole line
-        try (FileOutputStream o = new FileOutputStream(f, false)) { if (start + 1 < keep.length) o.write(keep, start + 1, keep.length - start - 1); }
+        if (!tmp.renameTo(f)) { tmp.delete(); }
     }
 
     /** How many lines the file holds (for the log; reads the file, so call it off the main thread). */

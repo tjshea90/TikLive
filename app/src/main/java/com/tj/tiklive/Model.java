@@ -34,8 +34,14 @@ final class Model {
     private final LinkedHashMap<String, Float> named = new LinkedHashMap<>(64, 0.75f, true);
     static final int MAX_NAMED = 300;
 
-    /** Days since 1970 (the decay's clock) and the hour of the day now (local time). */
-    static long today() { return System.currentTimeMillis() / 86_400_000L; }
+    /**
+     * Local days since 1970 (the decay's clock and exploration's "same all day") and the hour of the day now (local time).
+     * Round 15 audit: the local day, so the explored cards do not change at 7 PM Eastern (the UTC midnight).
+     */
+    static long today() {
+        long now = System.currentTimeMillis();
+        return (now + java.util.TimeZone.getDefault().getOffset(now)) / 86_400_000L;
+    }
     static int hourNow() { return java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY); }
 
     // ---------------------------------------------------------------- features
@@ -57,9 +63,9 @@ final class Model {
         for (int i = 0; i < t.length(); i++) {
             char c = t.charAt(i);
             if (!Character.isLetter(c)) continue;
+            if (c < 0x250) { lat++; continue; }              // Latin letters need no block lookup (audit: most titles)
             Character.UnicodeBlock b = Character.UnicodeBlock.of(c);
-            if (c < 0x250) lat++;
-            else if (b == Character.UnicodeBlock.ARABIC) ara++;
+            if (b == Character.UnicodeBlock.ARABIC) ara++;
             else if (b == Character.UnicodeBlock.CYRILLIC) cyr++;
             else if (b == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS || b == Character.UnicodeBlock.HIRAGANA
                     || b == Character.UnicodeBlock.KATAKANA || b == Character.UnicodeBlock.HANGUL_SYLLABLES) cjk++;
@@ -75,7 +81,10 @@ final class Model {
      * ({@code mark}: Prefs FEMALE 1 / MALE 2 / 0), "s:" script, "p:" source, "h:" 4-hour slot of the day, and one cross
      * "tb:" tag × band. Pure.
      */
-    static List<String> features(Room r, int mark, int hourOfDay) {
+    static List<String> features(Room r, int mark, int hourOfDay) { return features(r, mark, hourOfDay, Events.srcOf(r.pick, r.follow)); }
+
+    /** {@link #features} with the source the grid showed the live as ({@code src}: an Events.SRC_ value). Pure. */
+    static List<String> features(Room r, int mark, int hourOfDay, int src) {
         List<String> f = new ArrayList<>(16);
         if (!r.user.isEmpty()) f.add("c:" + r.user.toLowerCase(Locale.ROOT));
         int k = 0;
@@ -86,7 +95,7 @@ final class Model {
         int g = mark == 1 ? 2 : mark == 2 ? 1 : r.gender;            // Prefs.FEMALE = 1, MALE = 2; Room.gender 2 = female
         if (g == 2) f.add("g:f"); else if (g == 1) f.add("g:m");
         f.add("s:" + script(r.title + " " + r.nick));
-        f.add("p:" + Events.srcOf(r.pick, r.follow));
+        f.add("p:" + src);
         if (hourOfDay >= 0) f.add("h:" + hourOfDay / 4);
         return f;
     }
@@ -122,8 +131,34 @@ final class Model {
         }
         bias += (float) (g * 0.1);
         bias = Math.max(-4, Math.min(1, bias));
-        examples++;
+        // Round 15 audit: only clear examples count toward "trained" (a good watch, a ⊘, a ★, a live left at once), so one
+        // tap's weak skip-above examples no longer switch For you to this model's order.
+        if (weight >= 1) examples++;
         while (named.size() > MAX_NAMED) named.remove(named.keySet().iterator().next());
+    }
+
+    /**
+     * Round 15 audit (S1's click model, Joachims): "the opened card is better than the one passed over above it". Only the
+     * features the two do NOT share move, so a topic's own words (on every card of its grid) are never unlearned, and the
+     * creator passed over loses a little only against the one chosen. Not counted as an example.
+     */
+    void learnPair(List<String> better, List<String> worse, double weight) {
+        if (better == null || worse == null || better.isEmpty() || worse.isEmpty() || weight <= 0) return;
+        java.util.HashSet<String> a = new java.util.HashSet<>(better), b = new java.util.HashSet<>(worse);
+        double g = (1 - sigmoid(score(better) - score(worse))) * LR * Math.min(3, weight);
+        for (String f : a) if (!b.contains(f)) { int i = idx(f); w[i] += (float) (g - L2 * w[i]); if (named.containsKey(f)) named.put(f, w[i]); }
+        for (String f : b) if (!a.contains(f)) { int i = idx(f); w[i] += (float) (-g - L2 * w[i]); if (named.containsKey(f)) named.put(f, w[i]); }
+    }
+
+    /** "Clear what TikLive learned": back to day one in place (every holder of this object sees the change). */
+    void clear() {
+        java.util.Arrays.fill(w, 0f);
+        bias = -1.4f;
+        examples = 0;
+        decayedDay = 0;
+        named.clear();
+        recent.clear();
+        seed();
     }
 
     /** Weights fade with a half-life of {@link #HALF_LIFE_DAYS} days ({@code day}: days since 1970). */
@@ -183,24 +218,44 @@ final class Model {
     }
 
     /** The short-term part: shared features with the last good watches, fading over half an hour. */
-    double sessionScore(List<String> feats, long now) {
-        if (recent.isEmpty()) return 0;
-        double s = 0;
+    double sessionScore(List<String> feats, long now) { return sessionScore(feats, sessionMap(now)); }
+
+    /**
+     * Round 15 audit: the half-hour part as one map per sort (feature -> its lean now), so each card costs a few lookups
+     * instead of comparing lists (it was most of the sort's time). Null when nothing was watched well lately.
+     */
+    java.util.HashMap<String, Double> sessionMap(long now) {
+        if (recent.isEmpty()) return null;
+        java.util.HashMap<String, Double> m = null;
         for (Object[] o : recent) {
             long age = now - (Long) o[1];
             if (age < 0 || age > SESSION_MS * 2) continue;
+            double v = 0.3 * Math.exp(-age / (double) SESSION_MS);
             @SuppressWarnings("unchecked") List<String> rf = (List<String>) o[0];
-            int shared = 0;
-            for (String f : feats) if (!f.startsWith("b:") && !f.startsWith("s:") && !f.startsWith("p:") && !f.startsWith("h:") && rf.contains(f)) shared++;
-            s += shared * 0.3 * Math.exp(-age / (double) SESSION_MS);
+            for (String f : new java.util.HashSet<>(rf)) {
+                if (f.startsWith("b:") || f.startsWith("s:") || f.startsWith("p:") || f.startsWith("h:")) continue;
+                if (m == null) m = new java.util.HashMap<>();
+                Double d = m.get(f);
+                m.put(f, d == null ? v : d + v);
+            }
         }
+        return m;
+    }
+
+    static double sessionScore(List<String> feats, Map<String, Double> m) {
+        if (m == null) return 0;
+        double s = 0;
+        for (String f : feats) { Double d = m.get(f); if (d != null) s += d; }
         return s;
     }
 
     // ---------------------------------------------------------------- ordering a list
 
-    /** What the order needs of the caller: a live's ♀/♂ mark (0 none). */
-    interface Marks { int of(Room r); }
+    /** What the order needs of the caller: a live's ♀/♂ mark (0 none), and the source it is shown as (round 15 audit). */
+    interface Marks {
+        int of(Room r);
+        default int src(Room r) { return Events.srcOf(r.pick, r.follow); }
+    }
 
     /**
      * Orders {@code l} by score, best first (stable: equal ones keep their order), then (S1 4.3) variety: no more than 3
@@ -211,26 +266,29 @@ final class Model {
         if (l.size() < 2) return;
         final IdentityHashMap<Room, Double> sc = new IdentityHashMap<>();
         final IdentityHashMap<Room, Boolean> unknown = new IdentityHashMap<>();
+        java.util.HashMap<String, Double> sm = sessionMap(now);
         for (Room r : l) {
-            List<String> f = featuresCached(r, marks == null ? 0 : marks.of(r), hourOfDay);
-            sc.put(r, score(f) + 0.5 * sessionScore(f, now));
-            unknown.put(r, !r.user.isEmpty() && Math.abs(w[idx("c:" + r.user.toLowerCase(Locale.ROOT))]) < 0.01f);
+            List<String> f = featuresCached(r, marks == null ? 0 : marks.of(r), hourOfDay, marks == null ? Events.srcOf(r.pick, r.follow) : marks.src(r));
+            sc.put(r, score(f) + 0.5 * sessionScore(f, sm));
+            // The creator feature is the first one ("c:..."), so no second lower-case string per card.
+            unknown.put(r, !r.user.isEmpty() && !f.isEmpty() && f.get(0).startsWith("c:") && Math.abs(w[idx(f.get(0))]) < 0.01f);
         }
         Collections.sort(l, (a, b) -> Double.compare(sc.get(b), sc.get(a)));
         variety(l, 3);
         explore(l, unknown, day);
     }
 
-    /** A grid redraw scores the same lives again: their features are kept (by everything they are made of), at most 3000. */
-    private final LinkedHashMap<String, List<String>> featCache = new LinkedHashMap<String, List<String>>(256, 0.75f, true) {
-        @Override protected boolean removeEldestEntry(Map.Entry<String, List<String>> e) { return size() > 3000; }
-    };
-
-    List<String> featuresCached(Room r, int mark, int hourOfDay) {
-        String k = r.user + '\u0001' + r.title + '\u0001' + r.nick + '\u0001' + band(r.viewers) + '\u0001' + r.tag + '\u0001' + mark
-                + '\u0001' + r.gender + '\u0001' + Events.srcOf(r.pick, r.follow) + '\u0001' + (hourOfDay / 4);
-        List<String> f = featCache.get(k);
-        if (f == null) { f = features(r, mark, hourOfDay); featCache.put(k, f); }
+    /**
+     * A grid redraw scores the same lives again: their features are kept ON the live (round 15 audit: no shared cache, so
+     * nothing is held after the grid lets the lives go, and no key strings are built). Rebuilt when what they are made of
+     * changed. A race between two threads only builds the same list twice.
+     */
+    static List<String> featuresCached(Room r, int mark, int hourOfDay, int src) {
+        int k = java.util.Objects.hash(r.user, r.title, r.nick, band(r.viewers), r.tag, mark, r.gender, src, hourOfDay < 0 ? -1 : hourOfDay / 4);
+        Room.Feats c = r.feats;
+        if (c != null && c.key == k) return c.list;
+        List<String> f = features(r, mark, hourOfDay, src);
+        r.feats = new Room.Feats(k, f);
         return f;
     }
 
@@ -277,12 +335,27 @@ final class Model {
             Collections.sort(nz);
         }
         StringBuilder b = new StringBuilder(nz.size() * 10 + 64);
-        b.append("m1;").append(String.format(Locale.US, "%.3f", bias)).append(';').append(examples).append(';').append(decayedDay).append(';');
+        b.append("m1;");
+        fmt3(b, bias);
+        b.append(';').append(examples).append(';').append(decayedDay).append(';');
         for (int i = 0; i < nz.size(); i++) {
             if (i > 0) b.append(',');
-            b.append(Integer.toString(nz.get(i), 36)).append(':').append(String.format(Locale.US, "%.3f", w[nz.get(i)]));
+            b.append(Integer.toString(nz.get(i), 36)).append(':');
+            fmt3(b, w[nz.get(i)]);
         }
         return b.toString();
+    }
+
+    /** {@code %.3f} without String.format (round 15 audit: ~1200 of those per save on the main thread). Pure. */
+    static void fmt3(StringBuilder b, float v) {
+        if (!Float.isFinite(v)) { b.append('0'); return; }
+        long m = Math.round(v * 1000.0);
+        if (m < 0) { b.append('-'); m = -m; }
+        b.append(m / 1000).append('.');
+        long f = m % 1000;
+        if (f < 100) b.append('0');
+        if (f < 10) b.append('0');
+        b.append(f);
     }
 
     /** The named features (tags and words), saved apart from the weights (the phone does not need them). */
@@ -290,7 +363,9 @@ final class Model {
         StringBuilder b = new StringBuilder();
         for (Map.Entry<String, Float> e : named.entrySet()) {
             if (e.getKey().indexOf('\n') >= 0 || e.getKey().indexOf('\t') >= 0) continue;
-            b.append(e.getKey()).append('\t').append(String.format(Locale.US, "%.3f", e.getValue())).append('\n');
+            b.append(e.getKey()).append('\t');
+            fmt3(b, e.getValue());
+            b.append('\n');
         }
         return b.toString();
     }
@@ -302,9 +377,12 @@ final class Model {
         try {
             String[] f = raw.split(";", 5);
             if (f.length < 5) { m.seed(); return m; }
-            m.bias = Math.max(-4, Math.min(1, Float.parseFloat(f[1])));
-            m.examples = Math.max(0, Integer.parseInt(f[2]));
-            m.decayedDay = Long.parseLong(f[3]);
+            float bias = Float.parseFloat(f[1]);
+            if (!Float.isFinite(bias)) { m.seed(); return m; }           // round 15 audit: a NaN bias made every score NaN
+            m.bias = Math.max(-4, Math.min(1, bias));
+            m.examples = Math.max(0, Math.min(1_000_000, Integer.parseInt(f[2])));
+            long day = Long.parseLong(f[3]);
+            m.decayedDay = day >= 0 && day < 200_000 ? day : 0;
             if (!f[4].isEmpty()) for (String p : f[4].split(",")) {
                 int c = p.indexOf(':');
                 if (c <= 0) continue;
@@ -316,7 +394,7 @@ final class Model {
         if (namedRaw != null) for (String line : namedRaw.split("\n")) {
             int t = line.indexOf('\t');
             if (t <= 0) continue;
-            try { m.named.put(line.substring(0, t), Float.parseFloat(line.substring(t + 1))); } catch (Exception ignored) { }
+            try { float v = Float.parseFloat(line.substring(t + 1)); if (Float.isFinite(v)) m.named.put(line.substring(0, t), v); } catch (Exception ignored) { }
             if (m.named.size() >= MAX_NAMED) break;
         }
         return m;

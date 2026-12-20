@@ -370,7 +370,8 @@ public final class HelperService extends Service {
             // Round 14 F4: the same for the "keep the creator's live page open" ping (/watch): no page for a resting helper.
             boolean restingChat = ("/chat".equals(path) || "/watch".equals(path)) && (asleep || briefWake);
             if (isWork(path) && !restingChat) { working = true; busyStart(); }
-            sock.setSoTimeout(0);
+            // Round 15 audit: the /taste body must arrive within 8 s (a short one never holds a thread forever).
+            sock.setSoTimeout("/taste".equals(path) ? 8000 : 0);
             String body;
             String type = "application/json";
             boolean busyPage = bridge.manualBusy();
@@ -520,7 +521,7 @@ public final class HelperService extends Service {
                             + "\n" + bridge.poolsText() + "\n" + bridge.chatText()
 
                             + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog (newest 120 lines):\n" + Diag.tail(120)
-                            + "\n" + Discover.STATS.report();     // round 15: last, so the tablet's cut (it keeps the end) never drops it
+                            + "\n" + Discover.STATS.report(260, 4500);     // round 15: last (the tablet keeps the end); audit: at most ~4.5 KB
                     break;
                 default: body = err("unknown " + path);
             }
@@ -1438,6 +1439,7 @@ public final class HelperService extends Service {
         char[] buf = new char[len];
         int got = 0, k;
         while (got < len && (k = in.read(buf, got, len - got)) > 0) got += k;
+        if (got < len) return err("taste cut short");             // audit: never keep half a profile
         String raw = new String(buf, 0, got);
         if (!raw.startsWith("m1;")) return err("not a taste profile");
         Model m = Model.parse(raw, "");

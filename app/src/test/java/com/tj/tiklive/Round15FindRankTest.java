@@ -266,9 +266,18 @@ public class Round15FindRankTest {
         assertEquals(Reco.MODE_BACKUP, Reco.nextMode(g, 90, true));
         assertEquals(Reco.MODE_BLENDED, Reco.nextMode(g, 90, false));
         assertEquals(-1, g[3]);
-        // An older phone (no health): no change.
+        // An older phone (no health): counts as healthy, so a mode left behind comes back after 3 lists.
         int[] o = {Reco.MODE_BLENDED, 1, 0, -1};
         assertEquals(Reco.MODE_BLENDED, Reco.nextMode(o, -1, false));
+        assertEquals(Reco.MODE_BLENDED, Reco.nextMode(o, -1, false));
+        assertEquals(Reco.MODE_ACCOUNT, Reco.nextMode(o, -1, false));
+        // Health alone never goes below BLENDED (audit: BACKUP only with a hard gate); a BACKUP saved earlier climbs back.
+        int[] p = {Reco.MODE_ACCOUNT, 0, 0, -1};
+        for (int i = 0; i < 6; i++) Reco.nextMode(p, 0, false);
+        assertEquals(Reco.MODE_BLENDED, p[0]);
+        int[] q = {Reco.MODE_BACKUP, 0, 0, -1};
+        for (int i = 0; i < 3; i++) Reco.nextMode(q, 40, false);
+        assertEquals(Reco.MODE_BLENDED, q[0]);
     }
 
     @Test public void tjsOwnVerdictCountsOnlyWithEnoughLooks() {
