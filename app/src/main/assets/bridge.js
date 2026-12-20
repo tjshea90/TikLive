@@ -121,6 +121,7 @@
     if (/\/api\/user\/detail/.test(u)) return 'user-api';
     if (/\/api\/commit\/follow/.test(u)) return 'follow';
     if (/\/webcast\/room\/chat/.test(u)) return 'chat-send';
+    if (/\/api\/recommend\/item_list/.test(u)) return 'fyp';      // round 13: the account's For You page
     return '';
   }
   // Requests the phone made itself (__tlApi): their answers go to Java once, as the reply, not again as page data.
@@ -437,10 +438,25 @@
     if (/\/@[^/]+\/live/.test(location.pathname)) { try { chatStart(); } catch (e) {} }
     // A creator's profile page (not their live): who they are, from the data baked into the page.
     else if (/^\/@[^/]+\/?$/.test(location.pathname)) { try { userScan(); } catch (e) {} }
+    try { acctScan(); } catch (e) {}
     var cap = capNow();
     lastCap = cap;
     try { B.state(cap ? 'captcha' : 'ok', String(location.href)); } catch (e) {}
   };
+
+  // Round 13: who the page says is signed in (TikTok's own page data: webapp.app-context.user, the VIEWER on every
+  // page, not the profile shown). Only the handle goes to Java. UNPROVEN field names: 'none' when the page has the
+  // app context but no user in it, nothing at all when the page has no app context (that says nothing either way).
+  function acctScan() {
+    var s = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+    if (!s) return;
+    var a = null;
+    try { var j = JSON.parse(s.textContent || '{}'), sc = j.__DEFAULT_SCOPE__ || {}; a = sc['webapp.app-context']; } catch (e) { return; }
+    if (!a || typeof a !== 'object') return;
+    var u = a.user;
+    if (u && typeof u === 'object' && (u.uniqueId || u.uid)) { try { B.account(String(u.uniqueId || ''), 'page'); } catch (e) {} }
+    else { try { B.account('', 'page-none'); } catch (e) {} }
+  }
 
   // Round 12 F4: whether TikTok shows a check now. A check container that is laid out with a size (it, or something in it),
   // or a /captcha address. A container left in the page but hidden (display:none, zero size) is not a check any more: the

@@ -291,6 +291,8 @@ public final class HelperService extends Service {
             case "/feed": case "/topic": case "/search": case "/room": case "/chat": case "/say": case "/chatprobe": case "/loginqr": return true;
             // Round 10: a profile, more posts, account search, follow, "Following" lives, and a post's bytes while they flow.
             case "/profile": case "/videos": case "/users": case "/follow": case "/following": case "/media": return true;
+            // Round 13: the account's For You page, and keeping the playing creator's live page open (signed in).
+            case "/foryoupage": case "/watch": return true;
             default: return false;
         }
     }
@@ -362,6 +364,7 @@ public final class HelperService extends Service {
                             .put("version", versionName).put("code", versionCode)
                             .put("check", bridge.captcha()).put("asleep", asleep).put("state", stateWord())
                             .put("signedIn", TikTokBridge.signedIn()).put("signin", busyPage)
+                            .put("acct", bridge.accountState()).put("account", bridge.accountName())
                             .put("locked", !locked.isEmpty()).put("you", !locked.isEmpty() && locked.equals(key))
                             .put("batteryExempt", batteryExempt());
                     if (asleep) o.put("asleepSince", (SystemClock.elapsedRealtime() - asleepAt) / 1000);
@@ -398,7 +401,11 @@ public final class HelperService extends Service {
                     if (keep) {
                         // Round 12 F27: whether these are the account's LIVE feed (signed in) or TikTok's general one.
                         boolean signed = TikTokBridge.signedIn();
-                        fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed);
+                        // Round 13: on a fresh first page, who is signed in (TikTok asked at most every 15 minutes, a few
+                        // seconds at most; the LIVE page is open then, so no page load), so Browse can say whose feed this is.
+                        if (signed && fresh && from(u) == 0) bridge.checkAccount(4000);
+                        fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed)
+                                .put("acct", bridge.accountState()).put("account", bridge.accountName()).put("check", bridge.captcha());
                         // Round 12 F31: one summary line per fresh Browse "All" list (how TikTok answered the replays).
                         if (fresh && from(u) == 0) Diag.log("browse All: " + bridge.replayStats(true) + ", total " + bridge.liveCount() + ", signed in " + signed);
                     }
@@ -426,6 +433,8 @@ public final class HelperService extends Service {
                 case "/users": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : usersFor(u); break;
                 case "/follow": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : followUser(u); break;
                 case "/following": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : followingLives(u); break;
+                case "/foryoupage": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : forYouPage(u); break;
+                case "/watch": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : watch(u); break;
                 case "/media":
                     // Writes its own answer (the post's bytes, with Range for seeking): nothing more is written here.
                     media(sock, u, range);
@@ -880,6 +889,7 @@ public final class HelperService extends Service {
             if ("live".equals(via)) r = bridge.topicFromFeed(t, from, n, 14000);
             else { via = "search"; r = bridge.topic(t, sources, from, n, 30000, sort); }
         }
+        if (Reco.isPicks(t)) for (Room x : r) x.pick = Room.PICK_BACKUP;     // round 13: the backup's own picks
         String why = "";
         if (r.isEmpty()) {
             why = "live".equals(via) && !bridge.captcha() && !bridge.manualBusy() && !"taken".equals(bridge.lastWhy())
@@ -1253,6 +1263,42 @@ public final class HelperService extends Service {
                 ? "None of the accounts you follow or your favorites are live right now (that the phone could see)."
                 : "None of your favorites are live right now. Sign in on the phone to also see the accounts you follow on TikTok.") : "";
         return rooms(page, from == 0 ? why : "", "following", num(u, "quality", -1));
+    }
+
+    /**
+     * Round 13: /foryoupage. The lives Tj's own For You page points at (TikTokBridge.forYouLives: read at most every 10
+     * minutes, ?force=1 sooner), marked pick=2, in the page's order; with who is signed in.
+     */
+    private String forYouPage(Uri u) throws Exception {
+        int q = num(u, "quality", -1);
+        List<Room> l;
+        String why;
+        if (!TikTokBridge.signedIn()) {
+            l = new ArrayList<>();
+            why = "The phone is not signed in to TikTok.";
+        } else {
+            bridge.checkAccount(5000);
+            l = Reco.accountUsable(bridge.accountState()) ? bridge.forYouLives(32000, "1".equals(u.getQueryParameter("force"))) : new ArrayList<>();
+            why = l.isEmpty() ? (Reco.EXPIRED.equals(bridge.accountState()) ? "The phone's TikTok sign-in has expired." : bridge.fypWhy()) : "";
+        }
+        JSONObject o = new JSONObject(rooms(TikTokBridge.sub(l, from(u), count(u)), from(u) == 0 ? why : "", "fyp", q));
+        o.put("signedIn", TikTokBridge.signedIn()).put("acct", bridge.accountState()).put("account", bridge.accountName());
+        return o.toString();
+    }
+
+    /**
+     * Round 13: /watch?u=@name. The tablet plays this creator's live: the phone keeps that creator's live page open in
+     * its signed-in page (video blocked), as the chat does, so TikTok sees what Tj watches and can learn from it. Asked
+     * again about once a minute while the live plays (that keeps the page from closing); it ends with the page's idle
+     * time once the tablet stops asking. Not signed in: nothing to learn, no page.
+     */
+    private String watch(Uri u) throws Exception {
+        String user = Prefs.cleanUser(u.getQueryParameter("u"));
+        if (user.isEmpty()) return err("no creator");
+        if (!TikTokBridge.signedIn()) return new JSONObject().put("ok", true).put("state", "not-signed-in").toString();
+        TikTokBridge.ChatState st = new TikTokBridge.ChatState();
+        bridge.chat(user, Integer.MAX_VALUE - 1, 0, st);        // opens the live page when needed, waits for nothing
+        return new JSONObject().put("ok", true).put("state", st.open ? "watching" : st.state).toString();
     }
 
     /** Which of these names are live now, looked up with TikTok's plain room lookup (no sign-in), four at a time. */

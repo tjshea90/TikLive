@@ -126,9 +126,11 @@ public final class MainActivity extends Activity {
         login.setOnClickListener(v -> {
             TikTokBridge br = TikTokBridge.get(this);
             if (br.manualBusy()) { hidePage(); return; }          // "Done signing in"
-            if (signedIn) {
+            // Round 13: an expired sign-in opens the sign-in page again (signing out first would only add a step).
+            if (signedIn && !Reco.EXPIRED.equals(br.accountState())) {
                 new AlertDialog.Builder(this)
-                        .setMessage("Sign out of TikTok on this phone? Sending chat from the tablet stops working until you sign in again.")
+                        .setMessage("Sign out of TikTok on this phone? Browse on the tablet then stops using your account's recommendations "
+                                + "(For You, Following) and falls back to TikLive's own picks, and sending chat stops working, until you sign in again.")
                         .setPositiveButton("Sign out", (d, w) -> {
                             if (pageBox.getVisibility() == View.VISIBLE) showPage(false);    // the signed-in page closes
                             br.signOut(() -> {
@@ -147,7 +149,8 @@ public final class MainActivity extends Activity {
                             + "or on the tablet ⚙ › Sign in with the TikTok app (scan a code with TikTok on this phone).\n\n"
                             + "Press Done signing in when finished. While the page is open for you, the tablet waits (up to 10 minutes).\n\n"
                             + "Your account is used by this phone's page only: never sign in on the tablet. TikTok may treat a sign-in "
-                            + "from a hidden page as unusual; use it for chat only.")
+                            + "from a hidden page as unusual. Once signed in, the tablet's Browse uses your account: TikTok's For You, the "
+                            + "accounts you follow, and TikTok's LIVE feed for you.")
                     .setPositiveButton("Open sign-in", (d, w) -> {
                         br.attachTo(pageBox);
                         br.openLogin();
@@ -358,11 +361,22 @@ public final class MainActivity extends Activity {
         else if (on && br.pauseActive()) s += "\n" + br.backoffWords();
         if (signing) s += br.qrMode() ? "\nThe tablet shows a sign-in code: scan it with the TikTok app on this phone."
                 : "\nSign-in mode: the tablet waits until you press Done signing in.";
-        s += signedIn ? "\nSigned in to TikTok on this phone." : "\nNot signed in to TikTok (only needed to send chat).";
+        s += "\n" + accountLine(signedIn, br.accountState(), br.accountName());
         if (!s.equals(shownStatus)) { shownStatus = s; status.setText(s); }
         setIfChanged(toggle, on ? "Turn helper off completely (the tablet can't wake it until you turn it on here)" : "Turn helper on");
-        setIfChanged(loginBtn, signing ? "Done signing in" : signedIn ? "Signed in to TikTok · Sign out" : "Sign in to TikTok on this phone (optional)");
+        boolean expired = Reco.EXPIRED.equals(br.accountState());
+        setIfChanged(loginBtn, signing ? "Done signing in" : expired ? "Sign in to TikTok again (the sign-in expired)"
+                : signedIn ? "Signed in to TikTok · Sign out" : "Sign in to TikTok (your recommendations, Following and chat)");
         offerLockOnce();
+    }
+
+    /** Round 13: the phone screen's line about the TikTok account (what Browse on the tablet uses). Pure. */
+    static String accountLine(boolean cookie, String state, String name) {
+        if (!cookie) return "Not signed in to TikTok: the tablet's Browse shows TikTok's general lives with TikLive's own picks. "
+                + "Sign in to use your account's For You and Following.";
+        if (Reco.EXPIRED.equals(state)) return "TikTok says the sign-in on this phone has expired: sign in again so Browse uses your account.";
+        String who = Reco.cleanName(name).isEmpty() ? "" : " as @" + Reco.cleanName(name);
+        return "Signed in to TikTok" + who + ": the tablet's Browse uses your account's For You and Following.";
     }
 
     private static void setIfChanged(TextView v, String text) {
@@ -412,8 +426,8 @@ public final class MainActivity extends Activity {
         if (finish && br.manualBusy()) {
             String host = LoginGuard.host(br.pageUrl());
             signedIn = br.finishLogin();
-            Toast.makeText(this, (signedIn ? "Signed in. Chat can be sent from the tablet (switch it on there)."
-                    : "Not signed in. The tablet still works without it.")
+            Toast.makeText(this, (signedIn ? "Signed in. Browse on the tablet now uses your TikTok account's recommendations, and chat can be sent."
+                    : "Not signed in. The tablet still works, with TikLive's own picks instead of your account's.")
                     + "\n(page: " + (host.isEmpty() ? "none" : host) + ", session found: " + (signedIn ? "yes" : "no") + ")", Toast.LENGTH_LONG).show();
         }
         br.detach();

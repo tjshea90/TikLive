@@ -42,7 +42,9 @@ final class Pairing {
         return "/say".equals(path) || "/update".equals(path) || "/diag".equals(path) || "/chatprobe".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path)
                 || "/follow".equals(path) || "/media".equals(path)
                 // Round 12 F13: these read through the owner's signed-in TikTok page (profiles, posts, accounts, follows).
-                || "/profile".equals(path) || "/videos".equals(path) || "/users".equals(path) || "/following".equals(path);
+                || "/profile".equals(path) || "/videos".equals(path) || "/users".equals(path) || "/following".equals(path)
+                // Round 13: the account's For You page, and the signed-in live page kept open while a live plays.
+                || "/foryoupage".equals(path) || "/watch".equals(path);
     }
 
     /**

@@ -37,6 +37,12 @@ public final class Room {
      * owner.follow_info.follow_status (0 not following, 1 following, 2 friends); 0 when TikTok does not say.
      */
     public int follow;
+    /**
+     * Round 13: why the account recommends this live (0 none). Set by the phone on lives from Tj's own TikTok account
+     * (accounts he follows, his For You page) and on the backup's own picks; carried to the tablet ("pk").
+     */
+    public int pick;
+    static final int PICK_NONE = 0, PICK_FOLLOWING = 1, PICK_FYP = 2, PICK_BACKUP = 3;
     /** The quality the phone trimmed the streams for (toJson(q)), or -1 when they are all there. */
     public int fq = -1;
     private String normCache, rawCache;     // title + names, ready for topic matching (worked out once)
@@ -386,6 +392,7 @@ public final class Room {
                     .put("viewers", viewers).put("status", status).put("cover", cover);
             if (gender != 0) o.put("g", gender);
             if (follow > 0) o.put("fs", follow);
+            if (pick > 0) o.put("pk", pick);
             JSONArray a = new JSONArray();
             List<Stream> send = streams;
             if (forQuality >= 0 && streams.size() > 2) {
@@ -413,6 +420,8 @@ public final class Room {
         r.cover = o.optString("cover", "");
         r.gender = o.optInt("g", 0);
         r.follow = o.optInt("fs", 0);
+        r.pick = o.optInt("pk", 0);
+        if (r.pick < 0 || r.pick > PICK_BACKUP) r.pick = 0;
         r.fq = o.optInt("fq", -1);
         JSONArray a = o.optJSONArray("streams");
         if (a != null) {

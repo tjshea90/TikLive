@@ -39,6 +39,7 @@ final class Topics {
             case "fitness": return "Fitness";
             case FOLLOWING: return "Following";
             default:
+                if (Reco.isPicks(id)) return "Picked for you";
                 if (isCustom(id)) {
                     String w = id.substring(CUSTOM.length());
                     return Character.toUpperCase(w.charAt(0)) + w.substring(1);
@@ -50,6 +51,7 @@ final class Topics {
     static boolean known(String id) {
         if (id == null) return false;
         if (FOLLOWING.equals(id)) return true;
+        if (Reco.isPicks(id)) return true;          // round 13: the backup's searches
         for (String s : IDS) if (s.equals(id)) return true;
         return isCustom(id);
     }
@@ -212,6 +214,7 @@ final class Topics {
                 break;
             default:
                 if (isCustom(id)) return new ArrayList<>(Collections.singletonList(id.substring(CUSTOM.length())));
+                if (Reco.isPicks(id)) return Reco.pickWords(id);
                 return Collections.emptyList();
         }
         List<String> out = new ArrayList<>();

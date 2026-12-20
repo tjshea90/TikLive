@@ -656,6 +656,7 @@ public final class TikTokBridge {
         try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
         boolean in = signedIn();
         if (was) Diag.log("sign-in finished: " + (in ? "signed in" : "not signed in"));
+        if (was) forgetAccount();                  // round 13: a new sign-in is checked afresh (it may be another account)
         synchronized (lock) { if ("login".equals(page)) page = ""; }   // the next request opens its own page
         return in;
     }
@@ -698,7 +699,8 @@ public final class TikTokBridge {
                 if (done != null) done.run();
             }
         });
-        synchronized (lock) { chatLines.clear(); chatUser = ""; chatEpoch++; profiles.clear(); following.clear(); usersFound.clear(); }
+        synchronized (lock) { chatLines.clear(); chatUser = ""; chatEpoch++; profiles.clear(); following.clear(); usersFound.clear(); fypRooms = new ArrayList<>(); fypAt = -1; }
+        forgetAccount();
         destroy();
     }
 
@@ -1340,6 +1342,8 @@ public final class TikTokBridge {
             usersFound.clear();
             usersQ = "";
             apiReplies.clear();
+            fypFound.clear();                    // round 13 (fypRooms stays: a list asked again within 10 minutes answers from it)
+            fypCand.clear();
             firstAt = -1;               // round 11: a new browsing session starts with a fresh list (no re-sort of old ones)
             int extra = feed.size() - 200;
             if (extra > 0) {
@@ -1642,6 +1646,21 @@ public final class TikTokBridge {
                     JSONObject lp = o.optJSONObject("log_pb");
                     if (rid.isEmpty() && lp != null) rid = lp.optString("impr_id", "");
                     if (!rid.isEmpty()) usersSearchId = rid;
+                    lock.notifyAll();
+                }
+                return;
+            }
+            case "fyp": {
+                // Round 13: one answer of the account's For You page (its videos): the creators in it who are live now.
+                LinkedHashMap<String, String> got = new LinkedHashMap<>();
+                int n = Reco.fypLives(text, got);
+                synchronized (lock) {
+                    if (!"fyp".equals(page)) return;            // an answer that came after the phone left the page
+                    fypItems += n;
+                    for (java.util.Map.Entry<String, String> e : got.entrySet()) {
+                        if (fypCand.size() >= FYP_MAX * 2) break;
+                        if (!fypCand.containsKey(e.getKey())) fypCand.put(e.getKey(), e.getValue());
+                    }
                     lock.notifyAll();
                 }
                 return;
@@ -2622,6 +2641,192 @@ public final class TikTokBridge {
         } finally { leave(); }
     }
 
+    // ---------------------------------------------------------------- round 13: Tj's own TikTok account drives Browse
+
+    static final String FYP_URL = "https://www.tiktok.com/foryou";
+    /** TikTok's own "who is signed in" answer (UNPROVEN address and fields; see Reco.fromPassport). */
+    static final String ACCOUNT_URL = "https://www.tiktok.com/passport/web/account/info/?aid=1459&app_language=en";
+    static final long ACCOUNT_FRESH_MS = 15 * 60_000L, ACCOUNT_ASK_GAP_MS = 60_000L;
+    /** The For You page is read at most this often; a list asked again sooner answers from the last reading. */
+    static final long FYP_FRESH_MS = 10 * 60_000L;
+    /** At most this many For You lives are looked up per reading (each is one plain room lookup). */
+    static final int FYP_MAX = 20;
+    static final int FYP_ASKS = 6;
+
+    // What TikTok said about the session (Reco.IN / EXPIRED / UNKNOWN), the handle, and when (-1: never).
+    private volatile String acctRead = Reco.UNKNOWN;
+    private volatile String acctName = "";
+    private volatile long acctAt = -1, acctAskedAt = -1;
+    private volatile boolean acctPageNone;      // a page showed TikTok's app context with nobody in it: check soon
+    // The For You page: creators live now (user -> room id, the page's order), rooms it carried itself, items read. Hold lock.
+    private final LinkedHashMap<String, String> fypCand = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Room> fypFound = new LinkedHashMap<>();
+    private int fypItems;
+    private List<Room> fypRooms = new ArrayList<>();
+    private long fypAt = -1;
+    private volatile String fypWhy = "";
+
+    /** Reco.IN / OUT / EXPIRED / UNKNOWN: the session cookie and what TikTok said about it. */
+    public String accountState() { return Reco.state(signedIn(), acctRead); }
+    /** The signed-in handle ("" when not known or not signed in). */
+    public String accountName() { return signedIn() ? acctName : ""; }
+    /** Why the last For You reading has no lives ("" when it had some). */
+    public String fypWhy() { return fypWhy; }
+
+    private void forgetAccount() {
+        acctRead = Reco.UNKNOWN;
+        acctName = "";
+        acctAt = -1;
+        acctAskedAt = -1;
+        acctPageNone = false;
+    }
+
+    private void onAccountSeen(String name, String how) {
+        if (!name.isEmpty()) {
+            boolean changed = !name.equals(acctName) || !Reco.IN.equals(acctRead);
+            acctName = name;
+            acctRead = Reco.IN;
+            acctAt = SystemClock.elapsedRealtime();
+            acctPageNone = false;
+            if (changed) Diag.log("account: the page says signed in as @" + name);
+        } else if ("page-none".equals(how) && signedIn() && !acctPageNone) {
+            // Not called expired from this alone (the field names are unproven): it only makes the next check come sooner.
+            acctPageNone = true;
+            Diag.log("account: a page showed TikTok's app data with nobody signed in (the session cookie is there): checking");
+        }
+    }
+
+    /**
+     * Round 13: asks TikTok who is signed in (through the page, so its cookies go along), when the reading is older than
+     * {@link #ACCOUNT_FRESH_MS} or a page hinted nobody is (at most once a minute; never during a pause or a check).
+     * Worker thread. Returns {@link #accountState()}.
+     */
+    public String checkAccount(long ms) {
+        if (!signedIn()) {
+            if (!acctName.isEmpty() || !Reco.UNKNOWN.equals(acctRead)) forgetAccount();
+            return Reco.OUT;
+        }
+        long now = SystemClock.elapsedRealtime();
+        boolean fresh = acctAt >= 0 && now - acctAt < ACCOUNT_FRESH_MS && !Reco.UNKNOWN.equals(acctRead);
+        if ((fresh && !acctPageNone) || (acctAskedAt >= 0 && now - acctAskedAt < ACCOUNT_ASK_GAP_MS)) return accountState();
+        if (backoffActive() || captcha || manualBusy() || ms < 1500) return accountState();
+        acctAskedAt = now;
+        if (!ensurePage(Math.min(ms, 10_000))) return accountState();
+        String[] a = apiCall("GET", ACCOUNT_URL, "", false, Math.max(1000, Math.min(ms, 8000)));
+        if (a == null) { Diag.log("account: TikTok's account check gave no answer"); return accountState(); }
+        String[] r = Reco.fromPassport(a[1]);
+        if (Reco.IN.equals(r[0])) {
+            acctRead = Reco.IN;
+            if (!r[1].isEmpty()) acctName = r[1];
+            acctAt = SystemClock.elapsedRealtime();
+            acctPageNone = false;
+        } else if (Reco.OUT.equals(r[0])) {
+            acctRead = Reco.EXPIRED;                // the cookie is there, TikTok says nobody is signed in
+            acctAt = SystemClock.elapsedRealtime();
+        }
+        Diag.log("account: TikTok's account check answered http " + a[0] + ": " + r[0]
+                + (r[1].isEmpty() ? "" : " @" + r[1]) + " -> " + accountState());
+        return accountState();
+    }
+
+    /**
+     * Round 13: the lives Tj's own For You page points at. Opens tiktok.com/foryou (signed in: TikTok's algorithm for his
+     * account), scrolls a few videos on (video is blocked: no data spent on it), reads the creators who are live now from
+     * the page's own item lists, and looks each room up with the plain room lookup (no page). Marked {@link Room#PICK_FYP},
+     * in the page's order. At most every {@link #FYP_FRESH_MS} unless {@code force}; the last reading answers meanwhile.
+     * Worker thread; takes the phone's page (the next list request opens the LIVE page again).
+     */
+    public List<Room> forYouLives(long waitMs, boolean force) {
+        long t0 = SystemClock.elapsedRealtime();
+        synchronized (lock) {
+            if (!force && fypAt >= 0 && t0 - fypAt < FYP_FRESH_MS) return new ArrayList<>(fypRooms);
+        }
+        if (!signedIn()) { fypWhy = "the phone is not signed in to TikTok"; return new ArrayList<>(); }
+        if (manualBusy()) { fypWhy = "the phone's TikTok page is open for sign-in"; return new ArrayList<>(); }
+        if (backoffActive()) { fypWhy = "TikTok asked the phone to slow down: " + backoffWords(); synchronized (lock) { return new ArrayList<>(fypRooms); } }
+        LinkedHashMap<String, String> cand;
+        List<Room> carried;
+        int items;
+        boolean check = false, taken = false;
+        enter();
+        try {
+            touch();
+            synchronized (lock) { fypCand.clear(); fypFound.clear(); fypItems = 0; }
+            int my = loadOwned("fyp", FYP_URL);
+            long end = t0 + Math.max(4000, Math.min(waitMs, 30_000) - 10_000);    // the rest is for the room lookups
+            long lastAsk = 0;
+            int asks = 0;
+            while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
+                long now = SystemClock.elapsedRealtime();
+                boolean ready;
+                synchronized (lock) {
+                    if (job != my) { taken = true; break; }
+                    if (state.startsWith("error")) break;
+                    if (fypCand.size() >= FYP_MAX) break;
+                    check = captcha;
+                    ready = "fyp".equals(page) && !state.startsWith("loading");
+                }
+                if (check) break;
+                if (ready && asks < FYP_ASKS && now - lastAsk > MORE_GAP_MS) {
+                    js("window.__tlMore && window.__tlMore(1)");       // the next video: the page asks TikTok for more
+                    asks++;
+                    lastAsk = now;
+                }
+                sleepWait(500);
+            }
+            synchronized (lock) {
+                cand = new LinkedHashMap<>(fypCand);
+                carried = new ArrayList<>(fypFound.values());
+                items = fypItems;
+            }
+        } finally { leave(); }
+        Reco.keepFirst(cand, FYP_MAX);
+        // The rooms the page carried itself, then each live creator looked up (four at a time), in the page's order.
+        final java.util.concurrent.ConcurrentHashMap<String, Room> got = new java.util.concurrent.ConcurrentHashMap<>();
+        for (Room r : carried) if (r.isLive() && !r.user.isEmpty()) got.put(r.user.toLowerCase(java.util.Locale.ROOT), r);
+        final java.util.concurrent.ConcurrentLinkedQueue<String[]> todo = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        for (java.util.Map.Entry<String, String> e : cand.entrySet()) if (!got.containsKey(e.getKey())) todo.add(new String[]{e.getKey(), e.getValue()});
+        final long deadline = t0 + Math.max(6000, waitMs) - 1500;
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < Math.min(4, todo.size()); i++) {
+            Thread t = new Thread(() -> {
+                String[] c;
+                while ((c = todo.poll()) != null && SystemClock.elapsedRealtime() < deadline - 1000) {
+                    try {
+                        Room r = TikTokApi.byRoomId(c[1], deadline);
+                        if (r != null && r.isLive()) {
+                            if (r.user.isEmpty()) r.user = c[0];
+                            got.put(c[0], r);
+                        }
+                    } catch (Exception ignored) { }       // ended, not found, slow: not a live now
+                }
+            }, "fyp-lookup");
+            t.start();
+            ts.add(t);
+        }
+        for (Thread t : ts) {
+            try { t.join(Math.max(1, deadline - SystemClock.elapsedRealtime())); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+        }
+        List<Room> out = new ArrayList<>();
+        java.util.HashSet<String> added = new java.util.HashSet<>();
+        for (String k : cand.keySet()) { Room r = got.get(k); if (r != null && added.add(k)) { r.pick = Room.PICK_FYP; r.seenAt = SystemClock.elapsedRealtime(); out.add(r); } }
+        for (java.util.Map.Entry<String, Room> e : got.entrySet()) {
+            if (added.add(e.getKey())) { Room r = e.getValue(); r.pick = Room.PICK_FYP; r.seenAt = SystemClock.elapsedRealtime(); out.add(r); }
+        }
+        String why = !out.isEmpty() ? "" : check ? "TikTok is showing a check on the phone"
+                : taken ? "the phone's page was needed for another request"
+                : items == 0 ? "the For You page gave no videos (TikTok may want a check, or the page changed)"
+                : "none of the creators in your For You videos is live right now";
+        synchronized (lock) {
+            fypWhy = why;
+            // A reading cut short by a check or another request is not kept for 10 minutes (the next ask tries again).
+            if (!check && !taken) { fypRooms = new ArrayList<>(out); fypAt = SystemClock.elapsedRealtime(); }
+        }
+        Diag.log("for you page: " + items + " videos read, " + cand.size() + " creators said live, " + out.size() + " lives found in "
+                + (SystemClock.elapsedRealtime() - t0) + " ms" + (why.isEmpty() ? "" : " (" + why + ")"));
+        return out;
+    }
+
     // ---------------------------------------------------------------- called from the page's JavaScript
 
     /**
@@ -2647,7 +2852,7 @@ public final class TikTokBridge {
                     if (!acceptSource(page, src)) return;
                     boolean toFeed = "live".equals(page) && (src == null || !src.contains("search"));
                     LinkedHashMap<String, Room> target = pool != null ? pool.rooms : toFeed ? feed
-                            : page.startsWith("search:") ? searchFound : found;
+                            : page.startsWith("search:") ? searchFound : "fyp".equals(page) ? fypFound : found;
                     int cap = target == feed ? MAX_FEED : MAX_LIST;
                     for (int i = 0; i < a.length(); i++) {
                         Room r = Room.parseAny(a.optJSONObject(i));
@@ -2680,7 +2885,7 @@ public final class TikTokBridge {
                         // came from a "following" source): kept for Browse "Following".
                         if (r.follow > 0 || TikTokWeb.isFollowingSource(src)) {
                             Room f = target.get(r.key());
-                            if (f != null) { following.remove(r.key()); following.put(r.key(), f); }
+                            if (f != null) { f.pick = Room.PICK_FOLLOWING; following.remove(r.key()); following.put(r.key(), f); }
                             while (following.size() > MAX_FOLLOWING) evictOldest(following);
                         }
                     }
@@ -2743,6 +2948,16 @@ public final class TikTokBridge {
             } catch (Exception e) {
                 Diag.log("could not read feed paging: " + e);
             }
+        }
+
+        /**
+         * Round 13: who the page's own data says is signed in (bridge.js acctScan): a handle, or "" with how="page-none"
+         * when the page has TikTok's app context but no user in it. Untrusted: only a clean handle is kept.
+         */
+        @JavascriptInterface
+        public void account(String name, String how) {
+            if (!trusted()) return;
+            onAccountSeen(Reco.cleanName(name), how == null ? "" : how);
         }
 
         /** The chat socket's counters (bridge.js, at most every 10 s and only when they changed). */
@@ -2911,6 +3126,7 @@ public final class TikTokBridge {
         if (fresh.cover.isEmpty()) fresh.cover = old.cover;
         if (fresh.gender == 0) fresh.gender = old.gender;
         if (fresh.follow == 0) fresh.follow = old.follow;
+        if (fresh.pick == 0) fresh.pick = old.pick;
         if (!fresh.hasStreams()) fresh.streams.addAll(old.streams);
         return fresh;
     }
