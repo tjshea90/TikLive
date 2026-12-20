@@ -7,7 +7,7 @@ Build here: `python3 ~/.aihub/maven/mvnproxy.py ensure` (relay script: see the A
 `sdk.dir=/opt/android-sdk` (not committed), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
 Fix list is in the order text (F1-F30); status per item below, one commit per group (A F1-F12, B F13-F20, C F21, D F22-F28, E F29-F30).
 - [x] A (F1-F12, 199 tests green)  - [x] B (F13-F20)  - [x] C (F21)  - [x] D (F22-F28)  - [x] E (F29-F30)  - [x] tests green locally
-      (217 tests, assembleRelease OK, APK 1,364,036 bytes = +13 KB)  - [ ] merged + released (see the line below when done)
+      (215 tests, assembleRelease OK, APK 1,364,036 bytes = +13 KB)  - [x] merged into claude/tiklive-round13 and released by fast-forwarding main ("Round 14: release")
 ALL items built; NOTHING was run on a device or against TikTok. Built (short):
 - Close: ✕ on Browse, Back out of the app and HOLD ✕ (live/profile/post) all go through exitApp(): finishAndRemoveTask()
   (Recents card goes), /sleep?now=1 tried at 0/2.5/8 s only while TikLive stays closed, a /wake in flight is cancelled.
