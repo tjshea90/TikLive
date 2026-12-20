@@ -808,6 +808,10 @@ public final class PlayerActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // Round 15: the live that was playing counts for its source now (TikLive is closing).
+        watchStop();
+        playEnded();
+        if (srcDirty && srcStats != null) { srcDirty = false; prefs.setSrcStats(srcStats.save()); }
         stopPicks();
         if (browse != null) browse.release();
         listGen++;
@@ -2275,6 +2279,7 @@ public final class PlayerActivity extends Activity {
         // holds (RAM only: no page load, nothing taken from chat). A topic's grid is still the whole list (it wraps).
         boolean endless = Topics.ALL.equals(prefs.browseTopic());
         pickTopic = prefs.browseTopic();           // round 14 F27
+        noteOpen(shown, index);                    // round 15: the cards Tj passed over, and the one he chose
         endOfList = !endless;
         swipeFrom = browseFetched;
         fetched = list.size();
@@ -2312,6 +2317,7 @@ public final class PlayerActivity extends Activity {
                         case 6: {
                             if (fav) { toast("Remove @" + r.user + " from favorites first."); return; }
                             prefs.hideCreator(u);
+                            noteAction("no", u);                       // round 15
                             taste().dislike(u, r.title + " " + r.nick);
                             tasteDirty = true;
                             saveTaste();
@@ -2582,8 +2588,11 @@ public final class PlayerActivity extends Activity {
         if (r == null || r.user.isEmpty()) return;
         if (watchRoom == null || !keyOf(watchRoom).equals(keyOf(r))) {
             watchStop();
+            playEnded();                           // round 15: the last live's outcome, once
             watchRoom = r;
             watchLiveSecs = 0;
+            watchGood = false;
+            watchKind = kind;
             // Round 14 F8: the last creator's 10 s ping goes (it fired 1 s into the next live and opened its page on the phone);
             // onIsPlayingChanged posts a fresh one for this live.
             main.removeCallbacks(watchPing);
@@ -2619,6 +2628,47 @@ public final class PlayerActivity extends Activity {
         if (now - tasteSavedAt > 5 * 60_000L) saveTaste();
     }
 
+    // ---------------------------------------------------------------- round 15: what Tj does with each source's lives
+
+    private Events.Sources srcStats;
+    private boolean srcDirty, watchGood;
+    private String watchKind = "";
+
+    Events.Sources srcStats() {
+        if (srcStats == null) srcStats = Events.Sources.parse(prefs.srcStats(), System.currentTimeMillis());
+        return srcStats;
+    }
+
+    /** A card was tapped in Browse: the cards before it (at most 30) were seen and passed over (skip-above). */
+    private void noteOpen(List<Room> shown, int index) {
+        Events.Sources st = srcStats();
+        for (int i = Math.max(0, index - 30); i < index && i < shown.size(); i++) { Room x = shown.get(i); st.look(Events.srcOf(x.pick, x.follow)); }
+        srcDirty = true;
+        Room r = shown.get(index);
+        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "open", r.user, Events.srcOf(r.pick, r.follow), index, r.viewers, 0,
+                prefs.browseTopic() + "/" + prefs.browseOrder()));
+    }
+
+    /** The live that played last has ended for Tj (another one plays, or TikLive closes): its outcome, once. */
+    private void playEnded() {
+        Room r = watchRoom;
+        if (r == null || watchLiveSecs <= 0) return;
+        int src = Events.srcOf(r.pick, r.follow);
+        boolean good = Events.good(watchLiveSecs, watchGood);
+        // Only lives that came from Browse count for the sources (a favorites list or a search says nothing about them).
+        if ("browse".equals(watchKind)) { srcStats().played(src, good); srcDirty = true; }
+        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "play", r.user, src, pos, r.viewers, watchLiveSecs,
+                watchKind + (good ? " good" : "") + (r.tag.isEmpty() ? "" : " tag=" + r.tag)));
+        watchLiveSecs = 0;
+        watchGood = false;
+    }
+
+    /** Round 15: a favorite or a chat during the live that plays makes its watch a good one; also written to the file. */
+    private void noteAction(String ev, String user) {
+        if (watchRoom != null && user != null && user.equalsIgnoreCase(watchRoom.user)) watchGood = true;
+        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), ev, user, -1, -1, -1, 0, ""));
+    }
+
     /** Round 14 F26: the seconds credited now: none while an unknown creator's live is under 5 s, then all of them. Pure. */
     static long watchCredit(boolean known, long before, long after) {
         if (after <= before) return 0;
@@ -2629,6 +2679,7 @@ public final class PlayerActivity extends Activity {
 
     private void saveTaste() {
         watchStop();
+        if (srcDirty && srcStats != null) { srcDirty = false; prefs.setSrcStats(srcStats.save()); }
         if (!tasteDirty || tasteObj == null) return;
         tasteDirty = false;
         tasteSavedAt = SystemClock.elapsedRealtime();
@@ -2681,6 +2732,7 @@ public final class PlayerActivity extends Activity {
                             JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text)
                                     + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)) + "&n=" + press, 60000);
                             sent = o.optBoolean("ok") && "sent".equals(o.optString("result"));
+                            if (sent) main.post(() -> noteAction("chat", user));        // round 15: a chat makes the watch a good one
                             r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
                         } catch (Exception e) {
                             r = "Can't reach the phone (" + e.getMessage() + ").";
@@ -3407,14 +3459,16 @@ public final class PlayerActivity extends Activity {
                     android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
                     cm.setPrimaryClip(android.content.ClipData.newPlainText("TikLive log", t.getText()));
                 }).show();
-        String mine = "TABLET\nphone address: " + link.base() + "\nplaying: " + label() + "\n\n" + Diag.dump();
+        Discover.STATS.set("what you did with each source (good = watched 1 min+, saved or chatted)", srcStats().summary());
+        String mine = "TABLET\nphone address: " + link.base() + "\nplaying: " + label() + "\n\n" + Diag.dump()
+                + "\n" + Discover.STATS.report();          // round 15: the tablet's own discovery summary (sources, learning)
         t.setText(mine + "\n\nPHONE\nAsking the phone…");
         // Its own thread: the shared pool may be busy waiting on the phone, which is when the log is needed.
         new Thread(() -> {
             String phone;
             try { phone = link.getText("/diag", 8000); } catch (Exception e) { phone = "Couldn't reach the phone: " + e.getMessage(); }
             if (phone.length() > PHONE_LOG_CAP) phone = "…\n" + phone.substring(phone.length() - PHONE_LOG_CAP);   // a huge TextView is slow on the Go tablet
-            final String all = mine + "\n\nPHONE\n" + phone;
+            final String all = mine + "events file: " + Events.lines(getFilesDir()) + " lines\n\nPHONE\n" + phone;
             main.post(() -> t.setText(all));
         }, "log-fetch").start();
     }
@@ -3509,6 +3563,7 @@ public final class PlayerActivity extends Activity {
     private void favoriteChanged(String user, boolean added) {
         final String u = Prefs.cleanUser(user);
         if (!u.isEmpty() && added) learnFavorite(u);         // round 13: the backup learns from favorites
+        if (!u.isEmpty() && added) noteAction("fav", u);    // round 15
         if (u.isEmpty() || !prefs.followOnFavorite()) return;
         if (!added && !prefs.followedByApp(u)) return;      // followed by hand (or never): left as it is
         toast(added ? "Following @" + u + " on TikTok…" : "Unfollowing @" + u + " on TikTok…");

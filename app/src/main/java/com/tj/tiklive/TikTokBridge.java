@@ -829,6 +829,14 @@ public final class TikTokBridge {
                     // lives only kept from earlier looks follow it (they kept their old places in the map).
                     if (sort == SORT_NONE) freshFirst(snap, t0);
                     if (lastWhy().isEmpty() && !snap.isEmpty()) { firstSort = sort; firstAt = t0; }
+                    // Round 15 (supplement N3): how closely TikTok's own order of this fresh page follows viewer counts.
+                    List<Long> v = new ArrayList<>();
+                    for (Room r : feed.values()) { if (r.seenAt >= t0 && r.isLive()) v.add(r.viewers); if (v.size() >= 60) break; }
+                    double rho = Discover.popularity(v);
+                    if (!Double.isNaN(rho)) {
+                        Discover.STATS.popularity(rho, v.size());
+                        Diag.log(String.format(java.util.Locale.US, "feed check: popularity order %.2f over %d fresh lives (1 = most viewers first)", rho, v.size()));
+                    }
                 }
             } else {
                 synchronized (lock) {
@@ -2908,6 +2916,8 @@ public final class TikTokBridge {
         }
         Diag.log("for you page: " + items + " videos read, " + cand.size() + " creators said live, " + out.size() + " lives found in "
                 + (SystemClock.elapsedRealtime() - t0) + " ms" + (why.isEmpty() ? "" : " (" + why + ")"));
+        Discover.STATS.fyp(items + " videos, " + cand.size() + " live creators, " + out.size() + " lives, "
+                + (SystemClock.elapsedRealtime() - t0) / 1000 + " s" + (why.isEmpty() ? "" : " (" + why + ")"));
         return out;
     }
 
@@ -3067,6 +3077,15 @@ public final class TikTokBridge {
                         }
                     }
                     if (pool != null && added > 0) pool.lastAdd = now;
+                    if (src != null && FEED_SRC.matcher(src).find()) {
+                        int fol = 0;
+                        for (int i = 0; i < a.length(); i++) {
+                            JSONObject ro = a.optJSONObject(i), ow = ro == null ? null : ro.optJSONObject("owner");
+                            JSONObject fi = ow == null ? null : ow.optJSONObject("follow_info");
+                            if (fi != null && fi.optInt("follow_status", 0) > 0) fol++;
+                        }
+                        Discover.STATS.feedFresh(absolute(src), added, fol);
+                    }
                     total = target.size();
                     String name = shortUrl(src);
                     firstFromSrc = added > 0 && srcLogged.size() < 40 && srcLogged.add(name);
@@ -3101,6 +3120,11 @@ public final class TikTokBridge {
                 }
             }
             if (newNames != null) Diag.log("feed address names: " + newNames);
+            // Round 15 (study S1 R1, supplement C4): the VALUES of a few harmless parameters, per channel, logged when they change.
+            if (url.contains("/webcast/feed")) {
+                String p = Discover.STATS.feedRequest(absolute(url));
+                if (p != null) Diag.log("feed params " + p);
+            }
         }
 
         /** Paging values from a LIVE feed answer (bridge.js feedPage). */
@@ -3109,6 +3133,12 @@ public final class TikTokBridge {
             if (!trusted() || json == null) return;
             try {
                 JSONObject o = new JSONObject(json);
+                // Round 15: how many rooms the answer carried (bridge.js), for the discovery summary; then the paging as before.
+                int roomsIn = o.optInt("__rooms", -1);
+                o.remove("__rooms");
+                Object hm = o.opt("has_more");
+                if (roomsIn >= 0 && url != null) Discover.STATS.feedAnswer(absolute(url), roomsIn, hm == null ? null : String.valueOf(hm));
+                if (o.length() == 0) return;          // no paging values: the cursor stays as it was
                 synchronized (lock) {
                     if (!"live".equals(page)) return;
                     lastFeedUrl = absolute(url);
@@ -3147,6 +3177,36 @@ public final class TikTokBridge {
             if (t.equals(wsText)) return;
             wsText = t;
             Diag.log("chat socket: " + t);
+        }
+
+        /** Round 15 (N11): the field names of one room of each kind of answer, and its tag-like fields (bridge.js roomKeys). */
+        @JavascriptInterface
+        public void roomKeys(String line) {
+            if (!trusted() || line == null) return;
+            String t = line.length() > 1500 ? line.substring(0, 1500) : line;
+            Discover.STATS.keys(t);
+            Diag.log("room fields " + (t.length() > 380 ? t.substring(0, 380) : t));
+        }
+
+        /** Round 15 (S1 R1/R5): a search answer's http status, TikTok's status_code and its rooms. */
+        @JavascriptInterface
+        public void answerStat(String kind, String url, int status, int rooms, int code) {
+            if (!trusted() || url == null) return;
+            String q = Discover.param(url, "keyword");
+            if (q == null) q = Discover.param(url, "q");
+            String line = shortUrl(url).replace("https://www.tiktok.com", "") + (q == null ? "" : " '" + q + "'") + ": http " + status
+                    + ", " + rooms + " rooms, status_code " + code;
+            Discover.STATS.search(line);
+            Diag.log("search answer " + line);
+        }
+
+        /** Round 15 (N6): the message kinds the live page's socket carried (names and counts only), at most once a minute. */
+        @JavascriptInterface
+        public void wsKinds(String path, String text) {
+            if (!trusted() || text == null) return;
+            String t = (path == null ? "" : path) + ": " + (text.length() > 300 ? text.substring(0, 300) : text);
+            Discover.STATS.ws(t);
+            Diag.log("ws methods " + t);
         }
 
         /** The sign-in QR code bridge.js found ("" when none), and what it was (canvas, img, svg, none). */
@@ -3306,6 +3366,7 @@ public final class TikTokBridge {
         if (fresh.gender == 0) fresh.gender = old.gender;
         if (fresh.follow == 0) fresh.follow = old.follow;
         if (fresh.pick == 0) fresh.pick = old.pick;
+        if (fresh.tag.isEmpty()) fresh.tag = old.tag;
         if (!fresh.hasStreams()) fresh.streams.addAll(old.streams);
         return fresh;
     }

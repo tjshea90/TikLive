@@ -1,5 +1,29 @@
 # TikLive handoff (read this first)
 
+## ROUND 15 (discovery + recommendations, from two studies, 2026-12-20) - resume here
+Tj's ask (verbatim): "For my tiklive app and repo, thoroughly read the attached and update the tiklive app with all good
+findings. When finished, audit the new code for bugs and efficiency of code and battery efficiency".
+Studies (in the project's shared files, tiklive/): `TIKLIVE_DISCOVERY_RECS_STUDY_2026-12-20.md` (S1, items R1-R8) and
+`TIKLIVE_DISCOVERY_RECS_SUPPLEMENT_2026-12-20.md` (N1-N11, corrections C1-C9, merged build order in its section 3). Both read
+main a95cb51 (v1.0.38); the code had not moved since (only docs). Every TikTok address/parameter/channel in them is UNPROVEN:
+everything built here fails safe (guarded, logged, falls back to the old behaviour).
+Work branch: `claude/tiklive-round15-discovery` (from main ebdea8c). Release = fast-forward `main` to the release commit.
+Local checks (no Android SDK here): `/home/claude/tlcheck/check.sh` (javac of main + tests, API-35 and minSdk checks) and
+`/home/claude/tlcheck/runtests.sh` (plain JUnit). If the container is new, rebuild that harness (a subagent built it in
+~45 min: android-all 15 from Maven Central, media3 1.5.1 from raw.githubusercontent sources, androidx stubs) or rely on CI:
+`gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>` (unit tests + APK, no release).
+Plan (merged order): A measure -> B find more -> C rank better -> D detect and switch -> audit. Status:
+- [x] A (measure, no behaviour change): phone logs/stores feed parameter VALUES per channel (allow-list, never tokens),
+      rooms/new/followed per feed answer per channel, channel switches (C4 evidence), popularity order of each fresh page
+      (N3), search answers (http, rooms, status_code), the watch page socket's message kinds (N6), one room's field names
+      + tag fields per answer kind (N11), For You page readings (N10); all in a "discovery (round 15)" block at the END of
+      the phone's /diag (and the phone's Show log). Room.tag parsed (guarded names). Tablet: per-source looks/good watches
+      (skip-above, C1/C2; Events.Sources, Prefs srcStats) and an event file taste-events.tsv (N8); its summary is in the
+      tablet's Show log. Files: Discover.java, Events.java (new), bridge.js, TikTokBridge, Room, HelperService (/diag),
+      MainActivity (log), PlayerActivity, Prefs; tests Round15MeasureTest.
+- [ ] A released  - [ ] B  - [ ] C  - [ ] D  - [ ] audit + fixes released
+Next step: see the newest unticked box; details of B-D are in the studies' merged order (supplement section 3).
+
 ## ROUND 14 (AI Hub merged report: W1-W6 + F1-F30, 2026-12-20) - resume here
 - RELEASED v1.0.38 (CI run 38 green: unit tests, APK, package + key check) from 9002263 = claude/tiklive-round13 = main.
   Next: Tj updates both devices (⚙ Update) and does the device checks below. Nothing was run on a device or against TikTok.

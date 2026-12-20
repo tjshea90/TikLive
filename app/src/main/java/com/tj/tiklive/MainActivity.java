@@ -277,7 +277,7 @@ public final class MainActivity extends Activity {
     private void showLog() {
         TikTokBridge br = TikTokBridge.get(this);
         String text = "Page: " + br.state() + (br.captcha() ? "  (TikTok wants a check)" : "") + "\nLives found: " + br.feedSize()
-                + "\n\nWhat the page asked TikTok for:\n" + br.seenText() + "\n\nLog:\n" + Diag.dump();
+                + "\n\n" + Discover.STATS.report() + "\nWhat the page asked TikTok for:\n" + br.seenText() + "\n\nLog:\n" + Diag.dump();
         TextView t = Ui.text(this, text, 12, Color.WHITE);
         t.setTextIsSelectable(true);
         t.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));

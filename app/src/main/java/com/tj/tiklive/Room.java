@@ -43,6 +43,14 @@ public final class Room {
      */
     public int pick;
     static final int PICK_NONE = 0, PICK_FOLLOWING = 1, PICK_FYP = 2, PICK_BACKUP = 3;
+    /** Round 15 (study R4): TikTok's own "more like this" while Tj watched a live (the watch page's other lives). */
+    static final int PICK_RELATED = 4;
+    static final int PICK_MAX = PICK_RELATED;
+    /**
+     * Round 15 (study N11 / S1 4.2): TikTok's own tag or category of the live (a game, a hashtag), lower case, "" when TikTok
+     * sends none. UNPROVEN field names (see {@link #tagOf}); the phone logs a room's field names so they can be pinned.
+     */
+    public String tag = "";
     /** The quality the phone trimmed the streams for (toJson(q)), or -1 when they are all there. */
     public int fq = -1;
     private String normCache, rawCache;     // title + names, ready for topic matching (worked out once)
@@ -264,6 +272,7 @@ public final class Room {
             // them): read too, marked H.265, so a live that has only those still plays (over HLS) instead of "no stream".
             JSONObject hd = live.optJSONObject("hevcStreamData");
             if (hd != null) parseStreamHolder(hd, r.streams, "h265");
+            r.tag = tagOf(live);
             if (r.status == 4) r.streams.clear();
             return r.roomId.isEmpty() && r.user.isEmpty() ? null : r;
         }
@@ -294,8 +303,31 @@ public final class Room {
             if (fi != null) r.follow = Math.max(0, fi.optInt("follow_status", 0));
         }
         if (su != null) parseStreamHolder(su, r.streams);
+        r.tag = tagOf(o);
         if (r.status == 4) r.streams.clear();
         return r.roomId.isEmpty() && r.user.isEmpty() ? null : r;
+    }
+
+    private static final String[] TAG_KEYS = {"hashtag", "game_tag", "gameTag", "game_category", "room_tag", "category",
+            "live_type_tag", "sub_tag", "tag"};
+    private static final String[] TAG_NAMES = {"title", "show_name", "full_name", "tag_name", "name", "label"};
+
+    /**
+     * Round 15: a room's tag or category from the first field that has one: a short string, or an object (or the first of
+     * a list) with a title-like name. Lower case, 2-40 characters, no addresses; "" when none. Pure, unit-tested.
+     */
+    static String tagOf(JSONObject o) {
+        if (o == null) return "";
+        for (String k : TAG_KEYS) {
+            Object v = o.opt(k);
+            if (v instanceof JSONArray && ((JSONArray) v).length() > 0) v = ((JSONArray) v).opt(0);
+            String t = "";
+            if (v instanceof String) t = (String) v;
+            else if (v instanceof JSONObject) for (String n : TAG_NAMES) { t = ((JSONObject) v).optString(n, ""); if (!t.isEmpty()) break; }
+            t = t.trim().toLowerCase(java.util.Locale.ROOT);
+            if (t.length() >= 2 && t.length() <= 40 && !t.contains("http") && !t.matches("[0-9]+")) return t;
+        }
+        return "";
     }
 
     /** TikTok's user objects sometimes carry "gender" (1 male, 2 female); anything else is unknown (0). */
@@ -446,6 +478,7 @@ public final class Room {
             if (gender != 0) o.put("g", gender);
             if (follow > 0) o.put("fs", follow);
             if (pick > 0) o.put("pk", pick);
+            if (!tag.isEmpty()) o.put("tag", tag);
             JSONArray a = new JSONArray();
             List<Stream> send = streams;
             if (forQuality >= 0 && streams.size() > LIST_STREAMS) {
@@ -476,7 +509,9 @@ public final class Room {
         r.gender = o.optInt("g", 0);
         r.follow = o.optInt("fs", 0);
         r.pick = o.optInt("pk", 0);
-        if (r.pick < 0 || r.pick > PICK_BACKUP) r.pick = 0;
+        if (r.pick < 0 || r.pick > PICK_MAX) r.pick = 0;
+        r.tag = o.optString("tag", "");
+        if (r.tag.length() > 40) r.tag = "";
         r.fq = o.optInt("fq", -1);
         JSONArray a = o.optJSONArray("streams");
         if (a != null) {

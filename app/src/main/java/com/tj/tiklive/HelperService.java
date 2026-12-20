@@ -490,7 +490,9 @@ public final class HelperService extends Service {
                             + "\nmemory: " + android.os.Debug.getPss() / 1024 + " MB, threads: " + Thread.activeCount()
                             + ", background allowed: " + batteryExempt()
                             + "\n" + bridge.poolsText() + "\n" + bridge.chatText()
-                            + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog (newest 120 lines):\n" + Diag.tail(120);
+
+                            + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog (newest 120 lines):\n" + Diag.tail(120)
+                            + "\n" + Discover.STATS.report();     // round 15: last, so the tablet's cut (it keeps the end) never drops it
                     break;
                 default: body = err("unknown " + path);
             }

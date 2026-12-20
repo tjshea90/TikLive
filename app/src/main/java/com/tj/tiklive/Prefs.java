@@ -345,6 +345,10 @@ public final class Prefs {
     public boolean learnOnTikTok() { return p.getBoolean("learnOnTikTok", true); }
     public void setLearnOnTikTok(boolean on) { p.edit().putBoolean("learnOnTikTok", on).apply(); }
 
+    /** Round 15: per-source looks and good watches (Events.Sources.save), "" when nothing yet. */
+    public String srcStats() { return p.getString("srcStats", ""); }
+    public void setSrcStats(String s) { p.edit().putString("srcStats", s == null ? "" : s).apply(); }
+
     /** Round 12 F29: what TikLive learned for "For you" (Taste.save), "" when nothing. */
     public String taste() { return p.getString("taste", ""); }
     public void setTaste(String s) { p.edit().putString("taste", s == null ? "" : s).apply(); }

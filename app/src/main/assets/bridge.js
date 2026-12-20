@@ -71,18 +71,56 @@
     }
   }
 
+  // Round 15 (discovery study, N11): once per kind of answer (feed, search, a live page...) the names of a room's fields and
+  // of its owner's, and any field that looks like a tag or category with a short value, so the phone's log shows whether
+  // TikTok sends a room's hashtag or game. Names and short labels only (never addresses, ids or tokens).
+  var keysSent = {};
+  function srcKind(src) {
+    src = String(src || '');
+    return isFeed(src) ? 'feed' : /search/i.test(src) ? 'search' : /^page:/.test(src) ? 'page' : /room\/(info|enter)|api-live/i.test(src) ? 'room' : 'other';
+  }
+  function short(v) {
+    if (typeof v === 'string') return v.length <= 40 && !/^https?:|^[0-9]{6,}$/.test(v) ? v : '(' + v.length + ' chars)';
+    if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+    if (Array.isArray(v)) return '[' + v.length + ']';
+    if (v && typeof v === 'object') {
+      var ks = Object.keys(v).slice(0, 8), t = [];
+      for (var i = 0; i < ks.length; i++) { var x = v[ks[i]]; t.push(ks[i] + (typeof x === 'string' && x.length <= 30 && !/^https?:/.test(x) ? '=' + x : '')); }
+      return '{' + t.join(',') + '}';
+    }
+    return '';
+  }
+  function roomKeys(o, src) {
+    var kind = srcKind(src);
+    if (keysSent[kind]) return;
+    keysSent[kind] = 1;
+    try {
+      var tags = [], ks = Object.keys(o);
+      for (var i = 0; i < ks.length; i++) if (/tag|categ|game|topic|label/i.test(ks[i])) tags.push(ks[i] + '=' + short(o[ks[i]]));
+      var own = o.owner || o.user;
+      var line = kind + ': room [' + ks.slice(0, 45).join(' ') + ']' + (own && typeof own === 'object' ? ' owner [' + Object.keys(own).slice(0, 30).join(' ') + ']' : '')
+        + (tags.length ? ' tags: ' + tags.join('; ') : ' no tag fields');
+      B.roomKeys(line.slice(0, 1500));
+    } catch (e) {}
+  }
+
   function harvestObj(j, src) {
     var out = [];
     walk(j, 0, out);
-    if (out.length) { try { B.rooms(JSON.stringify(out), String(src || '')); } catch (e) {} }
+    if (out.length) {
+      try { if (window.TLBridge && B.roomKeys) roomKeys(out[0], src); } catch (e) {}
+      try { B.rooms(JSON.stringify(out), String(src || '')); } catch (e) {}
+    }
+    return out.length;
   }
 
   function isFeed(src) { return /webcast[^?]*feed/i.test(String(src || '')); }
+  function isSearch(src) { return /\/api\/search\/|\/webcast\/[^?]*search/i.test(String(src || '')); }
 
   // A LIVE feed answer says where the next page starts (has_more, max_time, cursor, offset...). Hand that to Java,
-  // so "more" asks for the NEXT page instead of the same one again.
+  // so "more" asks for the NEXT page instead of the same one again. Round 15: with how many rooms the answer carried.
   var PAGE_KEYS = ['has_more', 'max_time', 'min_time', 'cursor', 'next_cursor', 'offset', 'next_offset'];
-  function feedPage(j, src) {
+  function feedPage(j, src, rooms) {
     if (!isFeed(src) || !j || typeof j !== 'object') return;
     var info = {}, n = 0;
     var holders = [j.extra, j, (j.data && !Array.isArray(j.data)) ? j.data : null];
@@ -94,19 +132,29 @@
         if (info[k] === undefined && v !== undefined && v !== null && typeof v !== 'object') { info[k] = v; n++; }
       }
     }
-    if (n) { try { B.page(String(src), JSON.stringify(info)); } catch (e) {} }
+    info.__rooms = rooms | 0;
+    try { B.page(String(src), JSON.stringify(info)); } catch (e) {}
   }
 
-  function harvest(text, src) {
+  // Round 15 (S1 R1/R5): a search answer's HTTP status, TikTok's status_code and how many rooms it carried, for the log.
+  function searchStat(src, status, j, rooms) {
+    if (!isSearch(src)) return;
+    var sc = -1;
+    try { if (j && typeof j === 'object') sc = j.status_code !== undefined ? j.status_code : j.statusCode !== undefined ? j.statusCode : -1; } catch (e) {}
+    try { B.answerStat('search', String(src), status | 0, rooms | 0, Number(sc) | 0); } catch (e) {}
+  }
+
+  function harvest(text, src, status) {
     if (!text || typeof text !== 'string' || text.length < 20) return;
     var c = text.charAt(0);
     if (c !== '{' && c !== '[') return;
-    var feed = isFeed(src);
-    if (!feed && text.indexOf('stream_url') < 0 && text.indexOf('liveRoom') < 0 && text.indexOf('user_count') < 0) return;
+    var feed = isFeed(src), search = isSearch(src);
+    if (!feed && !search && text.indexOf('stream_url') < 0 && text.indexOf('liveRoom') < 0 && text.indexOf('user_count') < 0) return;
     var j;
     try { j = JSON.parse(text); } catch (e) { return; }
-    if (feed) feedPage(j, src);
-    harvestObj(j, src);
+    var n = harvestObj(j, src);
+    if (feed) feedPage(j, src, n);
+    if (search) searchStat(src, status, j, n);
   }
   window.__tlHarvest = harvest;
 
@@ -161,7 +209,7 @@
             var dk = dataKind(url);
             // Round 13b: the phone's own lookups (a live's details) answer the phone only: their rooms do not go into the
             // list of the page that happens to be open (a topic, the LIVE feed).
-            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); if (!mine) harvest(t, url); else if (own[url] && !dk) delete own[url]; }, function () {});
+            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); if (!mine) harvest(t, url, r.status); else if (own[url] && !dk) delete own[url]; }, function () {});
           } catch (e) {}
         }, function () {});
       }
@@ -180,10 +228,10 @@
           B.seen(String(x.__tlu));
           refusedCheck(x.__tlu, x.status);
           var dk = dataKind(x.__tlu);
-          if (x.responseType === '' || x.responseType === 'text') { if (dk) sendData(dk, x.__tlu, x.responseText); harvest(x.responseText, x.__tlu); }
+          if (x.responseType === '' || x.responseType === 'text') { if (dk) sendData(dk, x.__tlu, x.responseText); harvest(x.responseText, x.__tlu, x.status); }
           else if (x.responseType === 'json' && x.response) {
             if (dk) { try { sendData(dk, x.__tlu, JSON.stringify(x.response)); } catch (e) {} }
-            feedPage(x.response, x.__tlu); harvestObj(x.response, x.__tlu);
+            var hn = harvestObj(x.response, x.__tlu); feedPage(x.response, x.__tlu, hn); searchStat(x.__tlu, x.status, x.response, hn);
           }
         } catch (e) {}
       });
@@ -206,7 +254,7 @@
     try { B.wsStats(t); } catch (e) {}
   }
   // Round 11: the counters' 10-s timer starts with the first chat socket (it used to run on every page the phone opened).
-  function wsTick() { if (!ws.tick) ws.tick = setInterval(function () { wsSay(false); }, 10000); }
+  function wsTick() { if (!ws.tick) ws.tick = setInterval(function () { wsSay(false); wsKindsSay(); }, 10000); }
 
   function pb(buf) {                       // [field, wire, value] triples; value: a number or a byte view
     var out = [], i = 0, n = buf.length;
@@ -260,8 +308,27 @@
         if (m[j][0] === 1 && m[j][1] === 2) method = str(m[j][2]);
         else if (m[j][0] === 2 && m[j][1] === 2) body = m[j][2];
       }
+      if (method) wsCount(method);
       if (body && method === 'WebcastChatMessage') wsChat(body);
     }
+  }
+
+  // Round 15 (supplement N6): how many messages of each kind the live page's socket carries (names only), told to Java
+  // at most once a minute while it changes, so the log shows whether battle / co-host messages come at all.
+  var wsKinds = Object.create(null), wsKindsN = 0, wsKindsSaid = '', wsKindsAt = 0;
+  function wsCount(m) {
+    m = String(m).slice(0, 40);
+    if (wsKinds[m] === undefined) { if (wsKindsN >= 40) return; wsKinds[m] = 0; wsKindsN++; }
+    wsKinds[m]++;
+  }
+  function wsKindsSay() {
+    var now = Date.now();
+    if (now - wsKindsAt < 60000 || !wsKindsN) return;
+    var l = Object.keys(wsKinds).sort(function (a, b) { return wsKinds[b] - wsKinds[a]; }).slice(0, 12)
+      .map(function (k) { return k.replace(/^Webcast/, '') + ' ' + wsKinds[k]; }).join(', ');
+    if (l === wsKindsSaid) return;
+    wsKindsSaid = l; wsKindsAt = now;
+    try { if (B.wsKinds) B.wsKinds(String(location.pathname).slice(0, 60), l); } catch (e) {}
   }
 
   function wsFrame(u8) {
