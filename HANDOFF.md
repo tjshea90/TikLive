@@ -1,5 +1,9 @@
 # TikLive handoff (read this first)
 
+## ROUND 13 (Tj: use his TikTok account for Browse, learned picks only as a backup, 2026-12-20) - resume here
+Plan, evidence and work list: `docs/ROUND13_PLAN.md`. Branch `claude/tiklive-round13` from main 2ad954e (v1.0.28).
+Release = fast-forward main. Status: started (plan written). Next: the A items in the plan.
+
 ## ROUND 12 (AI Hub merged report: W1-W6 + F1-F33, 2026-12-20) - resume here
 Plan and rules: `docs/ROUND12_PLAN.md`. Work branch `claude/aihub-access-check-mvxn58` (from d6aaf96), merged into
 `claude/tiklive-round11`; release = fast-forward `main` to it (CI releases only from main pushes).
