@@ -1,7 +1,7 @@
 # TikLive handoff (read this first)
 
 ## ROUND 13b (Tj: about half the lives failed, "TikTok didn't send", "container" errors, "reconnecting", 2026-12-20) - resume here
-- Released with commit 35d468b (the next v1.0.x after v1.0.32). Branch claude/tiklive-round13. NOT yet checked on the devices.
+- Released as v1.0.36 (commit 35d468b, CI run 36 green). Branch claude/tiklive-round13. NOT yet checked on the devices.
 - Root cause, from Tj's two logs: (1) TikTok now refuses stream details to signed-out lookups (webcast room/info status_code
   4003110; api-live status 2 with no streams), and the live page's first room (SIGI_STATE) comes before room/enter brings
   the streams. (2) Streams whose codec TikTok doesn't name ("360p FLV", "main FLV") are H.265; Media3's FLV reader plays
