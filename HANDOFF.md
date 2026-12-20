@@ -1,6 +1,8 @@
 # TikLive handoff (read this first)
 
 ## ROUND 14 (AI Hub merged report: W1-W6 + F1-F30, 2026-12-20) - resume here
+- RELEASED v1.0.38 (CI run 38 green: unit tests, APK, package + key check) from 9002263 = claude/tiklive-round13 = main.
+  Next: Tj updates both devices (⚙ Update) and does the device checks below. Nothing was run on a device or against TikTok.
 Started from claude/tiklive-round13 d552a17 (v1.0.36 + 2). Work branch: claude/aihub-access-check-0nkbvg (same commit).
 Release: merge the work branch into claude/tiklive-round13, then fast-forward main to it (CI releases only on main pushes).
 Build here: `python3 ~/.aihub/maven/mvnproxy.py ensure` (relay script: see the AI Hub order), `local.properties` with
