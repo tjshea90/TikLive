@@ -74,6 +74,13 @@ final class BrowseView extends LinearLayout {
     static final long FAV_KEEP_MS = 10 * 60_000L;
     private int favLive;                          // live favorites at the top of the grid now (set by rebuild)
     private Taste taste;                          // round 12 F29: "For you" (set by the activity)
+    // Round 13: lives Tj's own TikTok account picked (◉ accounts he follows, ✦ his For You page) or the backup picked (✧),
+    // shown in "All" with "For you" and kept 10 minutes after they were last seen; each kind is replaced by its next list.
+    private final LinkedHashMap<String, Room> picks = new LinkedHashMap<>();
+    private final java.util.HashMap<String, Long> pickSeenAt = new java.util.HashMap<>();
+    static final long PICK_KEEP_MS = 10 * 60_000L;
+    private boolean accountSource;               // "For you" from the account (TikTok's order) or the backup (Taste)
+    private String sourceLine = "";              // which source Browse uses, said plainly (top line of the info)
     /** Round 12 F19: card colours made once (no float array and colour maths on every bind). */
     private static final int[] PALETTE = palette(12, 0.45f, 0.35f);
 
@@ -249,8 +256,9 @@ final class BrowseView extends LinearLayout {
     private static final String[] ORDER_TEXT = {
             "▼ Most viewers first",
             "▲ Fewest viewers first (smaller streamers)",
-            "◎ TikTok's own order (a signed-in phone gives your account's LIVE feed)",
-            "✦ For you: creators you watch most, and lives like theirs, first (learned on this tablet)"};
+            "◎ TikTok's own order (your account's LIVE feed when the phone is signed in)",
+            "✦ For you: your TikTok account first (◉ accounts you follow, ✦ your For You page, then TikTok's order for you); "
+                    + "TikLive's learned picks (✧) only when the account can't be used"};
 
     private void orderMenu() {
         int o = prefs.browseOrder();
@@ -372,6 +380,75 @@ final class BrowseView extends LinearLayout {
 
     void setTaste(Taste t) { taste = t; }
 
+    /** Round 13: which source "For you" uses ({@code account}: the account leads in TikTok's order) and the line saying so. */
+    void setSource(boolean account, String line) {
+        String l = line == null ? "" : line;
+        if (account == accountSource && l.equals(sourceLine)) return;
+        accountSource = account;
+        sourceLine = l;
+        rebuild();
+    }
+
+    boolean accountSource() { return accountSource; }
+    String sourceLine() { return sourceLine; }
+
+    /**
+     * Round 13: the lives of one pick kind ({@link Room#PICK_FOLLOWING}, PICK_FYP, PICK_BACKUP), replacing that kind's
+     * earlier ones; any older than {@link #PICK_KEEP_MS} go too.
+     */
+    void mergePicks(List<Room> rooms, int kind, long now) {
+        java.util.HashSet<String> keep = new java.util.HashSet<>();
+        for (Room r : rooms) {
+            if (r == null || r.user.isEmpty() || !r.isLive()) continue;
+            r.pick = kind;
+            String k = PlayerActivity.keyOf(r);
+            keep.add(k);
+            picks.put(k, r);
+            pickSeenAt.put(k, now);
+        }
+        java.util.Iterator<java.util.Map.Entry<String, Room>> it = picks.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<String, Room> e = it.next();
+            Long at = pickSeenAt.get(e.getKey());
+            if ((e.getValue().pick == kind && !keep.contains(e.getKey())) || at == null || now - at > PICK_KEEP_MS) {
+                pickSeenAt.remove(e.getKey());
+                it.remove();
+            }
+        }
+        rebuild();
+    }
+
+    /** Round 13: drops one pick kind (another source took over). No redraw when there were none. */
+    void clearPicks(int kind) {
+        boolean any = false;
+        java.util.Iterator<java.util.Map.Entry<String, Room>> it = picks.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<String, Room> e = it.next();
+            if (e.getValue().pick == kind) { pickSeenAt.remove(e.getKey()); it.remove(); any = true; }
+        }
+        if (any) rebuild();
+    }
+
+    /** How many lives of a pick kind are held (for the log). */
+    int pickCount(int kind) {
+        int n = 0;
+        for (Room r : picks.values()) if (r.pick == kind) n++;
+        return n;
+    }
+
+    /** The live favorites' titles the grid knows (the backup learns their words). */
+    List<String> favoriteTitles() {
+        List<String> out = new ArrayList<>();
+        for (Room r : favRooms.values()) out.add(r.title + " " + r.nick);
+        return out;
+    }
+
+    /** Why the account recommends a live: the held pick for its key, else what the phone said on it. */
+    private int pickOf(Room r) {
+        Room p = picks.isEmpty() ? null : picks.get(PlayerActivity.keyOf(r));
+        return p != null ? p.pick : r.pick;
+    }
+
     /**
      * Round 12 F26: live favorites the phone checked one by one. They show in "All" when the feed has not brought them
      * (with the ★ and at the top), and are kept 10 minutes after they were last seen live. Never part of the paging.
@@ -487,6 +564,12 @@ final class BrowseView extends LinearLayout {
         List<Room> rooms = new ArrayList<>(all.values());
         if (Topics.ALL.equals(prefs.browseTopic())) {                   // F26: checked favorites the feed lacks
             for (java.util.Map.Entry<String, Room> e : favRooms.entrySet()) if (!all.containsKey(e.getKey())) rooms.add(e.getValue());
+            // Round 13: "For you" adds the account's (or the backup's) picks the feed has not brought.
+            if (prefs.browseOrder() == Prefs.ORDER_FORYOU) {
+                for (java.util.Map.Entry<String, Room> e : picks.entrySet()) {
+                    if (!all.containsKey(e.getKey()) && !favRooms.containsKey(e.getKey())) rooms.add(e.getValue());
+                }
+            }
         }
         for (Room r : rooms) {
             if (!r.isLive()) continue;                       // ended lives are not "hidden by the filter"
@@ -545,13 +628,21 @@ final class BrowseView extends LinearLayout {
         switch (order) {
             case Prefs.ORDER_FEWEST: Collections.sort(l, Room.BY_FEWEST); break;
             case Prefs.ORDER_TIKTOK: break;                              // as the phone handed them over
-            case Prefs.ORDER_FORYOU:
-                if (taste != null && !taste.isEmpty()) {
+            case Prefs.ORDER_FORYOU: {
+                // Round 13: the account leads (TikTok's own order is its algorithm's: kept as it came); only the backup
+                // re-ranks with what TikLive learned. Then, stable: ◉ followed, ✦ For You page, ✧ backup picks, the rest.
+                if (!accountSource && taste != null && !taste.isEmpty()) {
                     List<String> favTitles = new ArrayList<>();
                     for (Room r : favRooms.values()) favTitles.add(r.title);
                     taste.sort(l, taste.topWords(5, favTitles));
                 }
+                if (l.size() > 1) {
+                    java.util.IdentityHashMap<Room, Integer> rk = new java.util.IdentityHashMap<>();
+                    for (Room r : l) rk.put(r, Reco.rank(pickOf(r), r.follow));
+                    Collections.sort(l, (a, b) -> Integer.compare(rk.get(a), rk.get(b)));
+                }
                 break;
+            }
             default: Collections.sort(l, Room.BY_VIEWERS);
         }
     }
@@ -565,7 +656,8 @@ final class BrowseView extends LinearLayout {
      */
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
-        info.setText(infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive));
+        String src = Topics.ALL.equals(prefs.browseTopic()) && !sourceLine.isEmpty() ? sourceLine + "\n" : "";
+        info.setText(src + infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive));
     }
 
     /** The phone is still looking for lives (Browse "All"): the count line says so. */
@@ -617,6 +709,11 @@ final class BrowseView extends LinearLayout {
         if (note != null && !note.isEmpty() && shownN > 0) t += "\n" + note;
         return t;
     }
+
+    /** Round 13: the corner mark of a pick, by {@link Reco#rank}. */
+    static final String[] PICK_GLYPH = {"◉", "✦", "✧"};
+    private static final int[] PICK_COLOR = {0xFF4FC3F7, 0xFFCE93D8, 0xFFB0BEC5};
+    private static final String[] PICK_SAYS = {"An account you follow", "From your For You page", "Picked by TikLive"};
 
     // ---------------------------------------------------------------- one card
 
@@ -676,7 +773,17 @@ final class BrowseView extends LinearLayout {
         void bind(Room r) {
             String who = !r.user.isEmpty() ? r.user : r.nick;
             art.setBackgroundColor(PALETTE[(who.hashCode() & 0x7fffffff) % PALETTE.length]);
-            star.setVisibility(isFav(r) ? View.VISIBLE : View.GONE);     // set on every bind: cards are reused
+            // Set on every bind (cards are reused). ★ a favorite; round 13: ◉ an account Tj follows, ✦ his For You page,
+            // ✧ the backup's pick.
+            if (isFav(r)) {
+                star.setText("★"); star.setTextColor(0xFFFFD54F); star.setContentDescription("Favorite"); star.setVisibility(View.VISIBLE);
+            } else {
+                int rank = Reco.rank(pickOf(r), r.follow);
+                if (rank < 3) {
+                    star.setText(PICK_GLYPH[rank]); star.setTextColor(PICK_COLOR[rank]); star.setContentDescription(PICK_SAYS[rank]);
+                    star.setVisibility(View.VISIBLE);
+                } else star.setVisibility(View.GONE);
+            }
             letter.setText(who.isEmpty() ? "?" : who.substring(0, 1).toUpperCase(Locale.ROOT));
             name.setText(r.nick.isEmpty() ? "@" + r.user : r.nick);
             int mark = markFor(r);

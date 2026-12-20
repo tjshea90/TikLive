@@ -830,6 +830,9 @@ public final class PlayerActivity extends Activity {
             @Override public void onIsPlayingChanged(boolean p) {
                 keepAwake(p);
                 if (p) watchStart(room); else watchStop();      // round 12 F29: watch time for "For you"
+                // Round 13: and TikTok learns it too (the phone keeps the live open, signed in).
+                main.removeCallbacks(watchPing);
+                if (p) main.postDelayed(watchPing, 10_000);
             }
             @Override public void onPlayWhenReadyChanged(boolean play, int reason) {
                 // Headphones pulled out, or another app took the sound for good: say so, and a tap on the video plays
@@ -1412,6 +1415,8 @@ public final class PlayerActivity extends Activity {
                 @Override public void onFavorites() { showFavorites(); }
             });
             browse.setTaste(taste());
+            // Round 13 (Tj: use his TikTok account's recommendations as much as possible): "For you" once, then his choice.
+            if (prefs.round13ForYouOnce()) Diag.log("Browse order set to For you (round 13, once)");
             root.addView(browse, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         browseOpen = true;
@@ -1587,7 +1592,7 @@ public final class PlayerActivity extends Activity {
         browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
         // The phone's reason for an empty list, where a topic's lives came from, then (All) its count, still looking, kept.
-        final String[] meta = {"", "", "", "", "", ""};
+        final String[] meta = {"", "", "", "", "", "", "", "", ""};
         final String extra = !all || !fresh ? "" : "kept".equals(how) ? "&kept=1" : "quick".equals(how) ? "&quick=1" : "";
         if (showSavedFirst(fresh, attempt, browse.isEmpty(), how)) paintSavedList(topic, gen);
         // Round 12 F23: TikTok's order and "For you" ask the phone for TikTok's own order (sort 0, no re-ranking there).
@@ -1669,11 +1674,9 @@ public final class PlayerActivity extends Activity {
                 if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + "." + reason + " Tap All for every live.";
                 if (fresh && all) none = "No lives right now." + reason;
                 if (fresh || !g.isEmpty()) browse.setNote(g.isEmpty() ? "" : viaNote(meta[1], Topics.label(topic)));
-                // Round 12 F27: say whether these are the account's own LIVE feed or TikTok's general one.
-                if (all && fresh && !g.isEmpty()) {
-                    String sn = signedNote(meta[5], order);
-                    if (!sn.isEmpty()) browse.setNote(sn);
-                }
+                // Round 13 (was round 12 F27's note): which source Browse uses, said on its own line, and the account's (or
+                // the backup's) picks asked for "For you". A "kept" list says nothing new about the phone's account.
+                if (all && fresh && !"kept".equals(meta[4])) applySource(meta, g.size(), order);
                 browse.setLoading(false, g.isEmpty() ? none : "");
                 // Round 12 F26: live favorites the feed may lack, after a fresh "All" list (at most once a minute).
                 if (all && fresh && !g.isEmpty()) loadFavoriteLives();
@@ -1688,6 +1691,159 @@ public final class PlayerActivity extends Activity {
             });
         });
     }
+
+    // ---------------------------------------------------------------- round 13: Tj's TikTok account first, backup picks second
+
+    private String phoneSigned = "";            // the phone's last "1" / "0" ("" not heard yet): /watch is not asked on "0"
+    private int lastSource;                     // the last source logged (Reco.SRC_*), so the log says each change once
+    private long acctPicksAt = -10 * 60_000L, fypAskAt = -10 * 60_000L, backupAt = -10 * 60_000L;
+    private boolean acctPicksBusy, backupBusy;
+    private String backupTopic = "";
+    static final long ACCOUNT_PICKS_MS = 60_000L, FYP_ASK_MS = 10 * 60_000L, BACKUP_PICKS_MS = 10 * 60_000L;
+
+    /**
+     * After a fresh Browse "All" list: decides the source (Reco.source: the account whenever it can be used), puts the line
+     * that says so on Browse, and for "For you" asks the account's picks (followed lives, the For You page) or, only when the
+     * account can't be used, the backup's picks.
+     */
+    private void applySource(String[] meta, int lives, int order) {
+        if (browse == null) return;
+        if (!meta[5].isEmpty()) phoneSigned = meta[5];
+        boolean check = "1".equals(meta[8]);
+        int src = Reco.source(meta[5], meta[6], check, lives);
+        String why = Reco.backupWhy(meta[5], meta[6], check, lives);
+        String line = order == Prefs.ORDER_FORYOU ? Reco.sourceLine(src, meta[7], why) : otherOrderLine(src, meta[7], why, order);
+        browse.setSource(order == Prefs.ORDER_FORYOU && src == Reco.SRC_ACCOUNT, line);
+        if (src != lastSource) {
+            lastSource = src;
+            Diag.log("browse source: " + (src == Reco.SRC_ACCOUNT ? "your TikTok account" + (meta[7].isEmpty() ? "" : " @" + meta[7]) : "backup (" + why + ")")
+                    + ", account state " + (meta[6].isEmpty() ? "?" : meta[6]));
+        }
+        if (order != Prefs.ORDER_FORYOU) return;
+        if (src == Reco.SRC_ACCOUNT) {
+            browse.clearPicks(Room.PICK_BACKUP);
+            loadAccountPicks();
+        } else {
+            browse.clearPicks(Room.PICK_FOLLOWING);
+            browse.clearPicks(Room.PICK_FYP);
+            loadBackupPicks();
+        }
+    }
+
+    /** The source line for the orders other than "For you" (the same lives, ranked by viewers or as TikTok gave them). Pure. */
+    static String otherOrderLine(int src, String name, String why, int order) {
+        String n = Reco.cleanName(name).isEmpty() ? "" : " @" + Reco.cleanName(name);
+        if (src == Reco.SRC_ACCOUNT) {
+            return "Source: your TikTok account" + n + "'s LIVE feed, " + (order == Prefs.ORDER_TIKTOK ? "in TikTok's order"
+                    : order == Prefs.ORDER_FEWEST ? "fewest viewers first" : "most viewers first") + ". ✦ For you puts your follows and For You page first.";
+        }
+        return "Source: TikTok's general lives, because " + (why == null || why.isEmpty() ? "the account could not be used" : why) + ".";
+    }
+
+    /**
+     * The account's picks for "For you": the live accounts Tj follows (each minute at most) and the lives his For You page
+     * points at (each 10 minutes at most; the phone keeps its last reading for that long too). Its own thread: the For You
+     * page can take the phone half a minute, and the two shared workers serve the grid and the chat.
+     */
+    private void loadAccountPicks() {
+        long now = SystemClock.elapsedRealtime();
+        if (acctPicksBusy || now - acctPicksAt < ACCOUNT_PICKS_MS || browse == null) return;
+        acctPicksAt = now;
+        acctPicksBusy = true;
+        final boolean askFyp = now - fypAskAt >= FYP_ASK_MS;
+        if (askFyp) fypAskAt = now;
+        final String qs = "&quality=" + prefs.quality();
+        new Thread(() -> {
+            List<Room> fol = null, fy = null;
+            String fyWhy = "";
+            try { fol = link.rooms("/following?n=60" + qs, 40000); }
+            catch (Exception e) { Diag.log("account picks: following: " + e.getMessage()); }
+            if (askFyp && !destroyed) {
+                String[] fm = {"", ""};
+                try { fy = link.rooms("/foryoupage?n=40" + qs, 50000, fm); fyWhy = fm[0]; }
+                catch (Exception e) { fyWhy = e.getMessage(); Diag.log("account picks: for you page: " + fyWhy); }
+            }
+            final List<Room> f1 = fol, f2 = fy;
+            final String w = fyWhy;
+            main.post(() -> {
+                acctPicksBusy = false;
+                if (destroyed || browse == null) return;
+                if (prefs.browseOrder() != Prefs.ORDER_FORYOU || !browse.accountSource()) return;    // the source changed meanwhile
+                long t = SystemClock.elapsedRealtime();
+                if (f1 != null) {
+                    List<Room> mine = new ArrayList<>();
+                    for (Room r : f1) if (r.pick == Room.PICK_FOLLOWING || r.follow > 0) mine.add(r);    // not the favorites (★)
+                    browse.mergePicks(mine, Room.PICK_FOLLOWING, t);
+                }
+                if (f2 != null) browse.mergePicks(f2, Room.PICK_FYP, t);
+                Diag.log("account picks: " + browse.pickCount(Room.PICK_FOLLOWING) + " followed live, " + browse.pickCount(Room.PICK_FYP)
+                        + " from the For You page" + (f2 != null && f2.isEmpty() && !w.isEmpty() ? " (" + w + ")" : ""));
+            });
+        }, "account-picks").start();
+    }
+
+    /**
+     * The backup's picks for "For you" (only when the account can't be used): one TikTok LIVE search per word TikLive
+     * learned from the creators Tj watched longest and his favorites (at most 4, "p:" topic), at most every 10 minutes.
+     */
+    private void loadBackupPicks() {
+        if (browse == null) return;
+        final String id = Reco.picksTopic(taste().searchWords(Reco.MAX_PICK_WORDS, browse.favoriteTitles()));
+        long now = SystemClock.elapsedRealtime();
+        if (id == null) { Diag.log("backup picks: nothing learned yet (watch a few lives or add favorites)"); return; }
+        if (backupBusy || (id.equals(backupTopic) && now - backupAt < BACKUP_PICKS_MS)) return;
+        backupBusy = true;
+        backupAt = now;
+        backupTopic = id;
+        final String qs = "&quality=" + prefs.quality();
+        new Thread(() -> {
+            List<Room> got = null;
+            try { got = link.rooms("/topic?t=" + Uri.encode(id) + "&from=0&n=40&sort=0" + qs, 45000); }
+            catch (Exception e) { Diag.log("backup picks: " + e.getMessage()); }
+            final List<Room> g = got;
+            main.post(() -> {
+                backupBusy = false;
+                if (g == null || destroyed || browse == null) return;
+                if (prefs.browseOrder() != Prefs.ORDER_FORYOU || browse.accountSource()) return;     // the account is back
+                browse.mergePicks(g, Room.PICK_BACKUP, SystemClock.elapsedRealtime());
+                Diag.log("backup picks: " + g.size() + " lives for " + id);
+            });
+        }, "backup-picks").start();
+    }
+
+    /**
+     * Let TikTok learn what Tj watches: while a live plays, the phone keeps that creator's live page open in its signed-in
+     * page (video off), as the chat does. Only when the chat is not already doing it, the setting is on and the phone is not
+     * known to be signed out; once 10 s into the live, then each minute while it plays.
+     */
+    private final Runnable watchPing = new Runnable() {
+        @Override public void run() {
+            if (destroyed || !started || watchSince == 0 || room == null || room.user.isEmpty() || browseOpen) return;
+            main.postDelayed(this, 60_000);
+            if (!prefs.learnOnTikTok() || "0".equals(phoneSigned)) return;
+            if (prefs.showChat() && !chatHidden && room.user.equalsIgnoreCase(chatUser)) return;   // the chat keeps the page open
+            final String user = room.user;
+            new Thread(() -> {
+                try {
+                    JSONObject o = link.get("/watch?u=" + Uri.encode(user), 20000);
+                    String st = o.optString("state", "");
+                    if ("not-signed-in".equals(st)) phoneSigned = "0";
+                    if (!st.equals(lastWatchState)) { lastWatchState = st; Diag.log("let TikTok learn: @" + user + " " + st); }
+                } catch (Exception e) { /* an older phone or no link: nothing to learn this minute */ }
+            }, "watch").start();
+        }
+    };
+    private volatile String lastWatchState = "";
+
+    /** Round 13: a favorite added: TikLive's backup learns it at once (the live's words when it is in view). */
+    private void learnFavorite(String user) {
+        Room r = room != null && user.equalsIgnoreCase(room.user) ? room : null;
+        if (r == null && browse != null) for (Room x : browse.shownRooms()) if (user.equalsIgnoreCase(x.user)) { r = x; break; }
+        taste().favorite(user, r == null ? "" : r.title + " " + r.nick);
+        tasteDirty = true;
+    }
+
+    private final java.util.HashSet<String> favWordsLearned = new java.util.HashSet<>();
 
     /** Round 12 F23: the phone's order for a Browse order (1 most, 2 fewest, 0 as TikTok served them). Pure. */
     static int phoneSort(int order) {
@@ -1754,7 +1910,12 @@ public final class PlayerActivity extends Activity {
                 for (String u : win) checked.add(u.toLowerCase(Locale.ROOT));
                 browse.mergeFavorites(g, checked, SystemClock.elapsedRealtime());
                 int live = 0;
-                for (Room r : g) if (r.isLive()) live++;
+                for (Room r : g) {
+                    if (!r.isLive()) continue;
+                    live++;
+                    // Round 13: a live favorite teaches the backup (credit once, and what it streams about; once per run per favorite).
+                    if (!r.user.isEmpty() && favWordsLearned.add(r.user.toLowerCase(Locale.ROOT))) { taste().favorite(r.user, r.title + " " + r.nick); tasteDirty = true; }
+                }
                 Diag.log("favorites live: " + live + " of " + win.size() + " checked" + (gen != browseGen ? " (grid reloaded meanwhile)" : ""));
             });
         });
@@ -2456,8 +2617,9 @@ public final class PlayerActivity extends Activity {
         col.addView(chatText);
         Button qr = Ui.button(this, "Sign in with the TikTok app (code shown here)", false);
         col.addView(qr, topGap(8));
-        col.addView(Ui.text(this, "Signs in TikLive's page on the phone (for sending chat): scan the code with TikTok on the phone. "
-                + "This tablet never signs in.", 12, 0xFF999999));
+        col.addView(Ui.text(this, "Signs in TikLive's page on the phone: Browse ✦ For you then uses your TikTok account (For You, "
+                + "the accounts you follow, TikTok's LIVE feed for you), and chat can be sent. Scan the code with TikTok on the phone, "
+                + "or on the phone open TikLive › Sign in to TikTok. This tablet never signs in.", 12, 0xFF999999));
 
         col.addView(heading("PICTURE", true));
         if (!lastStreamText.isEmpty()) col.addView(Ui.text(this, "Last live: " + lastStreamText, 13, 0xFFBBBBBB));
@@ -2537,6 +2699,11 @@ public final class PlayerActivity extends Activity {
             prefs.setShowChat(on);
             if (on) startChat(); else stopChat();
         }));
+        col.addView(check("Let TikTok learn what I watch: while a live plays, the phone keeps it open in its signed-in TikTok page "
+                + "(video off), so your account's recommendations improve", prefs.learnOnTikTok(), on -> {
+            prefs.setLearnOnTikTok(on);
+            if (!on) main.removeCallbacks(watchPing);
+        }));
         col.addView(check("Also follow on TikTok when I add a favorite (and unfollow when I remove one TikLive followed). "
                 + "Needs the phone signed in and locked to this tablet.", prefs.followOnFavorite(), prefs::setFollowOnFavorite));
         col.addView(check("Let me send chat (needs the phone signed in to TikTok and locked to this tablet)", prefs.sendChat(), on -> {
@@ -2544,12 +2711,12 @@ public final class PlayerActivity extends Activity {
             chatBtn.setVisibility(on ? View.VISIBLE : View.GONE);
         }));
         // Round 12 F29: what the "For you" order learned (watch time per creator, a few words), kept on this tablet only.
-        Button forget = Ui.button(this, "Clear what TikLive learned for “For you” (" + taste().size() + " creators)", false);
+        Button forget = Ui.button(this, "Clear what TikLive learned for its backup picks (" + taste().size() + " creators)", false);
         forget.setOnClickListener(v -> {
             taste().clear();
             prefs.setTaste("");
             tasteDirty = false;
-            forget.setText("Clear what TikLive learned for “For you” (0 creators)");
+            forget.setText("Clear what TikLive learned for its backup picks (0 creators)");
             if (browse != null) browse.rebuild();
             toast("Forgotten.");
         });
@@ -2776,8 +2943,7 @@ public final class PlayerActivity extends Activity {
                         + ("asleep".equals(st) ? "\nResting: it wakes when TikLive asks for lives."
                             : "signin".equals(st) ? "\nSign-in open on the phone: lists wait until you press Done there."
                             : "awake".equals(st) ? "\nAwake." : "")
-                        + (o.has("signedIn") ? (o.optBoolean("signedIn") ? "\nSigned in to TikTok on the phone (chat can be sent)."
-                                : "\nNot signed in to TikTok on the phone (reading chat still works; sending needs it).") : "")
+                        + (o.has("signedIn") ? "\n" + phoneAccountText(o.optBoolean("signedIn"), o.optString("acct", ""), o.optString("account", "")) : "")
                         + (o.optBoolean("check") ? "\nTikTok wants a check: open TikLive on the phone." : "")
                         + (!o.optBoolean("locked") ? "\nThe phone is not locked: any device on the network can use it, and sending chat"
                                 + " or the sign-in code need the lock (on the phone press Lock the helper to my tablet)."
@@ -2792,6 +2958,14 @@ public final class PlayerActivity extends Activity {
             final String text = r;
             main.post(() -> out.setText(text));
         }, "phone-test").start();
+    }
+
+    /** Round 13: the Settings line about the phone's TikTok account (what Browse uses). Pure. */
+    static String phoneAccountText(boolean signed, String acct, String name) {
+        if (!signed) return "Not signed in to TikTok on the phone: Browse uses TikLive's backup picks (reading chat still works).";
+        if (Reco.EXPIRED.equals(acct)) return "The phone's TikTok sign-in has expired: sign in again (below, or on the phone) so Browse uses your account.";
+        String n = Reco.cleanName(name);
+        return "Signed in to TikTok on the phone" + (n.isEmpty() ? "" : " as @" + n) + ": Browse ✦ For you uses your account, and chat can be sent.";
     }
 
     /** The phone's own figures from /ping (newer phones): its memory, threads, rest time and battery setting. */
@@ -2968,6 +3142,7 @@ public final class PlayerActivity extends Activity {
      */
     private void favoriteChanged(String user, boolean added) {
         final String u = Prefs.cleanUser(user);
+        if (!u.isEmpty() && added) learnFavorite(u);         // round 13: the backup learns from favorites
         if (u.isEmpty() || !prefs.followOnFavorite()) return;
         if (!added && !prefs.followedByApp(u)) return;      // followed by hand (or never): left as it is
         toast(added ? "Following @" + u + " on TikTok…" : "Unfollowing @" + u + " on TikTok…");

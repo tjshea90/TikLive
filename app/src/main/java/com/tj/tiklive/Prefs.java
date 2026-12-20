@@ -280,6 +280,21 @@ public final class Prefs {
         p.edit().putInt("browseOrder", o).putBoolean("browseFewest", o == ORDER_FEWEST).apply();
     }
 
+    /**
+     * Round 13 (Tj: use his TikTok account's recommendations as much as possible): Browse switches to "For you" once,
+     * on the first start of this version (he can pick another order afterwards; it is not switched again).
+     * Returns whether it switched now.
+     */
+    public boolean round13ForYouOnce() {
+        if (p.getBoolean("r13ForYou", false)) return false;
+        p.edit().putInt("browseOrder", ORDER_FORYOU).putBoolean("browseFewest", false).putBoolean("r13ForYou", true).apply();
+        return true;
+    }
+
+    /** Round 13, on by default: while a live plays, the phone keeps that live open in its signed-in page so TikTok learns. */
+    public boolean learnOnTikTok() { return p.getBoolean("learnOnTikTok", true); }
+    public void setLearnOnTikTok(boolean on) { p.edit().putBoolean("learnOnTikTok", on).apply(); }
+
     /** Round 12 F29: what TikLive learned for "For you" (Taste.save), "" when nothing. */
     public String taste() { return p.getString("taste", ""); }
     public void setTaste(String s) { p.edit().putString("taste", s == null ? "" : s).apply(); }

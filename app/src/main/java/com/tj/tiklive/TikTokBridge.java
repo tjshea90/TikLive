@@ -2707,8 +2707,11 @@ public final class TikTokBridge {
             return Reco.OUT;
         }
         long now = SystemClock.elapsedRealtime();
+        // A reading (the page's or TikTok's answer) from the last 15 minutes is enough, and TikTok is asked at most every 15
+        // minutes; a page that showed nobody signed in brings the next ask forward (to a minute after the last one).
         boolean fresh = acctAt >= 0 && now - acctAt < ACCOUNT_FRESH_MS && !Reco.UNKNOWN.equals(acctRead);
-        if ((fresh && !acctPageNone) || (acctAskedAt >= 0 && now - acctAskedAt < ACCOUNT_ASK_GAP_MS)) return accountState();
+        long gap = acctPageNone ? ACCOUNT_ASK_GAP_MS : ACCOUNT_FRESH_MS;
+        if ((fresh && !acctPageNone) || (acctAskedAt >= 0 && now - acctAskedAt < gap)) return accountState();
         if (backoffActive() || captcha || manualBusy() || ms < 1500) return accountState();
         acctAskedAt = now;
         if (!ensurePage(Math.min(ms, 10_000))) return accountState();

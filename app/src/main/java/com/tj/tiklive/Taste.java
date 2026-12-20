@@ -13,9 +13,9 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Round 12 F29 (wish 5): TikLive's own "For you" order, learned on the tablet only. TikTok's own recommendations for the
- * account are not reachable (the app's list is signed and bound to the device); this is the fallback the owner asked
- * for: lives of creators the owner watched most, and lives whose title or name shares words with them, come first.
+ * Round 12 F29 (wish 5): TikLive's own "For you" order, learned on the tablet only. Round 13: it is only the BACKUP,
+ * used when Tj's TikTok account can't drive Browse (not signed in, sign-in expired, a check, an empty feed); signed in,
+ * TikTok's own order and the account's picks lead. It is the fallback the owner asked for: lives of creators the owner watched most, and lives whose title or name shares words with them, come first.
  * It learns watch seconds per creator (counted only while a live plays) and up to 3 words of that live, after 20 s on it.
  * At most {@link #MAX} creators (about 20 KB in Prefs), written once per stop / at most once per 5 minutes. Pure: no
  * Android, so it is unit-tested. Not thread-safe (main thread only).
@@ -81,7 +81,8 @@ final class Taste {
      */
     void add(String user, long seconds, long thisLiveSeconds, String text) {
         String u = clean(user);
-        if (u.isEmpty() || seconds <= 0) return;
+        if (u.isEmpty() || seconds < 0) return;
+        if (seconds == 0 && !map.containsKey(u)) return;         // words alone never start an entry (it needs seconds)
         Entry e = map.remove(u);
         if (e == null) e = new Entry();
         e.seconds = Math.min(10_000_000L, e.seconds + seconds);
@@ -94,6 +95,40 @@ final class Taste {
         }
         map.put(u, e);
         while (map.size() > MAX) map.remove(map.keySet().iterator().next());
+    }
+
+    /** Round 13: what one favorite counts for: as much as 5 watched minutes (one step of {@link #score}). */
+    static final int FAVORITE_S = 300;
+
+    /**
+     * Round 13 (Tj: learn from "the accounts I add to favorites"): a creator added to the favorites counts as at least
+     * {@link #FAVORITE_S} watched seconds, and the words of their live (when known) are learned at once.
+     */
+    void favorite(String user, String text) {
+        long have = seconds(user);
+        add(user, Math.max(0, FAVORITE_S - have), WORDS_AFTER_S, text);     // 0: already counted, words only
+    }
+
+    /** Round 13: a creator TikLive already knows: the words of this live are learned too (no seconds added). */
+    void learnWords(String user, String text) {
+        if (seconds(user) > 0) add(user, 0, WORDS_AFTER_S, text);       // never starts an entry (favorite() does that)
+    }
+
+    /**
+     * Round 13: the backup's search words, best first: each word weighs the watched seconds of the creators it came from;
+     * {@code extra} texts (the live favorites' titles) come after them. At most {@code n}.
+     */
+    List<String> searchWords(int n, Collection<String> extra) {
+        Map<String, Long> w = new HashMap<>();
+        for (Map.Entry<String, Entry> m : map.entrySet()) {
+            for (String word : m.getValue().words.keySet()) w.merge(word, m.getValue().seconds, Long::sum);
+        }
+        List<Map.Entry<String, Long>> l = new ArrayList<>(w.entrySet());
+        Collections.sort(l, (a, b) -> b.getValue() != a.getValue().longValue() ? Long.compare(b.getValue(), a.getValue()) : a.getKey().compareTo(b.getKey()));
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, Long> e : l) { if (out.size() >= n) break; out.add(e.getKey()); }
+        if (extra != null) for (String t : extra) for (String word : words(t)) { if (out.size() >= n) break; if (!out.contains(word)) out.add(word); }
+        return out;
     }
 
     private static String clean(String user) {

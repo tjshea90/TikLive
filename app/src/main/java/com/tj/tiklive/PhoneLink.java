@@ -273,6 +273,13 @@ public final class PhoneLink {
         }
         // Round 12 F27: "1" / "0" when the phone says whether it is signed in to TikTok ("" from an older phone).
         if (meta != null && meta.length >= 6) meta[5] = o.has("signedIn") ? (o.optBoolean("signedIn") ? "1" : "0") : "";
+        // Round 13: the phone's account state (Reco.IN / OUT / EXPIRED / UNKNOWN, "" an older phone), the signed-in handle,
+        // and whether TikTok shows a check on the phone ("1").
+        if (meta != null && meta.length >= 9) {
+            meta[6] = o.optString("acct", "");
+            meta[7] = Reco.cleanName(o.optString("account", ""));
+            meta[8] = o.optBoolean("check") ? "1" : "";
+        }
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         JSONArray a = o.optJSONArray("rooms");
         List<Room> out = new ArrayList<>();
