@@ -1,8 +1,22 @@
 # TikLive handoff (read this first)
 
 ## ROUND 13 (Tj: use his TikTok account for Browse, learned picks only as a backup, 2026-12-20) - resume here
-Plan, evidence and work list: `docs/ROUND13_PLAN.md`. Branch `claude/tiklive-round13` from main 2ad954e (v1.0.28).
-Release = fast-forward main. Status: started (plan written). Next: the A items in the plan.
+Plan, evidence, review and verdicts: `docs/ROUND13_PLAN.md`. Branch `claude/tiklive-round13` from main 2ad954e (v1.0.28),
+released by fast-forwarding main ("Round 13: release"). Done by the tj outlook account's thread. Signing key/package unchanged.
+- [x] Phone: account check (page app-context user + passport/web/account/info; in/expired/out/unknown, @name in /ping and
+      /feed), /foryoupage (tiktok.com/foryou signed in, item_list authors with roomId, plain room lookups, pick=2, 10-min cache,
+      force=1, gives the page up to a live's chat or /watch, LIVE page reopened after), /watch (keeps the playing creator's live
+      page open, signed in, video off), Room.pick "pk", followed lives pick=1, "p:" backup topic (copies marked pick=3),
+      /following?nopage=1, fresh-first TikTok order, phone screen + sign-in wording, account marks dropped on sign-out/in.
+- [x] Tablet: Browse order switched to ✦ For you once; For you = account (◉ follows, ✦ For You page, TikTok's order) whenever
+      the phone is signed in and fine; backup (Taste order + ✧ searches of learned words, favorites counted) only when not
+      signed in / expired / check / empty; source line on top of Browse; ⚙ "Let TikTok learn what I watch" (on); account lines.
+- [x] Round13Test (pure rules), independent review (H1, M1-M6, lows: all checked, fixed except two harmless lows), CI green.
+Log lines to read after Tj uses it: `account:` (page / TikTok's account check), `browse source:`, `account picks:`,
+`for you page: N videos read, M creators said live, K lives found`, `backup picks:`, `let TikTok learn: @x watching`,
+`Browse order set to For you`. If `for you page` reads 0 videos every time, the FYP answer names differ (look at the phone's
+"seen" list in /diag for recommend/item_list); if `account:` never says signed in while the cookie is there, the
+app-context / passport names differ (Browse still uses the account: unknown counts as signed in).
 
 ## ROUND 12 (AI Hub merged report: W1-W6 + F1-F33, 2026-12-20) - resume here
 Plan and rules: `docs/ROUND12_PLAN.md`. Work branch `claude/aihub-access-check-mvxn58` (from d6aaf96), merged into
