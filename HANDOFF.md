@@ -21,7 +21,7 @@ Plan (merged order): A measure -> B find more -> C rank better -> D detect and s
       (skip-above, C1/C2; Events.Sources, Prefs srcStats) and an event file taste-events.tsv (N8); its summary is in the
       tablet's Show log. Files: Discover.java, Events.java (new), bridge.js, TikTokBridge, Room, HelperService (/diag),
       MainActivity (log), PlayerActivity, Prefs; tests Round15MeasureTest.
-- [ ] A released  - [ ] B  - [ ] C  - [ ] D  - [ ] audit + fixes released
+- [x] A released by the "Round 15 A: release" commit on main (CI run after 40; see GitHub releases)  - [ ] B  - [ ] C  - [ ] D  - [ ] audit + fixes released
 Next step: see the newest unticked box; details of B-D are in the studies' merged order (supplement section 3).
 
 ## ROUND 14 (AI Hub merged report: W1-W6 + F1-F30, 2026-12-20) - resume here
