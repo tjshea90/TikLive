@@ -117,6 +117,7 @@ public final class PlayerActivity extends Activity {
     private long sourceAt;                  // when the current source started (for the first-frame time in the log)
     private int rebuffers;                  // stalls after the first frame on this live (logged when it changes)
     private final java.util.ArrayDeque<Long> stallTimes = new java.util.ArrayDeque<>();   // stalls in the last 45 s (step down at 3)
+    private final java.util.ArrayDeque<Long> dropTimes = new java.util.ArrayDeque<>();    // heavy frame-drop reports in the last 60 s (step down at 3)
     private String lastStreamText = "";     // "first frame 900 ms · 720p FLV · 2 stalls" for Settings
     private long firstFrameMs = -1;
     private boolean pausedByAudio;          // headphones out or another app took the sound: a tap resumes
@@ -955,7 +956,7 @@ public final class PlayerActivity extends Activity {
             streamLine();
         }
         @Override public void onDroppedVideoFrames(EventTime t, int n, long elapsedMs) {
-            if (n > 0) { droppedFrames += n; streamLine(); }
+            if (n > 0) { droppedFrames += n; streamLine(); noteDrops(n); }
         }
     };
     private String decoderName = "";
@@ -1163,6 +1164,7 @@ public final class PlayerActivity extends Activity {
         player.setPlayWhenReady(true);
         bufferingSince = sourceAt = SystemClock.elapsedRealtime();
         stallTimes.clear();
+        dropTimes.clear();
         firstFrameMs = -1;
         pausedByAudio = false;
         main.removeCallbacks(watchdog);
@@ -1183,6 +1185,38 @@ public final class PlayerActivity extends Activity {
         stallTimes.clear();
         if (lower < 0) { Diag.log("3 stalls in 45 s on " + label() + ", no smaller stream to step down to"); return; }
         Diag.log("3 stalls in 45 s on " + label() + ": stepped down to " + sources.get(lower).label);
+        sourceIdx = lower;
+        playSource(playGen);
+    }
+
+    /** Battery audit 2026-12-21 (B4): one dropped-frames report of at least this many frames is heavy (Media3 reports at 50, or when the player stops). */
+    static final int HEAVY_DROP_FRAMES = 30;
+    static final long DROP_WINDOW_MS = 60_000;
+    static final int DROP_REPORTS_TO_STEP = 3;
+
+    /**
+     * Pure, unit-tested: a dropped-frames report of {@code frames} at {@code now}; true when this is the third heavy one within
+     * {@link #DROP_WINDOW_MS} (the decoder cannot show this picture in time: a smaller one is needed). Light reports (a few frames at the start,
+     * a surface change) never count. The list is cleared when it answers true.
+     */
+    static boolean dropsCallForStepDown(java.util.ArrayDeque<Long> times, long now, int frames) {
+        if (frames >= HEAVY_DROP_FRAMES) times.addLast(now);
+        while (!times.isEmpty() && now - times.peekFirst() > DROP_WINDOW_MS) times.removeFirst();
+        if (times.size() < DROP_REPORTS_TO_STEP) return false;
+        times.clear();
+        return true;
+    }
+
+    /**
+     * Battery audit 2026-12-21 (B4): frames the decoder could not show in time, again and again, step the live down to the next smaller
+     * picture, as stalls do (this live only: the next one starts at the chosen quality; no smaller stream: only a log line). Nothing reacted to
+     * dropped frames before; a decoder that cannot keep up (a software one most of all) costs far more battery than a smaller picture.
+     */
+    private void noteDrops(int n) {
+        if (!dropsCallForStepDown(dropTimes, SystemClock.elapsedRealtime(), n) || room == null || player == null || sources == null) return;
+        int lower = lowerSource(sources, sourceIdx);
+        if (lower < 0) { Diag.log("heavy frame drops on " + label() + " (" + decoderKind(decoderName) + " decoder), no smaller stream to step down to"); return; }
+        Diag.log("heavy frame drops (3 reports in 60 s) on " + label() + " (" + decoderKind(decoderName) + " decoder): stepped down to " + sources.get(lower).label);
         sourceIdx = lower;
         playSource(playGen);
     }
@@ -2606,7 +2640,7 @@ public final class PlayerActivity extends Activity {
         chatUser = "";
         chatHidden = false;
         chatShown.clear();
-        if (chatRows != null) { showChatLines(); chatState.setText(""); chatBox.setVisibility(View.GONE); }
+        if (chatRows != null) { showChatLines(); setChatState(""); chatBox.setVisibility(View.GONE); }
     }
 
     /** Hold on the chat: hide it for this live; the phone is asked nothing more until it is shown again. */
@@ -2616,7 +2650,7 @@ public final class PlayerActivity extends Activity {
         chatHidden = true;
         chatShown.clear();
         showChatLines();
-        chatState.setText("💬 Chat hidden · tap to show");
+        setChatState("💬 Chat hidden · tap to show");
         chatBox.setVisibility(View.VISIBLE);
     }
 
@@ -2659,6 +2693,16 @@ public final class PlayerActivity extends Activity {
     }
 
     /** What the state line says for the phone's chat state. */
+    /**
+     * Battery audit 2026-12-21 (B10d): the chat's one-line state is written only when it changed (the poll writes it every second on a busy chat; the same
+     * text again redoes the layout and the redraw of a line over the video for nothing).
+     */
+    private void setChatState(String text) {
+        CharSequence cur = chatState.getText();
+        if (cur != null && text != null && text.contentEquals(cur)) return;
+        chatState.setText(text);
+    }
+
     static String chatStateText(String state, int lines) { return chatStateText(state, lines, ""); }
 
     /** {@code phoneWords}: the phone's own reason, for the "phone" state (it answered, but said no). */
@@ -2705,7 +2749,7 @@ public final class PlayerActivity extends Activity {
         if (prefs.showChat() && room != null && room.user.isEmpty() && !browseOpen && started && !destroyed) {
             // No creator name for this live (TikTok gave only a room number): say so instead of showing nothing.
             stopChat();
-            chatState.setText(chatStateText("nouser", 0));
+            setChatState(chatStateText("nouser", 0));
             chatBox.setVisibility(View.VISIBLE);
             return;
         }
@@ -2718,7 +2762,7 @@ public final class PlayerActivity extends Activity {
         chatUser = user;
         lastChatUser = user;              // saved in onStop (T15): a write of the whole settings file per live was too often
         chatBox.setVisibility(View.VISIBLE);
-        chatState.setText(chatStateText("loading", 0));
+        setChatState(chatStateText("loading", 0));
         new Thread(() -> {
             try { Thread.sleep(2500); } catch (InterruptedException e) { return; }
             int since = 0;
@@ -2755,7 +2799,7 @@ public final class PlayerActivity extends Activity {
                         if (reset) chatShown.clear();           // the phone's numbers started over: its lines are a new list
                         for (CharSequence l : add) { chatShown.addLast(l); while (chatShown.size() > CHAT_LINES_BIG) chatShown.removeFirst(); }
                         if (!add.isEmpty() || reset) showChatLines();
-                        chatState.setText(chatStateText(st, chatShown.size(), pw));
+                        setChatState(chatStateText(st, chatShown.size(), pw));
                     });
                     if (add.isEmpty()) quiet++; else quiet = 0;
                     wait = chatWait(o.optBoolean("ok"), state, o.optBoolean("open", true), quiet,
@@ -2764,7 +2808,7 @@ public final class PlayerActivity extends Activity {
                     return;
                 } catch (Exception e) {
                     if (gen != chatGen) return;
-                    main.post(() -> { if (gen == chatGen) chatState.setText(chatStateText("link", chatShown.size())); });
+                    main.post(() -> { if (gen == chatGen) setChatState(chatStateText("link", chatShown.size())); });
                     wait = chatLinkWait(++linkFails);
                 }
                 if (wait > 0) try { Thread.sleep(wait); } catch (InterruptedException ie) { return; }

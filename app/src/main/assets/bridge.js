@@ -247,7 +247,7 @@
   // payload=8 (gzip when it starts 1f 8b); the response's messages=1, each {method=1, payload=2}; a
   // "WebcastChatMessage" has user=2 {nickname=3, unique_id=38} and comment=3. Only counters go to the log.
   // last: Date.now() of the last chat line the socket gave (0: none yet); tick: the counters' timer, made with the first socket.
-  var ws = { opened: 0, frames: 0, chat: 0, dom: 0, gz: 0, said: '', sec: 0, inSec: 0, last: 0, tick: 0 };
+  var ws = { opened: 0, live: 0, frames: 0, chat: 0, dom: 0, gz: 0, said: '', sec: 0, inSec: 0, last: 0, tick: 0 };
   function wsSay(force) {
     var t = 'ws opened ' + ws.opened + ', frames ' + ws.frames + ', chat ' + ws.chat + ', dom ' + ws.dom + (ws.gz ? ', gzip skipped ' + ws.gz : '');
     if (t === ws.said && !force) return;
@@ -256,6 +256,12 @@
   }
   // Round 11: the counters' 10-s timer starts with the first chat socket (it used to run on every page the phone opened).
   function wsTick() { if (!ws.tick) ws.tick = setInterval(function () { wsSay(false); wsKindsSay(); }, 10000); }
+  // Battery audit 2026-12-21 (TL-2): the last chat socket closed: one final report of the counters, then the timer stops (a later socket starts it again).
+  function wsUntick() {
+    if (!ws.tick) return;
+    wsSay(true); wsKindsAt = 0; wsKindsSay();
+    clearInterval(ws.tick); ws.tick = 0;
+  }
 
   function pb(buf) {                       // [field, wire, value] triples; value: a number or a byte view
     var out = [], i = 0, n = buf.length;
@@ -406,6 +412,9 @@
           try { B.note('ws opened ' + host); } catch (e) {}
           wsSay(true);
           wsTick();
+          ws.live++;
+          var ended = false;
+          sock.addEventListener('close', function () { if (ended) return; ended = true; if (ws.live > 0) ws.live--; if (!ws.live) wsUntick(); });
           sock.addEventListener('message', function (e) { wsMessage(e.data); });
         }
       } catch (e) {}

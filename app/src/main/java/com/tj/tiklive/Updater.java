@@ -127,13 +127,27 @@ final class Updater {
     }
 
     /** From the phone's helper (the tablet asked): starts the update on its own thread, at most once a minute. */
-    static String askFromHelper(Context context) {
+    static String askFromHelper(Context context) { return askFromHelper(context, null); }
+
+    /**
+     * Battery audit 2026-12-21 (TL-10): {@code done} runs when the update's own thread ends (it checked and found nothing, failed, or
+     * downloaded and handed over to the installer), so the phone's 2-minute CPU hold can end then and not after the full two minutes.
+     */
+    static String askFromHelper(Context context, Runnable done) {
         long now = System.currentTimeMillis();
         if (now - lastHelperAsk < 60_000) return "busy";
         final Context c = context.getApplicationContext();
         if (!mayInstall(c)) return "allow";          // nobody is at the phone to be asked: say so, do not fail quietly
         lastHelperAsk = now;
-        new Thread(() -> Diag.log("update asked by the tablet: " + update(c)), "update").start();
+        new Thread(() -> {
+            try {
+                Diag.log("update asked by the tablet: " + update(c));
+            } finally {
+                if (done != null) {
+                    try { done.run(); } catch (RuntimeException ignored) { }
+                }
+            }
+        }, "update").start();
         return "checking";
     }
 

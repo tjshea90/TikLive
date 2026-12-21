@@ -71,7 +71,8 @@ public final class HelperService extends Service {
     private long heldUntil;                                     // when the wake lock's own timeout ends it (hold this)
     private final Runnable letGo = this::releaseIfIdle;         // the wake lock goes a moment after the last request
     private long lastFullLog;                                   // the "queue full" log line, at most once a minute
-    private volatile long updateHoldUntil;                      // an update downloads until then: the wake lock stays
+    private volatile long updateHoldUntil;                      // an update downloads until then: the wake lock stays (or until the update thread ends)
+    private volatile long updateDoneAt;                         // battery audit TL-10: when the last update thread ended (elapsedRealtime)
     private final Handler main = new Handler(Looper.getMainLooper());
     private TikTokBridge bridge;
     private String lastNote = "";
@@ -502,15 +503,19 @@ public final class HelperService extends Service {
                     break;
                 case "/wait": body = waitShare(num(u, "since", 0)); break;
                 case "/update": {
-                    String st = Updater.askFromHelper(this);
+                    final long askedAt = SystemClock.elapsedRealtime();
+                    String st = Updater.askFromHelper(this, this::updateEnded);
                     // Round 14 F9: the 2-minute CPU hold only when a download really starts ("checking"); "busy" and
                     // "allow" start nothing, and held the CPU 2 minutes for nothing before.
                     if (holdForUpdate(st)) {                // the download runs on after the answer
                         synchronized (this) {
-                            updateHoldUntil = SystemClock.elapsedRealtime() + 2 * 60 * 1000L;
-                            main.removeCallbacks(letGo);
-                            wake.acquire(2 * 60 * 1000L);
-                            heldUntil = updateHoldUntil;
+                            // battery audit TL-10: already over before the hold began (offline, nothing newer): no hold at all
+                            if (updateDoneAt < askedAt) {
+                                updateHoldUntil = SystemClock.elapsedRealtime() + 2 * 60 * 1000L;
+                                main.removeCallbacks(letGo);
+                                wake.acquire(2 * 60 * 1000L);
+                                heldUntil = updateHoldUntil;
+                            }
                         }
                     }
                     body = new JSONObject().put("ok", true).put("state", st).toString();
@@ -740,6 +745,16 @@ public final class HelperService extends Service {
             if (linger) main.postDelayed(letGo, LINGER_MS);
             else releaseIfIdle();
         }
+    }
+
+    /**
+     * Battery audit 2026-12-21 (TL-10): the update thread ended: its 2-minute hold (kept only as a cap) ends now, and the wake lock goes
+     * if no request works. Runs on the update thread.
+     */
+    private synchronized void updateEnded() {
+        updateDoneAt = SystemClock.elapsedRealtime();
+        updateHoldUntil = 0;
+        releaseIfIdle();
     }
 
     /** Lets the wake lock go when no request works (and no update downloads). */

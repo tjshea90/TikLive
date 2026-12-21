@@ -1,6 +1,33 @@
 # TikLive handoff (read this first)
 
-## ROUND 16 (AI Hub merged report: W1-W7 + F1-F18, 2026-12-21) - resume here
+## ROUND 17 (battery audit v1.0.47, 2026-12-21) - resume here
+Source: Tj asked for every ACCURATE finding of the battery audit reports (TikLive B1-B10, the external TL-1..TL-10, the adjudications)
+that costs no speed or feature. Work branch: `claude/funny-wright-6hr5mm` (from 51e8dfe = v1.0.47). `main` is NOT touched: a release needs
+`main` fast-forwarded to the work branch, which Tj has not asked for. To release (ask Tj first): `git checkout main && git merge --ff-only
+claude/funny-wright-6hr5mm && git push origin main` (CI builds, tests and releases v1.0.<run number>).
+Build here: `printf 'sdk.dir=/opt/android-sdk\n' > local.properties` (git ignores it), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+Built (all on the work branch):
+- [x] TL-10 phone: the 2-minute CPU hold after /update ends when the update thread ends (Updater.askFromHelper(ctx, done),
+      HelperService.updateEnded, updateDoneAt); an update that finished before the hold began takes no hold at all.
+- [x] TL-2 phone: bridge.js stops its WebSocket tick (wsUntick) when the last webcast/im socket closes; a later socket re-arms it (ws.live).
+- [x] B4 tablet: 3 heavy dropped-frame reports (>=30 frames each) within 60 s step the live down to the next smaller source, as stalls do
+      (PlayerActivity.dropsCallForStepDown / noteDrops); no smaller stream: only a log line. This live only.
+- [x] B10d tablet: the chat state label is written only when its text changed (PlayerActivity.setChatState).
+- [x] Tests: Round17BatteryTest (dropsCallForStepDown, holdForUpdate).
+Left out on purpose (not without Tj or a device check):
+- B1 (chat wake lock across the long-poll wait): could drop chat lines when the CPU sleeps; needs a measured, device-gated experiment.
+- B2 (stop the Browse harvest earlier): already bounded (60 s per ask, 10 min cap, 4 empty rounds stop, back-off to 30 s).
+- B3 (parse the page JSON once, dedupe in JS): cannot be checked against TikTok here; a risk of losing lives.
+- B5 (forward buffer / resolution cap), B6 (smaller avatars): stall risk and a visible quality loss.
+- B7 (Browse rebuild debounce): merges are already batched (redraw=false) and addAll needs the grid at once; the saving is tiny.
+- TL-1 (web.onPause), TL-5 (thread pool), TL-3b (seek to live edge), TL-9 (HttpResponseCache; the relay sends no-store): do not do.
+- TL-3a (watchdog while paused): not real, the only pauses (audio focus / noisy) already remove the watchdog.
+- TL-7 (LoadControl only for the first player): false, a new player is built per post. The replay cap is Tj's call.
+- Tj's calls: TL-4 (60 s keep-screen), TL-6 (chat gap), TL-7 replay cap, 720p -> 480p default.
+Device checks for Tj after a release (nothing ran on a device): log line `heavy frame drops (3 reports in 60 s) ... stepped down` on a
+weak-decoder live; the phone's `update asked by the tablet: ...` line, and the phone sleeping soon after an update that found nothing.
+
+## ROUND 16 (AI Hub merged report: W1-W7 + F1-F18, 2026-12-21) - older block
 Order: the AI Hub work order (approved in advance by Tj): build every F-item and wish, build + tests, release.
 Started from claude/tiklive-round15-discovery f426bda (= v1.0.46 = main). Work branch: `claude/tikhub-aihub-review-tmk8eg`.
 Release: merge the work branch into `claude/tiklive-round15-discovery`, then fast-forward `main` to it (CI releases only
