@@ -40,9 +40,9 @@ Plan (merged order): A measure -> B find more -> C rank better -> D detect and s
       in the grid's order, T9 grid keeps its pixel offset, logic L2 example decay unbiased, phone L4 catalog not rewritten at
       start. Tests: Round15Review2Test. LEFT OPEN (low, see the reports): T4, T8 (main-thread sort cost on the Go tablet,
       unmeasured), logic L1/L3-L9, phone L1-L3, L5-L7 (N3 response lift, ch 42 as ◉, ch 87 as ✦ not built: unproven channels).
-- [ ] CI branch build green on the fix commit -> release: fast-forward main to a release commit (message WITHOUT
-      [no-release]); then update this file with the version.
-Next step: dispatch the branch build and check it; if green, release. Resume: `git checkout claude/tiklive-round15-discovery`;
+- [x] CI branch build run 45 GREEN on e0de78c (unit tests incl. Round15Review2Test, APK, package + key check).
+- [x] Released by the "Round 15: release" commit, fast-forwarded to main (version = v1.0.<that main run's number>; see GitHub releases).
+Next step: Tj updates both devices (⚙ Update) and does the device checks below; then the left-open lows above. Resume: `git checkout claude/tiklive-round15-discovery`;
 branch build `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=claude/tiklive-round15-discovery`.
 Release: an empty or HANDOFF commit "Round 15: release (...)" on the branch, then `git push origin HEAD:main` (fast-forward only).
 Device checks after the update (nothing here ran on a device): Browse For you keeps the ◉ lives after a minute; log lines
