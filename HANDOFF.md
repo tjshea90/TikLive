@@ -23,7 +23,9 @@ Status (one line per item, [x] = built and pushed):
 - [x] F15 ♀ Women topic (Topics.WOMEN; phone matchFeed also takes gender 2 / name guess / ♀ marks)
 - [x] F16 chain replays off after 3 status-0 (Discover.Chain.replayStatus), bridge.js __tlGet retries once with fetch
 - [x] F17 c (isSearch ignores /suggest), d (/diag model line), e (phone screen line), g (feed chains line per fresh list)
-- [ ] F18 tests + comments (next)
+- [x] F18 tests (Round16Test 26, Round16ScreenTest 4) + comments (Reco 9.1 % floor, CoverLoader cache note)
+- [x] local: 299 tests green, assembleRelease OK, APK 1,434,104 bytes (v1.0.46: 1,421,716)
+- [ ] merge into claude/tiklive-round15-discovery, fast-forward main, watch CI release
 Nothing in round 16 was run on a device or against TikTok.
 
 ## ROUND 15 (discovery + recommendations, from two studies, 2026-12-20) - resume here

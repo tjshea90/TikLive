@@ -79,6 +79,9 @@ final class CoverLoader {
             if (diskTried || cacheDir == null) return;
             diskTried = true;
             try {
+                // Round 16 (F18, R8-15): setDefaultUseCaches is static in effect (it sets every URLConnection's default), so
+                // this one call keeps the player and the update download out of the process-wide cache installed next; the
+                // cover loader itself turns caching on for its own connections.
                 new URL("https://www.tiktok.com/").openConnection().setDefaultUseCaches(false);   // no connection is made
                 if (android.net.http.HttpResponseCache.getInstalled() == null)
                     android.net.http.HttpResponseCache.install(new java.io.File(cacheDir, "covers"), 10L * 1024 * 1024);

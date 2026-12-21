@@ -281,7 +281,8 @@ final class Reco {
 
     /**
      * Round 15: the groups' weights for a mode, from Thompson samples of each source's good rate ({@code sample}: per group).
-     * ACCOUNT: TikTok's groups get at least 70 %, TikLive's (the last group) 10-30 %; BLENDED: every group at least 10 %.
+     * ACCOUNT: TikTok's groups get at least 70 %, TikLive's (the last group) 10-30 %; BLENDED: every group at least about 9 % (the 10 % floor
+     * is applied before the weights are normalised again, so with three groups it can end at 0.10 / 1.10 = 9.1 %; round 16 F18).
      * Normalised to 1. Pure.
      */
     static double[] blendWeights(int mode, double[] sample) {
