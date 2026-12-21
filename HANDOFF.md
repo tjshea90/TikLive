@@ -1,6 +1,24 @@
 # TikLive handoff (read this first)
 
-## ROUND 17 (battery audit v1.0.47, 2026-12-21) - resume here
+## ROUND 18 (AI Hub merged report: W1-W3 + F1-F11, 2026-12-21) - resume here
+Order: AI Hub work order (approved in advance by Tj): build the wishes and F1-F11, build + tests, release.
+Started from `claude/funny-wright-6hr5mm` d0ec3f9 (= v1.0.48 + HANDOFF commit). Work branch: `claude/aihub-access-check-sawwfh`.
+Release: merge the work branch into `claude/funny-wright-6hr5mm` (fast-forward), then `git checkout main && git merge --ff-only
+claude/funny-wright-6hr5mm && git push origin main`; CI releases v1.0.<run number> (> 48).
+Build here: run the AI Hub MVN1 relay script, `printf 'sdk.dir=/opt/android-sdk\n' > local.properties`, then
+`./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+Wishes: W1 battery/CPU audit (F1, F2); W2 many lives (F3 phone total on the count line, F4 rebuild-time log);
+W3 live-frame thumbnails (F5 cover-field probe, F6 Room.tf smallest H.264 FLV, F7 FlvKeyframe, F8 LiveThumbDecoder,
+F9 LiveStills + LiveThumbLoader + Settings toggle, F10 PixelCopy of the watched live).
+Status ([x] = built and pushed):
+- [x] F1 phone: an unfinished sign-in page closes itself 10 min + 2 s later when the helper is asleep/off
+      (TikTokBridge.signInExpiry / shouldCloseExpiredSignIn); MainActivity.onStart closes it when asleep too.
+- [x] F2 phone: harvest "wait" passes sleep the full gap without the wake lock (HelperService.harvestLoop pageBusy).
+- [ ] F3 .. F11 (in this order)
+Next step: F3 (BrowseView.infoText phoneN overload + setPhoneTotal; PlayerActivity feedInfoPoll / loadBrowse).
+Nothing in round 18 was run on a device or against TikTok.
+
+## ROUND 17 (battery audit v1.0.47, 2026-12-21) - older block
 Source: Tj asked for every ACCURATE finding of the battery audit reports (TikLive B1-B10, the external TL-1..TL-10, the adjudications)
 that costs no speed or feature. Work branch: `claude/funny-wright-6hr5mm` (from 51e8dfe = v1.0.47). RELEASED at Tj's word (2026-12-21, "release TikLive too"): `main` was
 fast-forwarded to this work branch (plain `git merge --ff-only`, nothing else on main); CI run 48 built, tested and released **v1.0.48** (APK on the

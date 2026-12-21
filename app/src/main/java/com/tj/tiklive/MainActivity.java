@@ -443,13 +443,13 @@ public final class MainActivity extends Activity {
         super.onStart();
         Updater.activityStarted();
         // Back from another app in the middle of signing in (an email code): the sign-in page comes back (helper on
-        // or off). Sign-in mode over (10 minutes) with the helper off: nothing else would close the page, so it goes.
+        // or off). Sign-in mode over (10 minutes) with the helper off or asleep: nothing else would close the page, so it goes.
         if (pageBox != null && pageBox.getVisibility() != View.VISIBLE) {
             TikTokBridge br = TikTokBridge.get(this);
             if (br.manualBusy() && !br.qrMode()) {
                 br.attachTo(pageBox);
                 showPage(true);
-            } else if (!HelperService.isRunning() && !br.manualBusy()) {
+            } else if ((!HelperService.isRunning() || HelperService.isAsleep()) && !br.manualBusy()) {   // round 18 F1: asleep too, as hidePage
                 br.destroy();
             }
         }

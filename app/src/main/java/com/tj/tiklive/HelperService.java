@@ -627,8 +627,8 @@ public final class HelperService extends Service {
     }
 
     /**
-     * The tablet's Browse "All" asked: for the next minute (each ask extends it, 3 minutes at most in one go) the phone
-     * asks its open LIVE page for another page every 3 s, so the grid grows without the owner scrolling. It never
+     * The tablet's Browse "All" asked: for the next minute (each ask extends it, {@link #HARVEST_MAX_MS} = 10 minutes at
+     * most in one go) the phone asks its open LIVE page for another page every 4 s ({@link #harvestGap}), so the grid grows without the owner scrolling. It never
      * loads a page or takes one from chat or a search, and stops when the list is full, TikTok has no more, wants a
      * check, sign-in starts or the helper sleeps. One short thread, only while it runs.
      */
@@ -651,6 +651,7 @@ public final class HelperService extends Service {
     private void harvestLoop(TikTokBridge b, int gen) {
         long start = SystemClock.elapsedRealtime();
         int asks = 0, before = b.liveCount(), empty = 0, lastCount = before;
+        boolean pageBusy = false;   // round 18 (F2): the last pass found the page busy ("wait")
         String why = "the tablet stopped asking";
         try {
             while (true) {
@@ -658,7 +659,10 @@ public final class HelperService extends Service {
                 // only the ask and the few seconds the page takes to read TikTok's answer. It stops with the
                 // tablet's interest, after 4 asks that brought nothing, or after 10 minutes.
                 long gap = harvestGap(empty), hold = Math.min(gap, HARVEST_HOLD_MS);
-                Thread.sleep(gap - hold);
+                // Round 18 (F2): after a "wait" (a tablet list or a page load holds the page) the whole gap passes before
+                // the next look, held by nothing, instead of re-taking the wake lock every second until the page frees.
+                Thread.sleep(pageBusy ? gap : gap - hold);
+                pageBusy = false;
                 // Round 11: looked at before the CPU is held (a harvest that outlived the tablet took the lock once more).
                 long now = SystemClock.elapsedRealtime();
                 if (gen != harvestGen) { why = "the tablet left TikLive"; break; }
@@ -668,7 +672,7 @@ public final class HelperService extends Service {
                 busyStart();
                 try {
                     String st = b.harvestStep();
-                    if ("wait".equals(st)) continue;
+                    if ("wait".equals(st)) { pageBusy = true; continue; }
                     if (!"ok".equals(st)) { why = st; break; }
                     asks++;
                     Thread.sleep(hold);                  // the page takes in this ask's lives

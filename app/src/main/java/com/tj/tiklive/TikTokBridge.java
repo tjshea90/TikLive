@@ -617,6 +617,33 @@ public final class TikTokBridge {
         });
         loadOwned("login", LOGIN_URL);
         Diag.log("sign-in page opened on the phone");
+        armSignInExpiry();
+    }
+
+    /**
+     * Round 18 (F1): a sign-in that nobody finishes. Sign-in mode ends by itself after {@link #MANUAL_MS}, but when the
+     * helper is asleep or off nothing else calls {@link #idleCheck}, so the detached TikTok page and its renderer stayed
+     * alive for as long as the process did. This runs once, a little after sign-in mode would have ended, and closes the
+     * page only when nobody uses it. Idempotent: a re-opened sign-in posts it again and the earlier one does nothing.
+     */
+    private final Runnable signInExpiry = () -> {
+        boolean attached = web != null && web.getParent() != null;
+        boolean awake = HelperService.isRunning() && !HelperService.isAsleep();
+        if (!shouldCloseExpiredSignIn(manualBusy(), attached, awake)) return;
+        synchronized (lock) { if (page.isEmpty() && web == null) return; }
+        Diag.log("sign-in page closed: nobody finished the sign-in");
+        destroy();
+    };
+
+    private void armSignInExpiry() {
+        main.removeCallbacks(signInExpiry);
+        main.postDelayed(signInExpiry, MANUAL_MS + 2000);
+    }
+
+    /** Round 18 (F1): close the page left by an unfinished sign-in? Only when sign-in mode is over, nobody looks at the
+     *  page, and the helper is not awake (an awake helper closes an idle page itself within {@link #IDLE_MS}). */
+    static boolean shouldCloseExpiredSignIn(boolean manualBusy, boolean attached, boolean helperAwake) {
+        return !manualBusy && !attached && !helperAwake;
     }
 
     private volatile boolean qrMode;                // sign-in mode was started by the tablet's QR sign-in
@@ -640,6 +667,7 @@ public final class TikTokBridge {
         });
         loadOwned("login", QR_URL);
         Diag.log("QR sign-in page opened on the phone (for the tablet)");
+        armSignInExpiry();
     }
 
     /**
