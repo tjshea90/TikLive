@@ -26,7 +26,7 @@ Status ([x] = built and pushed):
 - [x] F10 PlayerActivity.copyStill: PixelCopy 1.5 s after the first frame -> BrowseView.keepStill (black frames dropped).
 - [x] F11 Round18Test (20) + Round18ScreenTest (3). Local: 327 tests green, assembleRelease OK, APK 1,452,316 bytes
       (v1.0.48 build here: 1,435,428).
-- [x] merged into claude/funny-wright-6hr5mm; main fast-forwarded; CI releases v1.0.<run number> (see GitHub releases).
+- [x] RELEASED: merged (fast-forward) into claude/funny-wright-6hr5mm, main fast-forwarded to 8d286c5; CI run 49 built, tested and released **v1.0.49** (tag v1.0.49 on 8d286c5, APK on the releases page).
 Next step: Tj presses ⚙ Update on BOTH devices (the phone sends "tf" and has F1/F2/F5; the tablet has the rest).
 NOT TESTED ON A DEVICE OR AGAINST TIKTOK (no emulator or phone here). Log lines to read after a Browse session:
 tablet `live stills: decoder <name> (software|hardware)`, `live stills: ok N (avg A KB, net X ms, decode Y ms), skipped: ...`,
