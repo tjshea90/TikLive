@@ -169,7 +169,16 @@ final class Model {
         float f = (float) Math.pow(0.5, Math.min(365, d) / HALF_LIFE_DAYS);
         for (int i = 0; i < DIM; i++) w[i] *= f;
         for (Map.Entry<String, Float> e : named.entrySet()) e.setValue(e.getValue() * f);
-        examples = (int) (examples * f);
+        // Second review (logic L2): (int) truncation lost one example a day (6 went to 3 in three days) and rounding would
+        // never decay a small count; round up with the chance of the fraction (a hash of the day: same result every time),
+        // so the count halves every half-life on average.
+        double x = examples * (double) f;
+        int base = (int) Math.floor(x);
+        long z = day * 0x9E3779B97F4A7C15L + examples;            // SplitMix64 finalizer: nearby days give unrelated draws
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        z ^= z >>> 31;
+        examples = base + (((z >>> 11) * 0x1.0p-53) < x - base ? 1 : 0);
         decayedDay = day;
     }
 

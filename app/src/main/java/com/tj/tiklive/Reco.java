@@ -308,8 +308,9 @@ final class Reco {
     static String modeLine(int mode, String name, String why, boolean tuned) {
         String n = cleanName(name).isEmpty() ? "" : " @" + cleanName(name);
         if (mode == MODE_ACCOUNT) {
-            return "Source: your TikTok account" + n + " (◉ you follow · ✦ your For You page · ◈ like what you watched · then TikTok's LIVE feed"
-                    + (tuned ? " ordered by what you watch; then ✧ TikLive's own picks)" : " in TikTok's order)");
+            // Second review T7: in the grid's own order (✧ come before the LIVE feed, BrowseView.sortFor).
+            return "Source: your TikTok account" + n + " (◉ you follow · ✦ your For You page · ◈ like what you watched · "
+                    + (tuned ? "✧ TikLive's own picks · then TikTok's LIVE feed ordered by what you watch)" : "then TikTok's LIVE feed in TikTok's order)");
         }
         if (mode == MODE_BLENDED) {
             return "Source: your TikTok account" + n + " mixed with TikLive's own picks (✧), because "

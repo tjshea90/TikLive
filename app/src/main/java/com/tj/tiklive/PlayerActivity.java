@@ -2798,7 +2798,7 @@ public final class PlayerActivity extends Activity {
     private int modelVersion, modelSentVersion = -1;
     private long tasteSentAt = -10 * 60_000L;
     private volatile boolean phoneRanks, tasteSending;
-    private boolean tasteUnsupported;
+    private boolean tasteUnsupported, tasteAccepted;
     private int tasteFails;
 
     /**
@@ -2824,10 +2824,12 @@ public final class PlayerActivity extends Activity {
             final String w = why;
             main.post(() -> {
                 tasteSending = false;
-                if (good) { tasteFails = 0; modelSentVersion = v; if (!phoneRanks) Diag.log("taste sent to the phone: " + body.length() + " bytes, the phone ranks For you"); phoneRanks = true; }
+                if (good) { tasteFails = 0; tasteAccepted = true; modelSentVersion = v; if (!phoneRanks) Diag.log("taste sent to the phone: " + body.length() + " bytes, the phone ranks For you"); phoneRanks = true; }
                 // An older phone answers "unknown", or (not reading the body) drops the connection: not again this run
                 // (round 15 audit: it was sent again every 2 minutes).
-                else if (w.startsWith("unknown") || ++tasteFails >= 2) {
+                // Second review T5: a phone that took /taste this run is not older: a passing failure (Wi-Fi, a restart)
+                // is tried again in 2 minutes, it does not turn the phone's ranking off for the run.
+                else if (w.startsWith("unknown") || (!tasteAccepted && ++tasteFails >= 2)) {
                     phoneRanks = false; modelSentVersion = v; tasteUnsupported = true;
                     Diag.log("taste: the phone does not take TikLive's model (" + w + "); For you stays in TikTok's order there");
                 }

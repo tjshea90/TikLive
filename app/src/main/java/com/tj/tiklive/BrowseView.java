@@ -702,11 +702,13 @@ final class BrowseView extends LinearLayout {
         int first = grid.getFirstVisiblePosition();
         String topic0 = prefs.browseTopic();
         String topKey = first > 0 && first < shown.size() && topic0.equals(rebuiltTopic) ? PlayerActivity.keyOf(shown.get(first)) : null;
+        android.view.View c0 = grid.getChildAt(0);
+        int topPx = c0 == null ? 0 : c0.getTop();       // second review T9: the same pixel offset, not a jump of up to a row
         rebuiltTopic = topic0;
         rebuildNow();
         if (topKey != null && (first >= shown.size() || !topKey.equals(PlayerActivity.keyOf(shown.get(first))))) {
             for (int i = 0; i < shown.size(); i++) {
-                if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelection(i); break; }
+                if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelectionFromTop(i, topPx); break; }
             }
         }
     }

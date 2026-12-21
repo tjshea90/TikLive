@@ -3263,6 +3263,7 @@ public final class TikTokBridge {
         synchronized (catalog) {
             if (catalogLoaded) return;
             catalog.load(app.getFilesDir());
+            catalogSavedAt = SystemClock.elapsedRealtime();     // second review (phone L4): not rewritten at the first sighting
             catalogLoaded = true;
         }
         Diag.log("catalog: " + catalog.size() + " creators known");

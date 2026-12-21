@@ -29,12 +29,25 @@ Plan (merged order): A measure -> B find more -> C rank better -> D detect and s
       PlayerActivity, PhoneLink, Prefs, Room, Pairing; tests Round15FindRankTest, Round15AuditTest.
 - [x] First audit's fixes, part 1 (a200110) and part 2 (44683a5). CI branch build run 43 on 44683a5 GREEN.
       The first session's audit findings LIST was never pushed (only its fixes), so it is unknown whether any finding was left open.
-- [ ] Second independent review of the whole round 15 diff (main..branch), each finding checked in code; fix what holds.
-      (In progress, 2026-12-21, resumed by another Claude session after the first was cut off by usage.)
-- [ ] CI branch build green -> release: fast-forward main to the release commit (message WITHOUT [no-release]); update this file.
-Next step: the second review (above). Resume: `git checkout claude/tiklive-round15-discovery`; review `git diff 9322349..HEAD`;
+- [x] Second independent review (2026-12-21, another Claude session after the first was cut off): reports in
+      docs/round15-review2/ (phone, logic, tablet). Fixed (63176d3 + the next commit): T1 ◉ kept when /picks merges followed
+      lives (BrowseView.mergePicks replace=false), T6 /picks failure falls back to the topic search, T2/T3/logic M1 only the
+      TAPPED card teaches a strong no and counts for the source comparison (All + For you, not pinned; PlayerActivity
+      tappedKey/watchChosen/watchSrcCount), phone M1 For you without a trained model shows the fresh page first, logic M2
+      popularity order from the main channel's answer order (TikTokBridge mainRho), phone M2 a 403 on an extra chain or the
+      guessed search stops that call only (shared pause on 429 / main channel; bridge.js __tlMine), phone M3 unanswered search
+      batches count + the walk gets the time left, T5 /taste not turned off after passing failures once accepted, T7 mode line
+      in the grid's order, T9 grid keeps its pixel offset, logic L2 example decay unbiased, phone L4 catalog not rewritten at
+      start. Tests: Round15Review2Test. LEFT OPEN (low, see the reports): T4, T8 (main-thread sort cost on the Go tablet,
+      unmeasured), logic L1/L3-L9, phone L1-L3, L5-L7 (N3 response lift, ch 42 as ◉, ch 87 as ✦ not built: unproven channels).
+- [ ] CI branch build green on the fix commit -> release: fast-forward main to a release commit (message WITHOUT
+      [no-release]); then update this file with the version.
+Next step: dispatch the branch build and check it; if green, release. Resume: `git checkout claude/tiklive-round15-discovery`;
 branch build `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=claude/tiklive-round15-discovery`.
-Release: `git push origin <release-commit>:main` (fast-forward only), CI publishes the APK (same signing key).
+Release: an empty or HANDOFF commit "Round 15: release (...)" on the branch, then `git push origin HEAD:main` (fast-forward only).
+Device checks after the update (nothing here ran on a device): Browse For you keeps the ◉ lives after a minute; log lines
+`feed check: popularity order`, `feed chain <ch>: stopped` (http 403 on an extra channel should NOT start the phone's pause),
+`search calls (topic)`, `taste sent to the phone`, `learned picks:`.
 
 ## ROUND 14 (AI Hub merged report: W1-W6 + F1-F30, 2026-12-20) - resume here
 - RELEASED v1.0.38 (CI run 38 green: unit tests, APK, package + key check) from 9002263 = claude/tiklive-round13 = main.
