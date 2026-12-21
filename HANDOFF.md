@@ -2,7 +2,7 @@
 
 ## ROUND 18 (AI Hub merged report: W1-W3 + F1-F11, 2026-12-21) - resume here
 Order: AI Hub work order (approved in advance by Tj): build the wishes and F1-F11, build + tests, release.
-Started from `claude/funny-wright-6hr5mm` d0ec3f9 (= v1.0.48 + HANDOFF commit). Work branch: `claude/aihub-access-check-sawwfh`.
+Started from `claude/funny-wright-6hr5mm` d0ec3f9 (= v1.0.48 + HANDOFF commit). Work branch: `claude/aihub-access-check-sawwfh` (merged by fast-forward; later work: new commits there or on funny-wright, then the same fast-forwards).
 Release: merge the work branch into `claude/funny-wright-6hr5mm` (fast-forward), then `git checkout main && git merge --ff-only
 claude/funny-wright-6hr5mm && git push origin main`; CI releases v1.0.<run number> (> 48).
 Build here: run the AI Hub MVN1 relay script, `printf 'sdk.dir=/opt/android-sdk\n' > local.properties`, then
