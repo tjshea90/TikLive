@@ -3,8 +3,8 @@
 ## ROUND 17 (battery audit v1.0.47, 2026-12-21) - resume here
 Source: Tj asked for every ACCURATE finding of the battery audit reports (TikLive B1-B10, the external TL-1..TL-10, the adjudications)
 that costs no speed or feature. Work branch: `claude/funny-wright-6hr5mm` (from 51e8dfe = v1.0.47). RELEASED at Tj's word (2026-12-21, "release TikLive too"): `main` was
-fast-forwarded to this work branch (plain `git merge --ff-only`, nothing else on main); CI builds, tests and releases v1.0.<run number> (must be > 47;
-see GitHub releases). Later work: new commits on the work branch, then the same fast-forward when Tj asks (`git checkout main && git merge --ff-only
+fast-forwarded to this work branch (plain `git merge --ff-only`, nothing else on main); CI run 48 built, tested and released **v1.0.48** (APK on the
+GitHub releases page; main = ec24757). Later work: new commits on the work branch, then the same fast-forward when Tj asks (`git checkout main && git merge --ff-only
 claude/funny-wright-6hr5mm && git push origin main`). Both devices need the update: the phone gets TL-10 and TL-2, the tablet gets B4 and B10d.
 Build here: `printf 'sdk.dir=/opt/android-sdk\n' > local.properties` (git ignores it), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
 Built (all on the work branch):
