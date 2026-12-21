@@ -26,7 +26,7 @@ Status (one line per item, [x] = built and pushed):
 - [x] F18 tests (Round16Test 26, Round16ScreenTest 4) + comments (Reco 9.1 % floor, CoverLoader cache note)
 - [x] local: 299 tests green, assembleRelease OK, APK 1,434,104 bytes (v1.0.46: 1,421,716)
 - [x] merged (fast-forward) into claude/tiklive-round15-discovery; main fast-forwarded to the "Round 16: release" commit;
-      CI on main builds, tests and releases v1.0.<run number> (see GitHub releases; must be > 46).
+      RELEASED v1.0.47 (CI run 47 green: unit tests, APK, package + key check, release).
 Next step: Tj presses ⚙ Update on BOTH devices (the phone must be updated too: /marks, /ping examples, feed-replay
 changes and the Women topic's feed matching live on the phone). Then read these log lines (nothing was tested on a device):
 tablet `only unnamed FLVs for @x: asking the phone for the full list first`, `play: tap to frame N ms, ...`,
