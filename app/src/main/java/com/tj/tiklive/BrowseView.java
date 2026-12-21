@@ -120,6 +120,7 @@ final class BrowseView extends LinearLayout {
         this.prefs = prefs;
         this.listener = listener;
         artH = Ui.dp(c, 150);
+        stillsOn = prefs.liveStills();
         setOrientation(VERTICAL);
         setBackgroundColor(Color.BLACK);
         setClickable(true);                       // swallow touches, so the video gestures under it stay quiet
@@ -202,7 +203,11 @@ final class BrowseView extends LinearLayout {
             private int scrollState = SCROLL_STATE_IDLE, prefetchedTo = -1;
             @Override public void onScrollStateChanged(AbsListView v, int state) {
                 scrollState = state;
+                gridScrollState = state;
                 if (state == SCROLL_STATE_IDLE) prefetchBelow(v.getFirstVisiblePosition() + v.getChildCount());
+                // Round 18 (F9): live stills only for cards the grid stopped on, never during a scroll or a fling.
+                if (state == SCROLL_STATE_IDLE) scheduleStills();
+                else { removeCallbacks(stillsRun); if (thumbs != null) thumbs.cancelQueued(); }
             }
             @Override public void onScroll(AbsListView v, int first, int visible, int total) {
                 // Near the end of what is shown: ask the phone for more, as "More lives" would.
@@ -261,7 +266,9 @@ final class BrowseView extends LinearLayout {
                         grid.setNumColumns(prefs.browseCols());
                         // Kept covers were decoded for the old cell size: bigger cells would show them blurred.
                         if (covers != null) covers.clearMemory();
+                        LiveStills.clear();             // round 18 (F9): made for the old card size too
                         adapter.notifyDataSetChanged();
+                        scheduleStills();
                     }
                 })
                 .setNegativeButton("Close", null).show();
@@ -408,16 +415,91 @@ final class BrowseView extends LinearLayout {
     /** Shown again: pictures may load (the covers kept while a live played are still there). */
     void onShow() {
         if (covers == null) covers = new CoverLoader(getContext().getCacheDir()); else covers.resume();
+        shownNow = true;
+        if (stillsOn && thumbs == null) thumbs = new LiveThumbLoader(this::onStill);
         adapter.notifyDataSetChanged();
+        scheduleStills();
     }
 
     /** Hidden behind a live: no new downloads, but the small cover cache stays, so going back to the grid is instant. */
-    void onHide() { if (covers != null) { logCoverStats(); covers.pause(); } }
+    void onHide() {
+        shownNow = false;
+        removeCallbacks(stillsRun);
+        if (thumbs != null) thumbs.pause();             // round 18 (F9): a live starts: still-making stops now
+        LiveThumbDecoder.awaitIdleIfHardware(250);      // only a hardware decoder could meet the player's
+        if (covers != null) { logCoverStats(); covers.pause(); }
+        else logStillStats();
+    }
+
+    // ---------------------------------------------------------------- round 18 (F9/F10): live stills on the cards
+
+    private LiveThumbLoader thumbs;
+    private boolean stillsOn, shownNow;
+    private int gridScrollState = AbsListView.OnScrollListener.SCROLL_STATE_IDLE;
+    private final Runnable stillsRun = this::requestStills;
+
+    /** Asks for stills of the cards on the screen a moment after the grid settled (a later change moves it on). */
+    private void scheduleStills() {
+        removeCallbacks(stillsRun);
+        if (stillsOn && shownNow && gridScrollState == AbsListView.OnScrollListener.SCROLL_STATE_IDLE) postDelayed(stillsRun, 400);
+    }
+
+    private void requestStills() {
+        if (!stillsOn || !shownNow || thumbs == null || shown.isEmpty()) return;
+        if (gridScrollState != AbsListView.OnScrollListener.SCROLL_STATE_IDLE) return;
+        int first = Math.max(0, grid.getFirstVisiblePosition()), n = grid.getChildCount();
+        if (n <= 0 || first >= shown.size()) return;
+        thumbs.request(new ArrayList<>(shown.subList(first, Math.min(shown.size(), first + n))), coverWidth(), artH);
+    }
+
+    /** Main thread: a still is ready; the card showing that live (if any is on the screen) shows it. */
+    private void onStill(String key) {
+        if (!stillsOn) return;
+        android.graphics.Bitmap b = LiveStills.get(key);
+        if (b == null) return;
+        for (int i = 0; i < grid.getChildCount(); i++) {
+            View v = grid.getChildAt(i);
+            if (v instanceof Cell) ((Cell) v).showStill(key, b);
+        }
+    }
+
+    /** Settings: live stills on or off. Off: every card goes back to its cover now. */
+    void stillsToggled(boolean on) {
+        stillsOn = on;
+        if (!on) {
+            removeCallbacks(stillsRun);
+            if (thumbs != null) { logStillStats(); thumbs.shutdown(); thumbs = null; }
+            LiveStills.clear();
+        } else if (thumbs == null) thumbs = new LiveThumbLoader(this::onStill);
+        adapter.notifyDataSetChanged();
+        scheduleStills();
+    }
+
+    /**
+     * Round 18 (F10): a picture copied from the player (the live Tj just watched), cut to the card's shape and size and
+     * kept as its still. {@code src} is the caller's (not kept, not recycled here).
+     */
+    void keepStill(String key, android.graphics.Bitmap src) {
+        if (!stillsOn || key == null || src == null) return;
+        int w = coverWidth(), h = artH;
+        int[] win = LiveThumbDecoder.window(src.getWidth(), src.getHeight(), w, h);
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.RGB_565);
+        new android.graphics.Canvas(b).drawBitmap(src, new android.graphics.Rect(win[0], win[1], win[0] + win[2], win[1] + win[3]),
+                new android.graphics.Rect(0, 0, w, h), new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
+        LiveStills.put(key, b);
+        onStill(key);
+    }
+
+    private void logStillStats() {
+        String st = thumbs == null ? "" : thumbs.takeStats();
+        if (!st.isEmpty()) Diag.log(st);
+    }
 
     /** Round 14 F29: how the grid's covers went since the last report (refused ones would point at the phone's relay). */
     private void logCoverStats() {
         String st = covers == null ? "" : covers.takeStats();
         if (!st.isEmpty()) Diag.log("browse " + st);
+        logStillStats();
         if (rebuilds > 0) Diag.log(rebuildLine(rebuilds, slowestMs, slowestLives));
         rebuilds = 0;
         slowestMs = 0;
@@ -434,10 +516,15 @@ final class BrowseView extends LinearLayout {
     }
 
     /** The app left the screen or memory is short: stop the picture work and give back its memory. */
-    void release() { if (covers != null) { logCoverStats(); covers.shutdown(); covers = null; } }
+    void release() {
+        shownNow = false;
+        removeCallbacks(stillsRun);
+        if (covers != null) { logCoverStats(); covers.shutdown(); covers = null; }
+        if (thumbs != null) { logStillStats(); thumbs.shutdown(); thumbs = null; }
+    }
 
-    /** Memory runs low while the grid shows: drop half the kept covers. */
-    void trimCovers() { if (covers != null) covers.trim(); }
+    /** Memory runs low while the grid shows: drop half the kept covers (and half the live stills). */
+    void trimCovers() { if (covers != null) covers.trim(); LiveStills.trim(); }
 
     boolean isEmpty() { return all.isEmpty(); }
 
@@ -729,6 +816,7 @@ final class BrowseView extends LinearLayout {
         android.view.View c0 = grid.getChildAt(0);
         int topPx = c0 == null ? 0 : c0.getTop();       // second review T9: the same pixel offset, not a jump of up to a row
         rebuiltTopic = topic0;
+        scheduleStills();                               // round 18 (F9): cards may have changed under a still grid
         long t0 = android.os.SystemClock.elapsedRealtime();
         try {
             rebuildNow();
@@ -1059,8 +1147,18 @@ final class BrowseView extends LinearLayout {
             String handle = !r.nick.isEmpty() && !r.user.isEmpty() ? "@" + r.user + " · " : "";
             sub.setText(handle + (r.viewers >= 0 ? Room.viewersText(r.viewers) + " watching" : "viewers unknown")
                     + (mark == Prefs.FEMALE ? "  ♀" : mark == Prefs.MALE ? "  ♂" : guessOn && r.femaleGuess() ? "  ♀?" : ""));
-            if (covers != null) covers.load(r.cover, img, coverWidth(), artH);
+            // Round 18 (F9/F10): a recent picture of the live, when one was made, instead of the cover.
+            android.graphics.Bitmap still = stillsOn ? LiveStills.get(PlayerActivity.keyOf(r)) : null;
+            if (still != null) showStill(PlayerActivity.keyOf(r), still);
+            else if (covers != null) covers.load(r.cover, img, coverWidth(), artH);
             else { img.setTag(r.cover); img.setImageDrawable(null); }
+        }
+
+        /** Shows the live still when this card shows that live (a late cover download then leaves it alone: other tag). */
+        void showStill(String key, android.graphics.Bitmap b) {
+            if (current == null || !key.equals(PlayerActivity.keyOf(current))) return;
+            img.setTag("still:" + key);
+            img.setImageBitmap(b);
         }
     }
 }

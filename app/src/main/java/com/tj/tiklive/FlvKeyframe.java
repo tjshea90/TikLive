@@ -3,7 +3,7 @@ package com.tj.tiklive;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /**
  * Round 18 (F7, Tj's wish: "a small, low resolution thumbnail still photo of each live stream in progress"): reads a live
@@ -34,7 +34,7 @@ final class FlvKeyframe {
     private static final byte[] START = {0, 0, 0, 1};
 
     /** Reads until the first H.264 keyframe. Null (with {@link #lastWhy}) when it is not H.264, too big, too slow, cut or cancelled. */
-    static Still read(InputStream in, int maxBytes, long maxMs, AtomicBoolean cancel) {
+    static Still read(InputStream in, int maxBytes, long maxMs, BooleanSupplier cancel) {
         Reader r = new Reader(in, maxBytes, maxMs, cancel);
         try {
             byte[] h = r.bytes(9);
@@ -254,11 +254,11 @@ final class FlvKeyframe {
         private final InputStream in;
         private final int max;
         private final long end;
-        private final AtomicBoolean cancel;
+        private final BooleanSupplier cancel;
         int read;
         private final byte[] scratch = new byte[4096];
 
-        Reader(InputStream in, int max, long maxMs, AtomicBoolean cancel) {
+        Reader(InputStream in, int max, long maxMs, BooleanSupplier cancel) {
             this.in = in;
             this.max = max;
             this.end = System.nanoTime() / 1_000_000L + maxMs;
@@ -268,7 +268,7 @@ final class FlvKeyframe {
         int left() { return max - read; }
 
         private void check() throws Stop {
-            if (cancel != null && cancel.get()) throw new Stop("cancelled");
+            if (cancel != null && cancel.getAsBoolean()) throw new Stop("cancelled");
             if (System.nanoTime() / 1_000_000L > end) throw new Stop("timeout");
         }
 

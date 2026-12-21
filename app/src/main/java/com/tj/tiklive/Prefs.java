@@ -462,6 +462,9 @@ public final class Prefs {
     public void setShowMarkedMale(boolean on) { p.edit().putBoolean("showMale", on).apply(); }
 
     /** On by default: the tablet shows the live's chat (read on the phone from the creator's live page). */
+    /** Round 18 (F9): Browse cards show a recent picture of each live (made from its small stream) instead of the cover. */
+    public boolean liveStills() { return p.getBoolean("liveStills", true); }
+    public void setLiveStills(boolean on) { p.edit().putBoolean("liveStills", on).apply(); }
     public boolean showChat() { return p.getBoolean("showChat", true); }
     public void setShowChat(boolean on) { p.edit().putBoolean("showChat", on).apply(); }
 

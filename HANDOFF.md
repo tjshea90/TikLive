@@ -19,8 +19,13 @@ Status ([x] = built and pushed):
 - [x] F5 phone: bridge.js roomKeys adds "pics: ..." field names; Room.coverIsAvatar; /diag "covers (live still / avatar / none)".
 - [x] F6 Room.tf + thumbStream/thumbSource (smallest H.264 FLV; sent as "tf" only when not among the sent streams).
 - [x] F7 FlvKeyframe.java (pure Java; stops at the first IDR; 160 KB / 2.5 s caps; SPS size parse).
-- [ ] F8 LiveThumbDecoder, F9 LiveStills + LiveThumbLoader + BrowseView wiring + Prefs/Settings, F10 PixelCopy, F11 tests
-Next step: F8 (new LiveThumbDecoder.java: software AVC MediaCodec -> RGB_565 box bitmap). Not compiled yet after F3-F7.
+- [x] F8 LiveThumbDecoder.java (software AVC first, one codec per frame, released at once; 3 failures = off for the run).
+- [x] F9 LiveStills.java (3 MB LRU, fresh 180 s, shown 20 min) + LiveThumbLoader.java (2 threads, queue 24, 60/min bucket,
+      10-min failure memo) + BrowseView (stills only after the grid stops; cancelQueued on scroll; pause on hide) +
+      Prefs.liveStills (default on) + Settings checkbox in BROWSE AND CHAT.
+- [x] F10 PlayerActivity.copyStill: PixelCopy 1.5 s after the first frame -> BrowseView.keepStill (black frames dropped).
+- [ ] F11 Round18Test + HANDOFF device checks
+Next step: F11 tests (Round18Test), then full build + tests, then release.
 Nothing in round 18 was run on a device or against TikTok.
 
 ## ROUND 17 (battery audit v1.0.47, 2026-12-21) - older block

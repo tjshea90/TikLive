@@ -697,6 +697,7 @@ public final class PlayerActivity extends Activity {
 
     @Override
     protected void onStop() {
+        main.removeCallbacks(stillCopy);             // round 18 (F10)
         watchNetwork(false);
         main.removeCallbacks(feedInfoPoll);
         stopPicks();
@@ -930,6 +931,7 @@ public final class PlayerActivity extends Activity {
                     sourceAt = 0;
                     streamLine();
                 }
+                scheduleStillCopy();          // round 18 (F10): this live's own picture for its Browse card
             }
             @Override public void onPlayerError(PlaybackException e) {
                 // Round 13b: the cause too ("Video format not supported: 12" = H.265 inside FLV; an HTTP status), so the log
@@ -1000,6 +1002,7 @@ public final class PlayerActivity extends Activity {
      * none can cover a profile's post video). Main thread.
      */
     private void dropPlayer(boolean afterFrame) {
+        main.removeCallbacks(stillCopy);             // round 18 (F10)
         watchStop();                    // round 12 F29: a released player reports no "stopped playing" of its own
         finishRelease();
         ExoPlayer p = player;
@@ -1014,6 +1017,81 @@ public final class PlayerActivity extends Activity {
         }
         p.release();
         surface.setVisibility(View.INVISIBLE);
+    }
+
+    // ---------------------------------------------------------------- round 18 (F10): a still of the live being watched
+
+    private int stillGen;
+    private Room stillRoom;
+    private boolean stillCopyOff;                 // PixelCopy failed twice this run: not tried again
+    private boolean stillCopyLogged;
+    private final Runnable stillCopy = this::copyStill;
+
+    /** 1.5 s after the first frame (the picture has settled): one copy of the video into this live's card still. */
+    private void scheduleStillCopy() {
+        main.removeCallbacks(stillCopy);
+        if (stillCopyOff || !prefs.liveStills() || room == null) return;
+        stillGen = playGen;
+        stillRoom = room;
+        main.postDelayed(stillCopy, 1500);
+    }
+
+    private void copyStill() {
+        final Room r = stillRoom;
+        if (stillGen != playGen || player == null || r == null || room != r || browse == null || !prefs.liveStills()) return;
+        if (surface.getVisibility() != View.VISIBLE || surface.getWidth() <= 0 || surface.getHeight() <= 0) return;
+        if (!surface.getHolder().getSurface().isValid()) return;
+        final int sw = surface.getWidth(), sh = surface.getHeight();
+        final int bw = sw >= sh ? 240 : Math.max(1, 240 * sw / sh), bh = sw >= sh ? Math.max(1, 240 * sh / sw) : 240;
+        final android.graphics.Bitmap bmp;
+        try {
+            bmp = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888);
+        } catch (Throwable e) {
+            return;
+        }
+        final int g = stillGen;
+        try {
+            android.view.PixelCopy.request(surface, bmp, result -> {
+                try {
+                    if (result != android.view.PixelCopy.SUCCESS) {
+                        stillCopyFailed("code " + result);
+                        return;
+                    }
+                    if (g != playGen || browse == null) return;
+                    int[] px = new int[48];
+                    for (int i = 0; i < px.length; i++) px[i] = bmp.getPixel((i % 8) * (bw - 1) / 7, (i / 8) * (bh - 1) / 5);
+                    if (mostlyBlack(px)) return;          // a video layer the copy could not see: no picture
+                    browse.keepStill(keyOf(r), bmp);
+                } catch (Throwable e) {
+                    stillCopyFailed(e.getClass().getSimpleName());
+                } finally {
+                    bmp.recycle();
+                }
+            }, main);
+        } catch (Throwable e) {
+            bmp.recycle();
+            stillCopyFailed(e.getClass().getSimpleName());
+        }
+    }
+
+    private int stillCopyFails;
+
+    private void stillCopyFailed(String why) {
+        if (!stillCopyLogged) { stillCopyLogged = true; Diag.log("live still from the player failed: " + why); }
+        if (++stillCopyFails >= 2) stillCopyOff = true;
+    }
+
+    /**
+     * Round 18 (F10): every sampled pixel is near black (luminance below 12), so the copy saw no video (or a black frame).
+     * Pure, unit-tested.
+     */
+    static boolean mostlyBlack(int[] argb) {
+        if (argb == null || argb.length == 0) return true;
+        for (int c : argb) {
+            int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+            if ((r * 299 + g * 587 + b * 114) / 1000 >= 12) return false;
+        }
+        return true;
     }
 
     private String label() {
@@ -3589,6 +3667,11 @@ public final class PlayerActivity extends Activity {
         }));
         String stat = browse == null ? "" : browse.guessStat();
         if (!stat.isEmpty()) col.addView(Ui.text(this, stat, 13, 0xFFBBBBBB));
+        col.addView(check("Show a recent picture of each live in Browse (made from the live's own small stream, only for the "
+                + "cards on the screen while the grid stands still: uses some data and a little tablet battery)", prefs.liveStills(), on -> {
+            prefs.setLiveStills(on);
+            if (browse != null) browse.stillsToggled(on);
+        }));
         col.addView(check("Show the live's chat (the phone reads it)", prefs.showChat(), on -> {
             prefs.setShowChat(on);
             if (on) startChat(); else stopChat();
