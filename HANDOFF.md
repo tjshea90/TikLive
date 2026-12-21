@@ -21,8 +21,20 @@ Plan (merged order): A measure -> B find more -> C rank better -> D detect and s
       (skip-above, C1/C2; Events.Sources, Prefs srcStats) and an event file taste-events.tsv (N8); its summary is in the
       tablet's Show log. Files: Discover.java, Events.java (new), bridge.js, TikTokBridge, Room, HelperService (/diag),
       MainActivity (log), PlayerActivity, Prefs; tests Round15MeasureTest.
-- [x] A released by the "Round 15 A: release" commit on main (CI run after 40; see GitHub releases)  - [ ] B  - [ ] C  - [ ] D  - [ ] audit + fixes released
-Next step: see the newest unticked box; details of B-D are in the studies' merged order (supplement section 3).
+- [x] A released by the "Round 15 A: release" commit on main = v1.0.41 (CI run 41).
+- [x] B-D BUILT on the work branch by the first session (3b0ca04 "B-D (in progress)" + fc83a34 tests): feed chains by channel
+      (N2/C4), search calls (R5/N11), related lives (R4), co-hosts (N6), catalog (N5), /picks, learned model + phone ranking
+      (N8/N1: /taste, sort 3), feed health (R2/N3/C3), modes with memory (N9) and blend/interleave (R3/C1/C2).
+      Files: TikTokBridge, HelperService, bridge.js, Discover, Events, Model (new), Catalog (new), Reco, Taste, BrowseView,
+      PlayerActivity, PhoneLink, Prefs, Room, Pairing; tests Round15FindRankTest, Round15AuditTest.
+- [x] First audit's fixes, part 1 (a200110) and part 2 (44683a5). CI branch build run 43 on 44683a5 GREEN.
+      The first session's audit findings LIST was never pushed (only its fixes), so it is unknown whether any finding was left open.
+- [ ] Second independent review of the whole round 15 diff (main..branch), each finding checked in code; fix what holds.
+      (In progress, 2026-12-21, resumed by another Claude session after the first was cut off by usage.)
+- [ ] CI branch build green -> release: fast-forward main to the release commit (message WITHOUT [no-release]); update this file.
+Next step: the second review (above). Resume: `git checkout claude/tiklive-round15-discovery`; review `git diff 9322349..HEAD`;
+branch build `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=claude/tiklive-round15-discovery`.
+Release: `git push origin <release-commit>:main` (fast-forward only), CI publishes the APK (same signing key).
 
 ## ROUND 14 (AI Hub merged report: W1-W6 + F1-F30, 2026-12-20) - resume here
 - RELEASED v1.0.38 (CI run 38 green: unit tests, APK, package + key check) from 9002263 = claude/tiklive-round13 = main.
