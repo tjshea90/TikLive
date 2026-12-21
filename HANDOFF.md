@@ -25,7 +25,20 @@ Status (one line per item, [x] = built and pushed):
 - [x] F17 c (isSearch ignores /suggest), d (/diag model line), e (phone screen line), g (feed chains line per fresh list)
 - [x] F18 tests (Round16Test 26, Round16ScreenTest 4) + comments (Reco 9.1 % floor, CoverLoader cache note)
 - [x] local: 299 tests green, assembleRelease OK, APK 1,434,104 bytes (v1.0.46: 1,421,716)
-- [ ] merge into claude/tiklive-round15-discovery, fast-forward main, watch CI release
+- [x] merged (fast-forward) into claude/tiklive-round15-discovery; main fast-forwarded to the "Round 16: release" commit;
+      CI on main builds, tests and releases v1.0.<run number> (see GitHub releases; must be > 46).
+Next step: Tj presses ⚙ Update on BOTH devices (the phone must be updated too: /marks, /ping examples, feed-replay
+changes and the Women topic's feed matching live on the phone). Then read these log lines (nothing was tested on a device):
+tablet `only unnamed FLVs for @x: asking the phone for the full list first`, `play: tap to frame N ms, ...`,
+`previous source had N stalls`, `the phone now reports its feed health: trying ...`, `the phone runs TikLive N, this
+tablet M`, `search 'x' taught: ...`, `picks search words: ...`, `marks sent to the phone`, `TikTok's gender on the grid's
+lives: ♀ N, ♂ M of T; top viewers: ...`, `follow on favorite @x: spaced by the phone, again in N s`;
+phone `feed repeat via fetch (channel N): status S`, `feed chain N: replays off after 3 with no answer`, `feed chains: ...`,
+`follow @x: answer was empty, the button now says ...`, `marks from the tablet: N creators`, per-word `api 'girls': ...`.
+Tuning knobs if the log says so: TikTokBridge.FOLLOW_GAP_MS (120 s), Model.POP (0.12), Discover.CHAIN_ZERO_STOP (3),
+Room.DEAD_FLV_MAX (128), Reco.WOMEN_WORDS, Topics.words(WOMEN).
+Left out on purpose (see the merged report's section 6): channel-86 promotion, deep-page cap, signed lookups during the
+check pause, chat start timing, HLS offset, new toolbar/menu controls, msToken/frontierSign replays.
 Nothing in round 16 was run on a device or against TikTok.
 
 ## ROUND 15 (discovery + recommendations, from two studies, 2026-12-20) - resume here
