@@ -2140,7 +2140,7 @@ public final class PlayerActivity extends Activity {
                     if (String.valueOf(e.getMessage()).startsWith("unknown")) { picksUnsupported = true; Diag.log("backup picks: the phone has an older TikLive (search topic used)"); }
                     else if (picksWanted) Diag.log("backup picks: " + e.getMessage());
                     how = "topic";
-                } catch (Exception e) { if (picksWanted) Diag.log("backup picks: " + e.getMessage()); }
+                } catch (Exception e) { if (picksWanted) Diag.log("backup picks: " + e.getMessage()); how = "topic"; }     // review T6: fall back
             } else how = "topic";
             // The old way (one search topic of learned words) when /picks could not search or the phone is older.
             // Round 15 audit: that page-load search is the phone's heaviest backup work: at most every 10 minutes, as
@@ -2161,7 +2161,7 @@ public final class PlayerActivity extends Activity {
                 if (prefs.browseOrder() != Prefs.ORDER_FORYOU) return;
                 if (browse.accountSource() && !prefs.tuneForYou() && browse.mode() != Reco.MODE_BLENDED) return;     // account, tuning off
                 long t = SystemClock.elapsedRealtime();
-                if (!fol.isEmpty()) browse.mergePicks(notHidden(fol), Room.PICK_FOLLOWING, t, false);
+                if (!fol.isEmpty()) browse.mergePicks(notHidden(fol), Room.PICK_FOLLOWING, t, false, false);     // review T1: add, never replace
                 if (g2 != null) browse.mergePicks(notHidden(g2), Room.PICK_RELATED, t, false);
                 browse.mergePicks(notHidden(g), Room.PICK_BACKUP, t);              // one redraw for all three
                 Diag.log((browse.accountSource() ? "learned picks: " : "backup picks: ") + browse.pickCount(Room.PICK_BACKUP) + " lives"
@@ -2402,6 +2402,11 @@ public final class PlayerActivity extends Activity {
         boolean endless = Topics.ALL.equals(prefs.browseTopic());
         pickTopic = prefs.browseTopic();           // round 14 F27
         noteOpen(shown, index);                    // round 15: the cards Tj passed over, and the one he chose
+        // Second review T2/T3: only the card Tj chose counts as a choice (strong "no" when left fast), and it counts for
+        // the source comparison only when the comparison saw it (All + For you, not pinned), like noteOpen's looks.
+        Room tap = shown.get(index);
+        tappedKey = keyOf(tap);
+        tappedSrc = Topics.ALL.equals(prefs.browseTopic()) && prefs.browseOrder() == Prefs.ORDER_FORYOU && !browse.pinned(tap);
         endOfList = !endless;
         swipeFrom = browseFetched;
         fetched = list.size();
@@ -2720,6 +2725,10 @@ public final class PlayerActivity extends Activity {
             watchCountedGood = false;
             watchStalls = 0;
             watchKind = kind;
+            // Second review T2/T3: was this the card tapped in the grid (not a live swiped to after it)? Once per tap.
+            watchChosen = "browse".equals(kind) && tappedKey != null && tappedKey.equals(keyOf(r));
+            watchSrcCount = watchChosen && tappedSrc;
+            if (watchChosen) tappedKey = null;
             watchHour = hourNow();
             watchPos = pos;
             // Round 15 audit: the source the grid showed it as (its ✦/◈/✧ mark), not only what the phone said on it.
@@ -2838,6 +2847,8 @@ public final class PlayerActivity extends Activity {
         modelDirty = true;
     }
     private String watchKind = "";
+    private String tappedKey;
+    private boolean tappedSrc, watchChosen, watchSrcCount;
 
     Events.Sources srcStats() {
         if (srcStats == null) srcStats = Events.Sources.parse(prefs.srcStats(), System.currentTimeMillis());
@@ -2889,18 +2900,19 @@ public final class PlayerActivity extends Activity {
         if (r == null || watchLiveSecs <= 0) return;
         int src = watchSrc >= 0 ? watchSrc : Events.srcOf(r.pick, r.follow);
         boolean good = !watchNo && Events.good(watchLiveSecs, watchGood);
-        boolean fromBrowse = "browse".equals(watchKind);
+        boolean fromBrowse = watchChosen;          // second review T2: the tapped card only, not lives swiped to after it
+        boolean countSrc = watchSrcCount;          // second review T3: plays counted where looks are counted
         int hour = watchHour >= 0 ? watchHour : hourNow();
         if (watchCounted) {
             if (!good || watchCountedGood) return;
             watchCountedGood = true;                         // back to it, and now a good watch: the good only
-            if (fromBrowse) { srcStats().goodLater(src); srcDirty = true; }
+            if (countSrc) { srcStats().goodLater(src); srcDirty = true; }
             if (!watchFav) teach(r, true, 1, hour, src);
         } else {
             watchCounted = true;
             watchCountedGood = good;
             // Only lives that came from Browse count for the sources (a favorites list or a search says nothing about them).
-            if (fromBrowse) { srcStats().played(src, good); srcDirty = true; }
+            if (countSrc) { srcStats().played(src, good); srcDirty = true; }
             if (watchNo) { /* the ⊘ taught it already */ }
             else if (good) teach(r, true, watchFav ? 1 : watchGood ? 2 : 1, hour, src);      // a ★ taught +2 already
             else if (watchStalls == 0 && watchLiveSecs >= 2) {

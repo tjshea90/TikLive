@@ -140,6 +140,10 @@ public final class TikTokBridge {
      */
     private final LinkedHashMap<String, Discover.Chain> chains = new LinkedHashMap<>();
     private String mainCh = "";
+    /** Second review (logic M2): the popularity order of the main channel's last answer, in TikTok's order (lock). */
+    private double mainRho = Double.NaN;
+    private int mainRhoN;
+    private long mainRhoAt = -1;
     private boolean extrasMade;
     private final LinkedHashMap<String, String> replayCh = new LinkedHashMap<>();     // replay id -> its channel
     private String lastNote = "";
@@ -871,16 +875,17 @@ public final class TikTokBridge {
                     sortRooms(snap, sort);
                     // Round 13 (review M5): TikTok's own order is the order of the FRESH page (its algorithm's for the account);
                     // lives only kept from earlier looks follow it (they kept their old places in the map).
-                    if (sort == SORT_NONE) freshFirst(snap, t0);
+                    // Second review (phone M1): "For you" without a trained model is TikTok's order too, fresh page first.
+                    if (sort == SORT_NONE || (sort == SORT_FORYOU && (phoneModel == null || !phoneModel.trained()))) freshFirst(snap, t0);
                     if (sort == SORT_FORYOU) Diag.log("for you ranked: " + snap.size() + " lives with the model (" + (phoneModel == null ? "none: TikTok's order" : phoneModel.examples + " examples") + ")");
                     if (lastWhy().isEmpty() && !snap.isEmpty()) { firstSort = sort; firstAt = t0; }
                     // Round 15 (supplement N3): how closely TikTok's own order of this fresh page follows viewer counts.
-                    List<Long> v = new ArrayList<>();
-                    for (Room r : feed.values()) { if (r.seenAt >= t0 && r.isLive()) v.add(r.viewers); if (v.size() >= 60) break; }
-                    double rho = Discover.popularity(v);
+                    // Second review (logic M2): read in the ANSWER's order of the page's main channel (rooms() keeps it); the
+                    // feed map keeps a re-seen live in its old slot and mixes the extra channels, so it is not TikTok's order.
+                    double rho = mainRhoAt >= t0 ? mainRho : Double.NaN;
                     if (!Double.isNaN(rho)) {
-                        Discover.STATS.popularity(rho, v.size());
-                        Diag.log(String.format(java.util.Locale.US, "feed check: popularity order %.2f over %d fresh lives (1 = most viewers first)", rho, v.size()));
+                        Discover.STATS.popularity(rho, mainRhoN);
+                        Diag.log(String.format(java.util.Locale.US, "feed check: popularity order %.2f over %d lives of the main channel's last answer (1 = most viewers first)", rho, mainRhoN));
                     }
                 }
             } else {
@@ -1390,6 +1395,7 @@ public final class TikTokBridge {
         // words at once, about a second each, no search page loads). Enough lives from them: no page is walked this time.
         // Audit: not again for the same topic within 3 minutes while its pool still holds enough lives.
         boolean apiAgain;
+        long apiSpent = 0, apiStart = SystemClock.elapsedRealtime();
         synchronized (lock) {
             Long last = searchApiTopicAt.get(id);
             apiAgain = last == null || SystemClock.elapsedRealtime() - last >= SEARCH_API_TOPIC_MS || pool.rooms.size() < 12;
@@ -1398,6 +1404,7 @@ public final class TikTokBridge {
             long apiMs = Math.min(waitMs - 6000, 14_000);
             synchronized (lock) { searchApiTopicAt.put(id, SystemClock.elapsedRealtime()); while (searchApiTopicAt.size() > 40) evictFirst(searchApiTopicAt); }
             List<Room> api = apiMs >= 4000 ? searchApi(Topics.words(id), apiMs, "topic") : new ArrayList<>();
+            apiSpent = SystemClock.elapsedRealtime() - apiStart;
             synchronized (lock) {
                 if (job != my) { why.set("taken"); return slice(pool.rooms, from, n); }
                 long now = SystemClock.elapsedRealtime();
@@ -1413,7 +1420,9 @@ public final class TikTokBridge {
                 }
             }
         }
-        long start = SystemClock.elapsedRealtime(), end = start + waitMs;
+        // Second review (phone M3): the walk gets the time the search calls left (it got a fresh budget, so the feed
+        // fallback after an empty walk had about 2 s of its 14).
+        long start = SystemClock.elapsedRealtime(), end = start + Math.max(4000, waitMs - apiSpent);
         while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             long now = SystemClock.elapsedRealtime();
             String open = null;
@@ -3436,12 +3445,14 @@ public final class TikTokBridge {
                                 + Discover.statusCode(text) + (a[2].isEmpty() ? "" : " (" + a[2] + ")")) + " in " + (SystemClock.elapsedRealtime() - a0) + " ms";
                         Discover.STATS.search(line);           // each call in the report; the log gets one line per batch
                         synchronized (detail) { if (detail.length() < 300) detail.append(detail.length() == 0 ? "" : "; ").append(w).append(' ').append(noAnswer ? "-" : http + "/" + live); }
-                        if (http == 403 || http == 429) refusedBy(http, "a live search");
+                        // Second review (phone M2): the search address is a guess; TikTok forbidding it (403) stops the search
+                        // calls for 30 minutes, not every ask of the phone. "Too many" (429) still pauses everything.
+                        if (http == 429) refusedBy(http, "a live search");
                         boolean dead = false;
                         synchronized (lock) {
                             int[] st = searchStrike(searchApiBad, noAnswer, bad);
                             searchApiBad = st[0];
-                            if (st[1] == 1 && searchApiDeadUntil < SystemClock.elapsedRealtime()) {
+                            if ((st[1] == 1 || http == 403) && searchApiDeadUntil < SystemClock.elapsedRealtime()) {
                                 searchApiDeadUntil = SystemClock.elapsedRealtime() + SEARCH_API_DEAD_MS;
                                 dead = true;
                             }
@@ -3463,13 +3474,20 @@ public final class TikTokBridge {
         // for 30 minutes after 2 such batches in a row, as for refused answers.
         boolean emptyDead = false;
         synchronized (lock) {
+            // Second review (phone M3): a batch whose calls all went unanswered counts as one bad answer (each one cost the
+            // topic's first page up to 14 s and never counted).
+            if (asked.get() > 0 && answered.get() == 0) {
+                int[] st = searchStrike(searchApiBad, false, true);
+                searchApiBad = st[0];
+                if (st[1] == 1 && searchApiDeadUntil < SystemClock.elapsedRealtime()) { searchApiDeadUntil = SystemClock.elapsedRealtime() + SEARCH_API_DEAD_MS; emptyDead = true; }
+            }
             if (!got.isEmpty()) searchApiEmpty = 0;
             else if (answered.get() > 0 && bads.get() < answered.get() && ++searchApiEmpty >= SEARCH_API_EMPTY_STOP) {
                 searchApiEmpty = 0;
                 if (searchApiDeadUntil < SystemClock.elapsedRealtime()) { searchApiDeadUntil = SystemClock.elapsedRealtime() + SEARCH_API_DEAD_MS; emptyDead = true; }
             }
         }
-        if (emptyDead) Diag.log("search calls stopped for 30 minutes (answers with no lives twice): topics use TikTok's search pages");
+        if (emptyDead) Diag.log("search calls stopped for 30 minutes (no answers or no lives, batch after batch): topics use TikTok's search pages");
         if (!got.isEmpty()) catalogSee(got);
         String sum = "search calls (" + kind + "): " + asked.get() + " words, " + got.size() + " lives in " + (SystemClock.elapsedRealtime() - t0) + " ms";
         synchronized (detail) { if (detail.length() > 0) sum += " [" + detail + "]"; }
@@ -3685,6 +3703,7 @@ public final class TikTokBridge {
                     // Round 15 (study R4): on a creator's live page (chat, /watch, a live lookup) the lives TikTok shows beside
                     // that creator are its own "more like this" picks for the signed-in account: kept apart (related), marked ◈.
                     String pageUser = page.startsWith("user:") ? page.substring(5) : null;
+                    List<Long> order = toFeed ? new ArrayList<>() : null;    // second review (logic M2): answer order
                     for (int i = 0; i < a.length(); i++) {
                         Room r = Room.parseAny(a.optJSONObject(i));
                         if (r == null) continue;
@@ -3705,6 +3724,7 @@ public final class TikTokBridge {
                         // LIVE only lists lives, so it counts as live; the tablet looks its streams up when tapped.
                         if (searchPage) liveBySearch(r);
                         if (!r.isLive()) continue;              // the tablet could not show it either (one rule: Room.isLive)
+                        if (order != null && order.size() < 60) order.add(r.viewers);
                         r.seenAt = now;
                         if (tg != found) r.trimStreams();       // the tablet's first choices only (memory; /room has them all)
                         if (tg == related) {
@@ -3742,6 +3762,7 @@ public final class TikTokBridge {
                             Discover.Chain ch = chain(Discover.channelOf(absolute(src)), false);
                             boolean was = ch.stopped;
                             ch.fresh(added, a.length());
+                            if (ch.main && order != null && order.size() >= 2) { mainRho = Discover.popularity(order); mainRhoN = order.size(); mainRhoAt = now; }
                             if (ch.stopped && !was) chainStopped = ch.ch + ": " + ch.stopWhy;
                         }
                     }
@@ -4025,12 +4046,16 @@ public final class TikTokBridge {
         public void reply(String id, int status, String body) {
             if (!trusted()) return;
             String chStop = null, ch;
+            boolean mainCh = true;
             synchronized (lock) {
                 replayCounts.merge(status, 1, Integer::sum);
                 ch = id == null ? null : replayCh.remove(id);
                 Discover.Chain c = ch == null ? null : chains.get(ch);
                 if (c != null) {
                     boolean was = c.stopped;
+                    mainCh = c.main;
+                    // Second review (phone M2): an extra (unproven) channel that TikTok forbids stops at once.
+                    if (status == 403 && !c.main && !c.stopped) c.stop("http 403");
                     c.refusedBy(status);
                     if (c.stopped && !was) chStop = c.ch + ": " + c.stopWhy;
                 }
@@ -4038,7 +4063,9 @@ public final class TikTokBridge {
             if (status != 200) Diag.log("feed repeat" + (ch == null ? "" : " (channel " + ch + ")") + " answered " + status);
             if (chStop != null) Diag.log("feed chain " + chStop + ": stopped");
             // TikTok says "too many" or "forbidden": TikLive's own asks pause (the page itself still works).
-            if (status == 403 || status == 429) noteRefused("http:" + status, "the feed repeat");
+            // Second review (phone M2): a 403 on an extra channel stops that chain only; the shared pause is for "too many"
+            // (429) and for the page's own main channel.
+            if (status == 429 || (status == 403 && mainCh)) noteRefused("http:" + status, "the feed repeat");
         }
     }
 

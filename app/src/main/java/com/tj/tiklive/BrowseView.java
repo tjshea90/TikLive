@@ -518,7 +518,13 @@ final class BrowseView extends LinearLayout {
     void mergePicks(List<Room> rooms, int kind, long now) { mergePicks(rooms, kind, now, true); }
 
     /** {@link #mergePicks}; {@code redraw} false when the caller merges more kinds and redraws once (round 15 audit). */
-    void mergePicks(List<Room> rooms, int kind, long now, boolean redraw) {
+    void mergePicks(List<Room> rooms, int kind, long now, boolean redraw) { mergePicks(rooms, kind, now, redraw, true); }
+
+    /**
+     * {@link #mergePicks}; {@code replace} false only adds and refreshes (second review T1: /picks brings the few followed
+     * creators it happened to look up, which must not drop the ◉ lives /following merged a moment before).
+     */
+    void mergePicks(List<Room> rooms, int kind, long now, boolean redraw, boolean replace) {
         java.util.HashSet<String> keep = new java.util.HashSet<>();
         for (Room r : rooms) {
             if (r == null || r.user.isEmpty() || !r.isLive()) continue;
@@ -538,7 +544,7 @@ final class BrowseView extends LinearLayout {
         while (it.hasNext()) {
             java.util.Map.Entry<String, Room> e = it.next();
             Long at = pickSeenAt.get(e.getKey());
-            if ((e.getValue().pick == kind && !keep.contains(e.getKey())) || at == null || now - at > PICK_KEEP_MS) {
+            if ((replace && e.getValue().pick == kind && !keep.contains(e.getKey())) || at == null || now - at > PICK_KEEP_MS) {
                 pickSeenAt.remove(e.getKey());
                 it.remove();
             }

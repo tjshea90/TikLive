@@ -226,7 +226,7 @@
       x.addEventListener('load', function () {
         try {
           B.seen(String(x.__tlu));
-          refusedCheck(x.__tlu, x.status);
+          if (!x.__tlMine) refusedCheck(x.__tlu, x.status);   // second review (phone M2): the phone's own replays: Java reads their status
           var dk = dataKind(x.__tlu);
           if (x.responseType === '' || x.responseType === 'text') { if (dk) sendData(dk, x.__tlu, x.responseText); harvest(x.responseText, x.__tlu, x.status); }
           else if (x.responseType === 'json' && x.response) {
@@ -831,6 +831,7 @@
       var x = new XMLHttpRequest();
       x.open('GET', url, true);
       x.withCredentials = true;
+      x.__tlMine = 1;
       x.onload = function () { try { B.reply(id, x.status, ''); } catch (e) {} };
       x.onerror = function () { try { B.reply(id, 0, ''); } catch (e) {} };
       x.send();
