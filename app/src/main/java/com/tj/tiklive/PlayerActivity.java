@@ -1753,6 +1753,7 @@ public final class PlayerActivity extends Activity {
                 boolean busy = f.optBoolean("busy");
                 boolean grew = total > phoneTotal;
                 phoneTotal = total;
+                browse.setPhoneTotal(total);                // round 18 (F3): the count line says how many the phone holds
                 // Round 14 F22: the grid stopped asking (an empty page came earlier) while the phone found more: ask on, from
                 // what the phone holds (no page load there), so an endless scroll is not stuck behind a ⟳.
                 // Only for lives found since the last such resume (resumeTotal), so it can never keep the phone busy by itself.
@@ -1972,6 +1973,7 @@ public final class PlayerActivity extends Activity {
                 if (all) {
                     phoneLooking = !meta[3].isEmpty();
                     if (!meta[2].isEmpty()) phoneTotal = Integer.parseInt(meta[2]);
+                    browse.setPhoneTotal(phoneTotal);       // round 18 (F3)
                     browse.setLooking(phoneLooking);
                     main.removeCallbacks(feedInfoPoll);
                     if (phoneLooking) main.postDelayed(feedInfoPoll, 15_000);

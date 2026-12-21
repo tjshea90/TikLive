@@ -418,6 +418,19 @@ final class BrowseView extends LinearLayout {
     private void logCoverStats() {
         String st = covers == null ? "" : covers.takeStats();
         if (!st.isEmpty()) Diag.log("browse " + st);
+        if (rebuilds > 0) Diag.log(rebuildLine(rebuilds, slowestMs, slowestLives));
+        rebuilds = 0;
+        slowestMs = 0;
+        slowestLives = 0;
+    }
+
+    // Round 18 (F4): grid rebuilds since the last report, and the slowest one (decides whether MAX_KEPT may grow).
+    private int rebuilds, slowestLives;
+    private long slowestMs;
+
+    /** Round 18 (F4): the log line for the grid's rebuild times. Pure, unit-tested. */
+    static String rebuildLine(int n, long ms, int lives) {
+        return "browse rebuilds: " + n + ", slowest " + ms + " ms at " + lives + " lives";
     }
 
     /** The app left the screen or memory is short: stop the picture work and give back its memory. */
@@ -464,6 +477,14 @@ final class BrowseView extends LinearLayout {
     boolean firstLook(String key) { return looked.add(key); }
     boolean firstPair(String key) { return paired.add(key); }
     private void newList() { looked.clear(); paired.clear(); }
+
+    /** Round 18 (F3): how many lives the phone holds now (Browse "All"; 0 = not known): shown on the count line. */
+    private int phoneTotal;
+    void setPhoneTotal(int n) {
+        if (n == phoneTotal) return;
+        phoneTotal = n;
+        updateInfo();
+    }
 
     /** The source a card is shown as (its held pick when it has one): what its looks and plays are counted as. */
     int srcFor(Room r) { return Events.srcOf(pickOf(r), r.follow); }
@@ -637,6 +658,7 @@ final class BrowseView extends LinearLayout {
     private void chooseTopic(String id) {
         if (id.equals(prefs.browseTopic())) return;
         prefs.setBrowseTopic(id);
+        phoneTotal = 0;                                // round 18 (F3): the next All list says it again
         if (!Topics.ALL.equals(id)) prefs.setTopicUse(bumpUse(prefs.topicUse(), id, 1));     // round 14 F27
         note = "";
         all.clear();
@@ -707,7 +729,15 @@ final class BrowseView extends LinearLayout {
         android.view.View c0 = grid.getChildAt(0);
         int topPx = c0 == null ? 0 : c0.getTop();       // second review T9: the same pixel offset, not a jump of up to a row
         rebuiltTopic = topic0;
-        rebuildNow();
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        try {
+            rebuildNow();
+        } finally {
+            // Round 18 (F4): how long the filter/sort/variety pass takes on the UI thread (logged once per hide, see logCoverStats).
+            long ms = android.os.SystemClock.elapsedRealtime() - t0;
+            rebuilds++;
+            if (ms >= slowestMs) { slowestMs = ms; slowestLives = all.size(); }
+        }
         if (topKey != null && (first >= shown.size() || !topKey.equals(PlayerActivity.keyOf(shown.get(first))))) {
             for (int i = 0; i < shown.size(); i++) {
                 if (topKey.equals(PlayerActivity.keyOf(shown.get(i)))) { grid.setSelectionFromTop(i, topPx); break; }
@@ -877,7 +907,8 @@ final class BrowseView extends LinearLayout {
     private void updateInfo() {
         if (!message.isEmpty()) { info.setText(message); return; }
         String src = Topics.ALL.equals(prefs.browseTopic()) && !sourceLine.isEmpty() ? sourceLine + tunedNote() + "\n" : "";
-        info.setText(src + infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive));
+        int phoneN = Topics.ALL.equals(prefs.browseTopic()) ? phoneTotal : 0;
+        info.setText(src + infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive, phoneN));
     }
 
     /** Round 14 F24/F25: what TikLive's learning adds to the account's "For you" ("" when nothing). */
@@ -928,8 +959,14 @@ final class BrowseView extends LinearLayout {
 
     /** Round 12 F22: "· ★ N live" when live favorites are at the top. */
     static String infoText(int shownN, int hiddenN, String order, String topic, boolean loading, String note, boolean looking, int favLiveN) {
+        return infoText(shownN, hiddenN, order, topic, loading, note, looking, favLiveN, 0);
+    }
+
+    /** Round 18 (F3): "· N on the phone" when the phone holds more lives than the grid has (0 = not known: today's text). */
+    static String infoText(int shownN, int hiddenN, String order, String topic, boolean loading, String note, boolean looking, int favLiveN, int phoneN) {
         if (shownN == 0 && !loading) return hiddenN > 0 ? "No lives to show · " + hiddenN + " hidden by the filter." : "No lives to show.";
-        String t = shownN + " found" + (looking ? " · still looking" : " so far") + " · " + topic;
+        String t = shownN + " found" + (looking ? " · still looking" : " so far")
+                + (phoneN > shownN + hiddenN ? " · " + phoneN + " on the phone" : "") + " · " + topic;
         if (favLiveN > 0) t += " · ★ " + favLiveN + " live";
         if (hiddenN > 0) t += " · " + hiddenN + " hidden";
         t += " · " + order;

@@ -27,6 +27,8 @@ public final class Room {
     public long viewers = -1;
     public int status = 0;        // 0 unknown, 2 live, 4 ended
     public String cover = "";
+    /** Round 18 (F5): the cover is the creator's photo (TikTok sent no live cover). Phone side only, never sent. */
+    transient boolean coverIsAvatar;
     public final List<Stream> streams = new ArrayList<>();
     /** Phone only: SystemClock.elapsedRealtime() when the helper last saw this room (kept lists drop old ones). */
     public long seenAt;
@@ -309,7 +311,7 @@ public final class Room {
             r.title = str(live, "title");
             r.cover = str(live, "coverUrl");
             // Round 14 F20: no cover: the creator's picture, not an empty coloured tile.
-            if (r.cover.isEmpty()) r.cover = str(user, "avatarMedium", "avatarLarger", "avatarThumb");
+            if (r.cover.isEmpty()) { r.cover = str(user, "avatarMedium", "avatarLarger", "avatarThumb"); r.coverIsAvatar = !r.cover.isEmpty(); }
             JSONObject stats = live.optJSONObject("liveRoomStats");
             if (stats != null) r.viewers = stats.optLong("userCount", -1);
             if (r.roomId.isEmpty()) r.roomId = str(live, "roomId", "id_str");
@@ -346,8 +348,10 @@ public final class Room {
             r.nick = str(owner, "nickname");
             r.gender = gender(owner);
             // Round 14 F20: no cover: the creator's picture, not an empty coloured tile.
+            boolean noCover = r.cover.isEmpty();
             if (r.cover.isEmpty()) r.cover = firstUrl(owner.optJSONObject("avatar_medium"));
             if (r.cover.isEmpty()) r.cover = firstUrl(owner.optJSONObject("avatar_thumb"));
+            r.coverIsAvatar = noCover && !r.cover.isEmpty();
             JSONObject fi = owner.optJSONObject("follow_info");
             if (fi != null) r.follow = Math.max(0, fi.optInt("follow_status", 0));
         }
@@ -542,8 +546,50 @@ public final class Room {
                         .put("w", s.width).put("h", s.height).put("br", s.bitrate));
             }
             o.put("streams", a);
+            // Round 18 (F6): the small H.264 FLV the tablet reads one keyframe of for a live still. Sent only when the tablet
+            // could not find it among the streams above (its own pick over those gives the same stream otherwise).
+            Stream t = thumbStream();
+            String tfu = !tf.isEmpty() ? tf : t == null ? "" : t.flv;
+            if (!tfu.isEmpty() && (t == null || !send.contains(t) || !tfu.equals(t.flv))) o.put("tf", tfu);
         } catch (JSONException ignored) { }
         return o;
+    }
+
+    /** Round 18 (F6): the live-still address the phone sent ("tf"); "" when none (older phone, or it is in the streams). */
+    public String tf = "";
+
+    /**
+     * Round 18 (F6): the stream a live still is read from: the smallest H.264 FLV (named H.264 before unnamed, unknown sizes
+     * last), never H.265, audio only, or an FLV that already failed to open. Null when none. Pure, unit-tested.
+     */
+    Stream thumbStream() {
+        Stream best = null;
+        for (Stream s : streams) {
+            if (s.flv.isEmpty() || s.isHevc() || "ao".equals(s.quality) || deadFlv(s.flv)) continue;
+            if (best == null || thumbBetter(s, best)) best = s;
+        }
+        return best;
+    }
+
+    private static boolean thumbBetter(Stream a, Stream b) {
+        if (a.unnamed() != b.unnamed()) return !a.unnamed();
+        int sa = a.shortSide(), sb = b.shortSide();
+        if ((sa > 0) != (sb > 0)) return sa > 0;
+        return sa < sb;
+    }
+
+    /** Round 18 (F6): the largest short side a still is read from (a bigger keyframe would pass the byte cap anyway). */
+    static final int THUMB_MAX_SIDE = 720;
+
+    /**
+     * Round 18 (F6), tablet: the FLV address to read a live still from: the phone's "tf", else the smallest H.264 FLV among
+     * the streams this tablet has, when it is no bigger than {@link #THUMB_MAX_SIDE}. "" when there is none.
+     */
+    String thumbSource() {
+        if (!tf.isEmpty()) return deadFlv(tf) ? "" : tf;
+        Stream t = thumbStream();
+        if (t == null || t.shortSide() > THUMB_MAX_SIDE) return "";
+        return t.flv;
     }
 
     public static Room fromJson(JSONObject o) {
@@ -562,6 +608,8 @@ public final class Room {
         r.tag = o.optString("tag", "");
         if (r.tag.length() > 40) r.tag = "";
         r.fq = o.optInt("fq", -1);
+        r.tf = o.optString("tf", "");                         // round 18 (F6)
+        if (r.tf.length() > 1500 || !r.tf.startsWith("http")) r.tf = "";
         JSONArray a = o.optJSONArray("streams");
         if (a != null) {
             for (int i = 0; i < a.length(); i++) {

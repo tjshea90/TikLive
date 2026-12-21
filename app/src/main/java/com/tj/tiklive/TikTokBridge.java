@@ -95,6 +95,8 @@ public final class TikTokBridge {
     static final long OWNER_PASS_MS = 60_000;
     /** Sign-in mode ends by itself after this long, so a forgotten sign-in never blocks the tablet for good. */
     static final long MANUAL_MS = 10 * 60 * 1000L;
+    // Round 18 (F5): live rooms taken in whose card picture is TikTok's live cover / the creator's photo / nothing (hold lock).
+    private int coversLive, coversAvatar, coversNone;
     /** A topic whose searches loaded and came back empty is not searched again for this long (that topic only). */
     static final long SEARCH_DEAD_MS = 3 * 60 * 1000L;
     static final int MAX_POOLS = 6;
@@ -3836,6 +3838,8 @@ public final class TikTokBridge {
                             relatedFrom = pageUser;
                         }
                         if (seenLive.size() < 200) seenLive.add(r);
+                        // Round 18 (F5): how often the card picture is TikTok's live cover, the creator's photo, or none.
+                        if (r.cover.isEmpty()) coversNone++; else if (r.coverIsAvatar) coversAvatar++; else coversLive++;
                         Room old = tg.get(r.key());
                         if (old == null) {
                             // Full: the oldest entry makes room (it is the most likely to have ended), so new lives still come in.
@@ -3870,6 +3874,7 @@ public final class TikTokBridge {
                         }
                     }
                     total = target.size();
+                    Discover.STATS.set("covers (live still / avatar / none)", coversLive + " / " + coversAvatar + " / " + coversNone);   // round 18 (F5)
                     String name = shortUrl(src);
                     firstFromSrc = added > 0 && srcLogged.size() < 40 && srcLogged.add(name);
                     lock.notifyAll();
@@ -3986,7 +3991,7 @@ public final class TikTokBridge {
         @JavascriptInterface
         public void roomKeys(String line) {
             if (!trusted() || line == null) return;
-            String t = line.length() > 1500 ? line.substring(0, 1500) : line;
+            String t = line.length() > 1800 ? line.substring(0, 1800) : line;
             Discover.STATS.keys(t);
             // Round 15 audit: logged once per kind of page per run (each page load sent them again: log spam).
             int c = t.indexOf(':');

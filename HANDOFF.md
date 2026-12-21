@@ -14,8 +14,13 @@ Status ([x] = built and pushed):
 - [x] F1 phone: an unfinished sign-in page closes itself 10 min + 2 s later when the helper is asleep/off
       (TikTokBridge.signInExpiry / shouldCloseExpiredSignIn); MainActivity.onStart closes it when asleep too.
 - [x] F2 phone: harvest "wait" passes sleep the full gap without the wake lock (HelperService.harvestLoop pageBusy).
-- [ ] F3 .. F11 (in this order)
-Next step: F3 (BrowseView.infoText phoneN overload + setPhoneTotal; PlayerActivity feedInfoPoll / loadBrowse).
+- [x] F3 tablet: count line "· N on the phone" (BrowseView.setPhoneTotal / infoText 9-arg; reset on topic change).
+- [x] F4 tablet: "browse rebuilds: N, slowest X ms at Y lives" on hide/release (BrowseView.rebuildLine).
+- [x] F5 phone: bridge.js roomKeys adds "pics: ..." field names; Room.coverIsAvatar; /diag "covers (live still / avatar / none)".
+- [x] F6 Room.tf + thumbStream/thumbSource (smallest H.264 FLV; sent as "tf" only when not among the sent streams).
+- [x] F7 FlvKeyframe.java (pure Java; stops at the first IDR; 160 KB / 2.5 s caps; SPS size parse).
+- [ ] F8 LiveThumbDecoder, F9 LiveStills + LiveThumbLoader + BrowseView wiring + Prefs/Settings, F10 PixelCopy, F11 tests
+Next step: F8 (new LiveThumbDecoder.java: software AVC MediaCodec -> RGB_565 box bitmap). Not compiled yet after F3-F7.
 Nothing in round 18 was run on a device or against TikTok.
 
 ## ROUND 17 (battery audit v1.0.47, 2026-12-21) - older block

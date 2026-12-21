@@ -97,10 +97,17 @@
     try {
       var tags = [], ks = Object.keys(o);
       for (var i = 0; i < ks.length; i++) if (/tag|categ|game|topic|label/i.test(ks[i])) tags.push(ks[i] + '=' + short(o[ks[i]]));
+      // Round 18 (F5): which picture fields a room carries (names and shapes only, never an address), so a recent-frame
+      // field, if TikTok sends one, can be read later. The nested liveRoom (api-live shape) is looked at too.
+      var pics = [], lr = o.liveRoom && typeof o.liveRoom === 'object' ? o.liveRoom : null;
+      var PIC = /cover|thumb|snap|frame|poster|screen|shot|image|img|pic/i;
+      for (var p = 0; p < ks.length; p++) if (PIC.test(ks[p])) pics.push(ks[p] + '=' + short(o[ks[p]]));
+      if (lr) { var lk = Object.keys(lr); for (var q = 0; q < lk.length; q++) if (PIC.test(lk[q])) pics.push('liveRoom.' + lk[q] + '=' + short(lr[lk[q]])); }
       var own = o.owner || o.user;
       var line = kind + ': room [' + ks.slice(0, 45).join(' ') + ']' + (own && typeof own === 'object' ? ' owner [' + Object.keys(own).slice(0, 30).join(' ') + ']' : '')
-        + (tags.length ? ' tags: ' + tags.join('; ') : ' no tag fields');
-      B.roomKeys(line.slice(0, 1500));
+        + (tags.length ? ' tags: ' + tags.join('; ') : ' no tag fields')
+        + (pics.length ? ' pics: ' + pics.slice(0, 12).join('; ') : ' no picture fields');
+      B.roomKeys(line.slice(0, 1800));
     } catch (e) {}
   }
 
