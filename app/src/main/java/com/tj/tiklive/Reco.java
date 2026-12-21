@@ -357,6 +357,35 @@ final class Reco {
         return String.join(",", out);
     }
 
+    /**
+     * Round 16 (F12, W3-W5): the words the phone searches for picks, from everything TikLive learned: the model's best words
+     * (2), the newest typed searches (2), one women's word while "♀ first" is on ({@code womenWord}, "" otherwise), then the
+     * watched creators' and favorites' words. Each once; the callers keep the first few (no extra calls on the phone). Pure.
+     */
+    static List<String> pickWordList(List<String> modelWords, List<String> searchNewestFirst, String womenWord, List<String> tasteWords) {
+        List<String> out = new ArrayList<>();
+        addSome(out, modelWords, 2);
+        addSome(out, searchNewestFirst, 2);
+        if (womenWord != null && !womenWord.isEmpty() && !out.contains(womenWord)) out.add(womenWord);
+        addSome(out, tasteWords, Integer.MAX_VALUE);
+        return out;
+    }
+
+    private static void addSome(List<String> out, List<String> from, int max) {
+        if (from == null) return;
+        int k = 0;
+        for (String w : from) {
+            if (k >= max) break;
+            String t = w == null ? "" : w.toLowerCase(Locale.ROOT).trim();
+            if (!t.matches("[a-z0-9]{3,20}") || out.contains(t)) continue;
+            out.add(t);
+            k++;
+        }
+    }
+
+    /** Round 16 (F12): the women's search words, used in turn (one per ask). */
+    static final String[] WOMEN_WORDS = {"women", "girls"};
+
     /** Whether an id is a backup search topic (safe to put in an address). */
     static boolean isPicks(String id) {
         return id != null && id.matches("p:[a-z0-9]{3,20}(,[a-z0-9]{3,20}){0," + (MAX_PICK_WORDS - 1) + "}");

@@ -111,8 +111,28 @@ public final class TikTokBridge {
     /** Round 15: a new model from the tablet (/taste); null clears it. */
     static void setPhoneModel(Model m) { phoneModel = m; }
     static boolean hasPhoneModel() { return phoneModel != null; }
+
+    /** Round 16 (F13): Tj's own ♀/♂ marks as the tablet last sent them (user lower case -> Prefs.FEMALE / MALE). */
+    private static volatile java.util.Map<String, Integer> phoneMarks = java.util.Collections.emptyMap();
+    static void setPhoneMarks(java.util.Map<String, Integer> m) { phoneMarks = m == null ? java.util.Collections.emptyMap() : m; }
+    static int phoneMarkOf(String user) {
+        if (user == null || user.isEmpty()) return 0;
+        Integer v = phoneMarks.get(user.toLowerCase(java.util.Locale.ROOT));
+        return v == null ? 0 : v;
+    }
+    /** Round 16 (F13): the marks for the model's order on the phone. */
+    static final Model.Marks PHONE_MARKS = TikTokBridge::phoneMarkOf0;
+    private static int phoneMarkOf0(Room r) { return phoneMarkOf(r.user); }
     /** Round 16 (F17 e): the examples of the model the tablet sent, -1 when none. */
     static int phoneModelExamples() { Model m = phoneModel; return m == null ? -1 : m.examples; }
+    /** Round 16 (F17 d): the tablet's model and marks as the phone holds them, for /diag. */
+    static String phoneModelText() {
+        Model m = phoneModel;
+        int f = 0, ma = 0;
+        for (Integer v : phoneMarks.values()) { if (v == Prefs.FEMALE) f++; else if (v == Prefs.MALE) ma++; }
+        return (m == null ? "none" : m.examples + " examples" + (m.trained() ? " (ranks For you)" : " (still learning)"))
+                + ", marks ♀ " + f + " ♂ " + ma;
+    }
 
     private static TikTokBridge instance;
 
@@ -990,7 +1010,7 @@ public final class TikTokBridge {
         if (m == null || l.size() < 2 || !m.trained()) return;
         List<Room> fol = new ArrayList<>(), rest = new ArrayList<>();
         for (Room r : l) (r.follow > 0 || r.pick == Room.PICK_FOLLOWING ? fol : rest).add(r);
-        synchronized (m) { m.sort(rest, null, hourOfDay, SystemClock.elapsedRealtime(), Model.today()); }
+        synchronized (m) { m.sort(rest, PHONE_MARKS, hourOfDay, SystemClock.elapsedRealtime(), Model.today()); }   // F13: Tj's marks too
         l.clear();
         l.addAll(fol);
         l.addAll(rest);
@@ -1172,7 +1192,7 @@ public final class TikTokBridge {
             feedAtLastMore = size;
             Discover.Chain m = mainCh.isEmpty() ? null : chains.get(mainCh);
             // TikTok said no a moment ago: no replay (the page may still scroll).
-            if (!backoff.active(now) && m != null && !m.template.isEmpty() && m.hasMore) {
+            if (!backoff.active(now) && m != null && !m.template.isEmpty() && m.hasMore && !m.replayOff) {
                 String nx = nextFeedUrl(m.template, m.cursor);
                 // The same address again would only bring the same lives back: wait for a new cursor from TikTok.
                 if (!nx.equals(m.lastSent)) { next = nx; nextCh = m.ch; m.lastSent = nx; m.sentAt = now; m.asks++; m.lastAskAt = now; }
@@ -1197,7 +1217,7 @@ public final class TikTokBridge {
                 }
                 Discover.Chain pick = null;
                 for (Discover.Chain c : chains.values()) {
-                    if (c == m || c.stopped || !c.hasMore || c.template.isEmpty() || now - c.lastAskAt < Discover.CHAIN_GAP_MS) continue;
+                    if (c == m || c.stopped || c.replayOff || !c.hasMore || c.template.isEmpty() || now - c.lastAskAt < Discover.CHAIN_GAP_MS) continue;
                     if (pick == null || c.lastAskAt < pick.lastAskAt) pick = c;
                 }
                 if (pick != null) {
@@ -1534,7 +1554,9 @@ public final class TikTokBridge {
         List<Room> out = new ArrayList<>();
         synchronized (lock) {
             for (Room r : feed.values()) {
-                if (r.isLive() && Topics.matchesNorm(id, r.normText(), r.rawText())) out.add(r);
+                if (r.isLive() && (Topics.matchesNorm(id, r.normText(), r.rawText())
+                        // Round 16 (F15): the Women topic also takes the feed's lives TikTok calls female, or whose names say so.
+                        || (Topics.WOMEN.equals(id) && (r.gender == 2 || r.femaleGuess() || phoneMarkOf(r.user) == Prefs.FEMALE)))) out.add(r);
             }
         }
         return out;
@@ -3628,7 +3650,7 @@ public final class TikTokBridge {
         return e -> {
             Room r = new Room();
             r.user = e.user; r.title = e.words; r.tag = e.tag; r.viewers = e.viewers; r.gender = e.gender; r.status = 2;
-            return m.score(Model.features(r, 0, -1));
+            return m.score(Model.features(r, phoneMarkOf(e.user), -1));        // Round 16 (F13): Tj's ♀/♂ mark counts
         };
     }
 
@@ -4110,11 +4132,16 @@ public final class TikTokBridge {
                     // Second review (phone M2): an extra (unproven) channel that TikTok forbids stops at once.
                     if (status == 403 && !c.main && !c.stopped) c.stop("http 403");
                     c.refusedBy(status);
+                    boolean off = c.replayOff;
+                    c.replayStatus(status);                         // Round 16 (F16)
                     if (c.stopped && !was) chStop = c.ch + ": " + c.stopWhy;
+                    else if (c.replayOff && !off) chStop = c.ch + ": replays off after " + Discover.CHAIN_ZERO_STOP + " with no answer";
                 }
             }
-            if (status != 200) Diag.log("feed repeat" + (ch == null ? "" : " (channel " + ch + ")") + " answered " + status);
-            if (chStop != null) Diag.log("feed chain " + chStop + ": stopped");
+            boolean viaFetch = "fetch".equals(body);
+            if (viaFetch) Diag.log("feed repeat via fetch" + (ch == null ? "" : " (channel " + ch + ")") + ": status " + status);
+            else if (status != 200) Diag.log("feed repeat" + (ch == null ? "" : " (channel " + ch + ")") + " answered " + status);
+            if (chStop != null) Diag.log("feed chain " + chStop + (chStop.contains("replays off") ? "" : ": stopped"));
             // TikTok says "too many" or "forbidden": TikLive's own asks pause (the page itself still works).
             // Second review (phone M2): a 403 on an extra channel stops that chain only; the shared pause is for "too many"
             // (429) and for the page's own main channel.

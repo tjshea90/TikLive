@@ -209,7 +209,20 @@ final class Discover {
         String lastSent = "", stopWhy = "";
         long lastAskAt = -1_000_000, sentAt;
         int asks, answers, rooms, added, emptyRun, staleRun, refused;
+        /**
+         * Round 16 (F16, Tj's log: every replay answered status 0, and status 0 was never counted): replies with no status
+         * in a row; at {@link #CHAIN_ZERO_STOP} this chain's replays stop ({@code replayOff}; the page's own answers of the
+         * channel still feed it, so this is not {@link #stopped}).
+         */
+        int zero;
+        boolean replayOff;
         Chain(String ch, boolean ours) { this.ch = ch; this.ours = ours; }
+
+        /** Round 16 (F16): a replay's status: 0 / -1 (no answer reached the page) count; any real answer starts again. */
+        void replayStatus(int http) {
+            if (http > 0) { zero = 0; return; }
+            if (++zero >= CHAIN_ZERO_STOP && !replayOff) replayOff = true;
+        }
 
         /** A feed answer of this channel came in (its paging already taken). Stops a chain of ours that keeps giving nothing. */
         void answered(int roomsIn) {
@@ -236,15 +249,16 @@ final class Discover {
         void stop(String why) { stopped = true; stopWhy = why; }
 
         /** Round 15 audit: still worth asking: not stopped, more to come, and not asked yet or its last answer brought new lives. */
-        boolean productive() { return !stopped && hasMore && !template.isEmpty() && (answers == 0 || (emptyRun == 0 && staleRun == 0)); }
+        boolean productive() { return !stopped && !replayOff && hasMore && !template.isEmpty() && (answers == 0 || (emptyRun == 0 && staleRun == 0)); }
 
         String text() {
             return ch + (main ? " (the page's main)" : ours ? " (started by TikLive)" : " (the page's)") + ": " + asks + " asks, " + answers + " answers, " + rooms
-                    + " rooms, " + added + " new" + (hasMore ? "" : ", no more") + (stopped ? ", stopped: " + stopWhy : "");
+                    + " rooms, " + added + " new" + (hasMore ? "" : ", no more") + (stopped ? ", stopped: " + stopWhy : "")
+                    + (replayOff ? ", replays off (" + CHAIN_ZERO_STOP + " with no answer)" : "");
         }
     }
 
-    static final int CHAIN_EMPTY_STOP = 3, CHAIN_STALE_STOP = 4, CHAIN_REFUSED_STOP = 2, MAX_EXTRA_CHAINS = 3;
+    static final int CHAIN_EMPTY_STOP = 3, CHAIN_STALE_STOP = 4, CHAIN_REFUSED_STOP = 2, MAX_EXTRA_CHAINS = 3, CHAIN_ZERO_STOP = 3;
     /** An extra chain is asked at most this often (the page's own chain keeps its own pace). */
     static final long CHAIN_GAP_MS = 6000;
     /** Channels the phone tries beside the page's own: 87 recommended, 42 following, 1111006 gaming, 86 suggested (UNPROVEN). */

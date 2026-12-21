@@ -157,6 +157,50 @@ public final class Prefs {
         return female.contains(u) ? FEMALE : male.contains(u) ? MALE : NONE;
     }
 
+    /**
+     * Round 16 (F13): Tj's marks as the /marks body ("f\tuser" / "m\tuser" lines), the newest {@code max} of each kind,
+     * at most {@code maxBytes} (pure on the sets; unit-tested through {@link #marksBody(java.util.Collection, java.util.Collection, int, int)}).
+     */
+    public synchronized String marksBody(int max, int maxBytes) {
+        loadMarks();
+        return marksBody(female, male, max, maxBytes);
+    }
+
+    static String marksBody(java.util.Collection<String> fem, java.util.Collection<String> mal, int max, int maxBytes) {
+        StringBuilder b = new StringBuilder();
+        appendNewest(b, 'f', fem, max, maxBytes);
+        appendNewest(b, 'm', mal, max, maxBytes);
+        return b.toString();
+    }
+
+    private static void appendNewest(StringBuilder b, char kind, java.util.Collection<String> set, int max, int maxBytes) {
+        java.util.List<String> l = new java.util.ArrayList<>(set);
+        for (int i = Math.max(0, l.size() - max); i < l.size(); i++) {
+            String u = l.get(i);
+            if (!u.matches("[a-z0-9._]{1,40}")) continue;
+            if (b.length() + u.length() + 3 > maxBytes) return;
+            b.append(kind).append('\t').append(u).append('\n');
+        }
+    }
+
+    /** Round 16 (F13): reads a /marks body: user -> FEMALE / MALE (anything else skipped). Pure. */
+    static java.util.HashMap<String, Integer> parseMarks(String body) {
+        java.util.HashMap<String, Integer> m = new java.util.HashMap<>();
+        if (body == null) return m;
+        for (String line : body.split("\n")) {
+            if (line.length() < 3 || line.charAt(1) != '\t') continue;
+            String u = line.substring(2).trim().toLowerCase(Locale.ROOT);
+            if (!u.matches("[a-z0-9._]{1,40}")) continue;
+            char k = line.charAt(0);
+            if (k == 'f') m.put(u, FEMALE); else if (k == 'm') m.put(u, MALE);
+            if (m.size() >= 400) break;
+        }
+        return m;
+    }
+
+    public void setPhoneMarks(String body) { p.edit().putString("phoneMarks", body == null ? "" : body).apply(); }
+    public String phoneMarks() { return p.getString("phoneMarks", ""); }
+
     public synchronized void mark(String user, int mark) {
         String u = cleanUser(user).toLowerCase(Locale.ROOT);
         if (u.isEmpty()) return;

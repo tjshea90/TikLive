@@ -19,13 +19,16 @@ final class Topics {
      * favorites that are live. Not a search: the phone answers it from /following, so it has no words.
      */
     static final String FOLLOWING = "following";
-    static final String[] IDS = {ALL, "gta", "cats", "chat", "gaming", "music", "dance", "sports", "asmr", "cooking", "pets", "fitness"};
+    /** Round 16 (F15, W6: "a lot of women live streams"): the ♀ Women topic (a search like the others; hides nothing elsewhere). */
+    static final String WOMEN = "women";
+    static final String[] IDS = {ALL, WOMEN, "gta", "cats", "chat", "gaming", "music", "dance", "sports", "asmr", "cooking", "pets", "fitness"};
     /** Topics the owner typed: id "w:" + the words (letters, digits and spaces, at most 30). */
     static final String CUSTOM = "w:";
     static final int MAX_CUSTOM = 4;
 
     static String label(String id) {
         switch (id) {
+            case WOMEN: return "♀ Women";
             case "gta": return "GTA 6";
             case "cats": return "Cats";
             case "chat": return "Just chatting";
@@ -154,6 +157,7 @@ final class Topics {
         String[] e;
         switch (id) {
             case "cats": e = new String[]{"🐱", "🐈", "😺", "😸", "😻", "😽"}; break;     // 🐾 is any pet (Pets keeps it)
+            case WOMEN: e = new String[]{"💅", "👸", "💄", "👗", "🎀", "👩", "👠", "🙋‍♀", "💁‍♀", "🧚‍♀", "♀"}; break;
             case "gaming": e = new String[]{"🎮", "🕹"}; break;
             case "music": e = new String[]{"🎵", "🎶", "🎤", "🎸", "🎹", "🎧", "🎻", "🥁"}; break;
             case "dance": e = new String[]{"💃", "🕺"}; break;
@@ -174,6 +178,9 @@ final class Topics {
     static List<String> words(String id) {
         String[] w;
         switch (id) {
+            case WOMEN:
+                w = new String[]{"women", "girls", "girl live", "lady", "female", "grwm"};
+                break;
             case "gta":
                 w = new String[]{"gta 6", "gta vi", "gta 6 online", "gta 6 gameplay", "gta rp", "gta 6 live",
                         "grand theft auto", "gta"};

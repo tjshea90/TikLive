@@ -2203,12 +2203,17 @@ public final class PlayerActivity extends Activity {
         if (backupBusy || !picksWanted || now - backupAt < gap) return;
         // More words than are searched: picksTopic keeps only plain a-z / 0-9 ones (review, low).
         List<String> words = taste().searchWords(Reco.MAX_PICK_WORDS * 3, browse.favoriteTitles());
+        // Round 16 (F12): the model's words, the newest searches and (with ♀ first on) a women's word come first, so what
+        // TikLive learned reaches the phone's search (before, only the watched creators' words did).
+        String women = prefs.browseFilter() == 3 ? Reco.WOMEN_WORDS[(womenTurn++ & 0x7fffffff) % Reco.WOMEN_WORDS.length] : "";
+        words = Reco.pickWordList(model().topWords(3), newestSearchWords(), women, words);
         final String id = Reco.picksTopic(words);
         if (id == null && picksUnsupported) { if (!"-".equals(backupTopic)) Diag.log("backup picks: nothing learned yet (watch a few lives or add favorites)"); backupTopic = "-"; return; }
         backupBusy = true;
         backupAt = now;
         backupTopic = id == null ? "-" : id;
         final String terms = Reco.pickTerms(words, tasteTags());
+        if (!terms.equals(lastPickTerms)) { lastPickTerms = terms; Diag.log("picks search words: " + terms); }   // Round 16 (F12)
         final String qs = "&quality=" + prefs.quality();
         new Thread(() -> {
             List<Room> got = null, rel = null;
@@ -2273,6 +2278,15 @@ public final class PlayerActivity extends Activity {
 
     /** Round 15: the room tags of the lives Tj watched well (taste model), most liked first: extra search terms. */
     private List<String> tasteTags() { return model().topTags(4); }
+    private int womenTurn;
+    private String lastPickTerms = "";
+
+    /** Round 16 (F12): Tj's typed search words, newest first. */
+    private List<String> newestSearchWords() {
+        List<String> l = new ArrayList<>();
+        for (String w : prefs.searchWords().split(",")) if (!w.isEmpty()) l.add(0, w);
+        return l;
+    }
 
     private volatile boolean picksUnsupported, relatedUnsupported;      // round 15 audit: set on worker threads
     static final long PICKS_MS = 5 * 60_000L;
@@ -2911,6 +2925,7 @@ public final class PlayerActivity extends Activity {
      * ranks "For you" over every live it holds (sort=3). An older phone answers "unknown": its "For you" stays as it was.
      */
     private void sendTaste() {
+        if (tasteAccepted) sendMarks();             // Round 16 (F13): marks changed since (only sent when they did)
         long now = SystemClock.elapsedRealtime();
         if (tasteUnsupported || tasteSending || (modelSentVersion == modelVersion && phoneRanks) || now - tasteSentAt < 2 * 60_000L) return;
         tasteSending = true;
@@ -2930,7 +2945,7 @@ public final class PlayerActivity extends Activity {
             main.post(() -> {
                 tasteSending = false;
                 if (tasteAgain) { tasteAgain = false; tasteSentAt = -10 * 60_000L; main.post(this::sendTaste); }
-                if (good) { tasteFails = 0; tasteAccepted = true; modelSentVersion = v; if (!phoneRanks) Diag.log("taste sent to the phone: " + body.length() + " bytes, the phone ranks For you"); phoneRanks = true; }
+                if (good) { tasteFails = 0; tasteAccepted = true; modelSentVersion = v; if (!phoneRanks) Diag.log("taste sent to the phone: " + body.length() + " bytes, the phone ranks For you"); phoneRanks = true; sendMarks(); }
                 // An older phone answers "unknown", or (not reading the body) drops the connection: not again this run
                 // (round 15 audit: it was sent again every 2 minutes).
                 // Second review T5: a phone that took /taste this run is not older: a passing failure (Wi-Fi, a restart)
@@ -2944,6 +2959,36 @@ public final class PlayerActivity extends Activity {
             });
         }, "taste").start();
     }
+
+    /**
+     * Round 16 (F13, W5/W6): Tj's ♀/♂ marks go to the phone (POST /marks) after the model, when they changed, so its For you
+     * and catalog rank with them. Separate from /taste so an older phone never reads them as model lines; it answers
+     * "unknown" and is not asked again until it reports its health (F2).
+     */
+    private void sendMarks() {
+        if (marksUnsupported || marksSending) return;
+        final String body = prefs.marksBody(150, 5_800);
+        if (body.equals(marksSent)) return;
+        marksSending = true;
+        new Thread(() -> {
+            String why = "";
+            boolean ok = false;
+            try {
+                JSONObject o = new JSONObject(link.postText("/marks", body, 8000));
+                ok = o.optBoolean("ok");
+                if (!ok) why = o.optString("error");
+            } catch (Exception e) { why = String.valueOf(e.getMessage()); }
+            final boolean good = ok;
+            final String w = why;
+            main.post(() -> {
+                marksSending = false;
+                if (good) { marksSent = body; Diag.log("marks sent to the phone: " + body.length() + " bytes"); }
+                else if (w.startsWith("unknown")) { marksUnsupported = true; Diag.log("marks: the phone's TikLive is older (" + phoneSays(w) + ")"); }
+            });
+        }, "marks").start();
+    }
+    private volatile boolean marksSending;
+    private String marksSent = "";
 
     private void teach(Room r, boolean good, double weight) { teach(r, good, weight, hourNow(), srcOf(r)); }
 
@@ -3525,7 +3570,8 @@ public final class PlayerActivity extends Activity {
         // Round 14 F26: what was learned, in words.
         List<String> learnedWords = taste().searchWords(5, null);
         col.addView(Ui.text(this, "Learned: " + taste().size() + " creators" + (learnedWords.isEmpty() ? "" : " · " + TextUtils.join(", ", learnedWords))
-                + (taste().dislikedCount() > 0 ? " · " + taste().dislikedCount() + " words shown less" : ""), 13, 0xFFBBBBBB));
+                + (taste().dislikedCount() > 0 ? " · " + taste().dislikedCount() + " words shown less" : "")
+                + modelLine(model().examples, model().trained(), model().topWords(3), model().topTags(3), prefs.searchesLearned()), 13, 0xFFBBBBBB));
         // Round 14 F28: the creators hidden with "Not interested", and the way back.
         if (prefs.hiddenCount() > 0) {
             Button unhide = Ui.button(this, "Hidden creators: " + prefs.hiddenCount() + " · Show them again", false);
@@ -3812,6 +3858,16 @@ public final class PlayerActivity extends Activity {
             final String text = r;
             main.post(() -> out.setText(text));
         }, "phone-test").start();
+    }
+
+    /** Round 16 (F9 a, W3/W4): what the learned model holds, in words for the Settings "Learned" line. Pure. */
+    static String modelLine(int examples, boolean trained, List<String> words, List<String> tags, int searches) {
+        StringBuilder b = new StringBuilder("\nModel: ").append(examples).append(examples == 1 ? " example" : " examples")
+                .append(trained ? " (orders For you)" : " (still learning)");
+        if (words != null && !words.isEmpty()) b.append(" · words: ").append(String.join(", ", words));
+        if (tags != null && !tags.isEmpty()) b.append(" · tags: ").append(String.join(", ", tags));
+        if (searches > 0) b.append(" · learned from ").append(searches).append(searches == 1 ? " search" : " searches");
+        return b.toString();
     }
 
     /** Round 16 (F2): how the phone's TikLive compares with this tablet's ("" when equal or unknown). Pure. */

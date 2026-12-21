@@ -46,7 +46,9 @@ final class Pairing {
                 // Round 13: the account's For You page, and the signed-in live page kept open while a live plays.
                 || "/foryoupage".equals(path) || "/watch".equals(path)
                 // Round 15: lives found through the signed-in page, and Tj's taste profile.
-                || "/related".equals(path) || "/picks".equals(path) || "/taste".equals(path);
+                || "/related".equals(path) || "/picks".equals(path) || "/taste".equals(path)
+                // Round 16 (F13): Tj's own ♀/♂ marks.
+                || "/marks".equals(path);
     }
 
     /**

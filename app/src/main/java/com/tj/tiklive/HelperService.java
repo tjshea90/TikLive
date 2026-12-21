@@ -153,6 +153,7 @@ public final class HelperService extends Service {
                 TikTokBridge.setPhoneModel(m);
                 bridge.setCatalogScorer(TikTokBridge.catalogScorerFor(m));
             }
+            TikTokBridge.setPhoneMarks(Prefs.parseMarks(new Prefs(this).phoneMarks()));     // Round 16 (F13)
         } catch (Exception ignored) { }
         portBusy = false;
         // Round 11: started by a boot, an update, LinkMeter or the switch on the phone, the helper rests at once (the listener
@@ -371,7 +372,7 @@ public final class HelperService extends Service {
             boolean restingChat = ("/chat".equals(path) || "/watch".equals(path)) && (asleep || briefWake);
             if (isWork(path) && !restingChat) { working = true; busyStart(); }
             // Round 15 audit: the /taste body must arrive within 8 s (a short one never holds a thread forever).
-            sock.setSoTimeout("/taste".equals(path) ? 8000 : 0);
+            sock.setSoTimeout("/taste".equals(path) || "/marks".equals(path) ? 8000 : 0);
             String body;
             String type = "application/json";
             boolean busyPage = bridge.manualBusy();
@@ -439,6 +440,7 @@ public final class HelperService extends Service {
                             Discover.STATS.set("feed health (100 = personalised)", hl);
                             Discover.STATS.set("feed chains", bridge.chainsText());
                             Diag.log("feed health: " + hl);
+                            Diag.log("feed chains: " + bridge.chainsText());      // Round 16 (F17 g): each channel's yield
                         }
                         // Round 12 F31: one summary line per fresh Browse "All" list (how TikTok answered the replays).
                         if (fresh && from(u) == 0) Diag.log("browse All: " + bridge.replayStats(true) + ", total " + bridge.liveCount() + ", signed in " + signed);
@@ -470,6 +472,7 @@ public final class HelperService extends Service {
                 case "/foryoupage": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : forYouPage(u); break;
                 // Round 15 (study R4): TikTok's "more like this" lives seen while Tj watched (no page work, no lookup).
                 case "/taste": body = taste(in, contentLength); break;
+                case "/marks": body = marks(in, contentLength); break;     // Round 16 (F13)
                 case "/related": body = roomsJson(bridge.relatedLives(Math.max(1, Math.min(60, num(u, "n", 40)))), "", "related", num(u, "quality", -1)).toString(); break;
                 case "/picks": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : picks(u); break;
                 case "/watch": body = stopped() ? err("the helper is stopping") : restingChat ? new JSONObject().put("ok", true).put("state", "resting").toString()
@@ -521,6 +524,7 @@ public final class HelperService extends Service {
                             + "\nmemory: " + android.os.Debug.getPss() / 1024 + " MB, threads: " + Thread.activeCount()
                             + ", background allowed: " + batteryExempt()
                             + "\n" + bridge.poolsText() + "\n" + bridge.chatText()
+                            + "\nmodel from the tablet: " + TikTokBridge.phoneModelText()        // Round 16 (F17 d)
 
                             + "\n\nrequests the page made:\n" + bridge.seenText() + "\n\nlog (newest 120 lines):\n" + Diag.tail(120)
                             + "\n" + Discover.STATS.report(260, 4500);     // round 15: last (the tablet keeps the end); audit: at most ~4.5 KB
@@ -1457,6 +1461,21 @@ public final class HelperService extends Service {
         new Prefs(this).setPhoneModel(raw);
         Diag.log("taste from the tablet: " + m.examples + " examples, " + raw.length() + " bytes");
         return new JSONObject().put("ok", true).put("examples", m.examples).toString();
+    }
+
+    /** Round 16 (F13): POST /marks: Tj's own ♀/♂ marks, so the phone's For you and catalog use them (6,000 bytes at most). */
+    private String marks(BufferedReader in, int len) throws Exception {
+        if (len < 0 || len > 6_000) return err("no marks sent");
+        char[] buf = new char[len];
+        int got = 0, k;
+        while (got < len && (k = in.read(buf, got, len - got)) > 0) got += k;
+        if (got < len) return err("marks cut short");
+        String raw = new String(buf, 0, got);
+        java.util.HashMap<String, Integer> m = Prefs.parseMarks(raw);
+        TikTokBridge.setPhoneMarks(m);
+        new Prefs(this).setPhoneMarks(raw);
+        Diag.log("marks from the tablet: " + m.size() + " creators");
+        return new JSONObject().put("ok", true).put("marks", m.size()).toString();
     }
 
     /**

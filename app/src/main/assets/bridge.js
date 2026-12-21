@@ -115,7 +115,8 @@
   }
 
   function isFeed(src) { return /webcast[^?]*feed/i.test(String(src || '')); }
-  function isSearch(src) { return /\/api\/search\/|\/webcast\/[^?]*search/i.test(String(src || '')); }
+  // Round 16 (F17 c, R2-32): TikTok's typing suggestions (/suggest/) are not search answers (they only filled the log).
+  function isSearch(src) { var s = String(src || ''); return /\/api\/search\/|\/webcast\/[^?]*search/i.test(s) && !/\/suggest/i.test(s); }
 
   // A LIVE feed answer says where the next page starts (has_more, max_time, cursor, offset...). Hand that to Java,
   // so "more" asks for the NEXT page instead of the same one again. Round 15: with how many rooms the answer carried.
@@ -833,7 +834,20 @@
       x.withCredentials = true;
       x.__tlMine = 1;
       x.onload = function () { try { B.reply(id, x.status, ''); } catch (e) {} };
-      x.onerror = function () { try { B.reply(id, 0, ''); } catch (e) {} };
+      // Round 16 (F16, Tj's log: every feed repeat answered status 0): once, the same address with fetch (no new signing,
+      // no new parameters). Its answer is harvested like the page's own; Java hears its status marked 'fetch' for the log.
+      // Never through the hooked fetch: a 403 there would start the phone's shared pause (second review M2).
+      x.onerror = function () {
+        if (!origFetch) { try { B.reply(id, 0, ''); } catch (e) {} return; }
+        try {
+          origFetch.call(window, url, {credentials: 'include'}).then(function (r) {
+            r.text().then(function (t) {
+              try { B.seen(String(url)); var dk = dataKind(url); if (dk) sendData(dk, url, t); harvest(t, url, r.status); } catch (e) {}
+              try { B.reply(id, r.status, 'fetch'); } catch (e) {}
+            }, function () { try { B.reply(id, r.status, 'fetch'); } catch (e) {} });
+          }, function () { try { B.reply(id, 0, 'fetch'); } catch (e) {} });
+        } catch (e) { try { B.reply(id, 0, ''); } catch (e2) {} }
+      };
       x.send();
     } catch (e) { try { B.reply(id, -1, String(e)); } catch (e2) {} }
   };

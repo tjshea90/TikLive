@@ -362,6 +362,7 @@ public final class MainActivity extends Activity {
         if (signing) s += br.qrMode() ? "\nThe tablet shows a sign-in code: scan it with the TikTok app on this phone."
                 : "\nSign-in mode: the tablet waits until you press Done signing in.";
         s += "\n" + accountLine(signedIn, br.accountState(), br.accountName());
+        if (on) s += "\nTablet's taste: " + TikTokBridge.phoneModelText();     // Round 16 (F17 e): what the tablet sent
         if (!s.equals(shownStatus)) { shownStatus = s; status.setText(s); }
         setIfChanged(toggle, on ? "Turn helper off completely (the tablet can't wake it until you turn it on here)" : "Turn helper on");
         boolean expired = Reco.EXPIRED.equals(br.accountState());
