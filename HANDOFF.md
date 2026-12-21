@@ -1,5 +1,23 @@
 # TikLive handoff (read this first)
 
+## ROUND 16 (AI Hub merged report: W1-W7 + F1-F18, 2026-12-21) - resume here
+Order: the AI Hub work order (approved in advance by Tj): build every F-item and wish, build + tests, release.
+Started from claude/tiklive-round15-discovery f426bda (= v1.0.46 = main). Work branch: `claude/tikhub-aihub-review-tmk8eg`.
+Release: merge the work branch into `claude/tiklive-round15-discovery`, then fast-forward `main` to it (CI releases only
+on main pushes; the version is v1.0.<run number>, must be > 46).
+Build here: run the AI Hub MVN1 relay script (in the order text; writes ~/.aihub and ~/.gradle/init.d), put
+`sdk.dir=/opt/android-sdk` in local.properties (not committed), then `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+Baseline on f426bda: green (3 min).
+Status (one line per item, [x] = built and pushed):
+- [x] F1 unnamed FLV: lookup first when a live has only unnamed FLVs (PlayerActivity.shouldLookUpFirst), dead FLV
+      addresses remembered (Room.markDeadFlv, 128 max) and left out; step-down skips unnamed FLVs (lowerSource)
+- [x] F2 /taste latch heals when the phone reports health (tasteHealNow), older-phone toast + log, testPhone version line
+- [x] F3 noteOpen firstPair  - [x] F4 Model.save(DIM) locally, newest named kept  - [x] F8 a/b explore hash, int[] slots
+- [x] F14 popularity term (Model.POP 0.12), b:2k+ seed dropped  - [x] F17 a/b/e (tap-to-frame line, previous-source counters, /ping examples)
+- [ ] F5 follow  - [ ] F6 phone robustness  - [ ] F7 blend once per opening  - [ ] F8 c  - [ ] F9  - [ ] F10  - [ ] F11
+- [ ] F12  - [ ] F13 /marks  - [ ] F15 Women chip  - [ ] F16 feed replays  - [ ] F17 c,d,f,g  - [ ] F18 tests
+Nothing in round 16 was run on a device or against TikTok.
+
 ## ROUND 15 (discovery + recommendations, from two studies, 2026-12-20) - resume here
 Tj's ask (verbatim): "For my tiklive app and repo, thoroughly read the attached and update the tiklive app with all good
 findings. When finished, audit the new code for bugs and efficiency of code and battery efficiency".

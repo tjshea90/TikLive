@@ -111,6 +111,8 @@ public final class TikTokBridge {
     /** Round 15: a new model from the tablet (/taste); null clears it. */
     static void setPhoneModel(Model m) { phoneModel = m; }
     static boolean hasPhoneModel() { return phoneModel != null; }
+    /** Round 16 (F17 e): the examples of the model the tablet sent, -1 when none. */
+    static int phoneModelExamples() { Model m = phoneModel; return m == null ? -1 : m.examples; }
 
     private static TikTokBridge instance;
 

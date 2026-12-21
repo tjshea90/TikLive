@@ -387,6 +387,8 @@ public final class HelperService extends Service {
                             .put("batteryExempt", batteryExempt());
                     Object[] ph = bridge.health();
                     o.put("ph", (int) ph[0]).put("phWhy", (String) ph[1]);
+                    o.put("examples", TikTokBridge.phoneModelExamples());     // Round 16 (F17 e): -1 = no model from the tablet
+                    o.put("caps", "taste,marks,picks,related");             // Round 16 (R3-03): what this phone takes
                     if (asleep) o.put("asleepSince", (SystemClock.elapsedRealtime() - asleepAt) / 1000);
                     // Memory only when Settings asks (full=1): reading it walks the process's memory map (some ms).
                     if ("1".equals(u.getQueryParameter("full"))) {

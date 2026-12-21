@@ -116,6 +116,20 @@ final class Model {
         return s;
     }
 
+    /** Round 16 (F8 b): the same score from the slots worked out once (kept on the live with its features). */
+    double score(int[] slots) {
+        double s = bias;
+        for (int i : slots) s += w[i];
+        return s;
+    }
+
+    /**
+     * Round 16 (F14, Tj: "the top viewed at the top"): how much a live's viewer count adds in the learned order: about +0.24
+     * at 100 viewers, +0.48 at 10,000, 0 when unknown. Small beside a liked creator or word (weights of about 1).
+     */
+    static final double POP = 0.12;
+    static double popularity(long viewers) { return viewers <= 0 ? 0 : POP * Math.log10(1 + viewers); }
+
     static double sigmoid(double x) { return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, x)))); }
 
     /** One example: {@code good} or not, with an importance {@code weight} (a ⊘ counts more than a card passed over). */
@@ -134,7 +148,26 @@ final class Model {
         // Round 15 audit: only clear examples count toward "trained" (a good watch, a ⊘, a ★, a live left at once), so one
         // tap's weak skip-above examples no longer switch For you to this model's order.
         if (weight >= 1) examples++;
+        trimNamed();
+    }
+
+    /** At most {@link #MAX_NAMED} named features: the least recently touched go (round 16 F4: also after seeding). */
+    private void trimNamed() {
         while (named.size() > MAX_NAMED) named.remove(named.keySet().iterator().next());
+    }
+
+    /**
+     * Round 16 (F10, W3: "learned from ... searches"): a typed search's words as a weak "liked" example. The weight is
+     * below 1, so it never counts as an example (one search cannot switch For you to this model's order) and stays
+     * weaker than a favorite. Returns the words taught.
+     */
+    List<String> teachWords(List<String> words, double weight) {
+        List<String> feats = new ArrayList<>();
+        for (String x : words) feats.add("w:" + x);
+        if (feats.isEmpty()) return new ArrayList<>();
+        learn(feats, true, Math.min(0.9, weight));
+        List<String> out = new ArrayList<>(words);
+        return out;
     }
 
     /**
@@ -187,8 +220,10 @@ final class Model {
     /** Day one: Tj's stated interests (GTA 6, cats, women, everyday streamers), which fade like everything else. */
     void seed() {
         String[][] s = {{"w:gta", "0.9"}, {"t:grand theft auto", "0.9"}, {"t:gta", "0.9"}, {"w:cat", "0.7"}, {"w:cats", "0.7"},
-                {"w:kitten", "0.6"}, {"t:cats", "0.7"}, {"g:f", "0.4"}, {"b:20-100", "0.3"}, {"b:100-500", "0.3"}, {"b:2k+", "-0.2"}};
+                {"w:kitten", "0.6"}, {"t:cats", "0.7"}, {"g:f", "0.4"}, {"b:20-100", "0.3"}, {"b:100-500", "0.3"}};
+        // Round 16 (F14): the old {"b:2k+", -0.2} is gone: it pushed the most-watched lives down, against "top viewed at the top".
         for (String[] x : s) { w[idx(x[0])] += Float.parseFloat(x[1]); if (x[0].startsWith("t:") || x[0].startsWith("w:")) named.put(x[0], w[idx(x[0])]); }
+        trimNamed();
     }
 
     /** What the old learning (Taste) knew: each creator's watched minutes and words, as a head start. */
@@ -200,6 +235,7 @@ final class Model {
             w[idx("c:" + user)] += c;
             for (String word : words) { w[idx("w:" + word)] += 0.08f; named.put("w:" + word, w[idx("w:" + word)]); }
         });
+        trimNamed();
     }
 
     /** The {@code n} tags Tj watched well, best first ("" prefix dropped): extra search terms. */
@@ -277,8 +313,9 @@ final class Model {
         final IdentityHashMap<Room, Boolean> unknown = new IdentityHashMap<>();
         java.util.HashMap<String, Double> sm = sessionMap(now);
         for (Room r : l) {
-            List<String> f = featuresCached(r, marks == null ? 0 : marks.of(r), hourOfDay, marks == null ? Events.srcOf(r.pick, r.follow) : marks.src(r));
-            sc.put(r, score(f) + 0.5 * sessionScore(f, sm));
+            Room.Feats fc = featsCached(r, marks == null ? 0 : marks.of(r), hourOfDay, marks == null ? Events.srcOf(r.pick, r.follow) : marks.src(r));
+            List<String> f = fc.list;
+            sc.put(r, score(fc.idx) + 0.5 * sessionScore(f, sm) + popularity(r.viewers));
             // The creator feature is the first one ("c:..."), so no second lower-case string per card.
             unknown.put(r, !r.user.isEmpty() && !f.isEmpty() && f.get(0).startsWith("c:") && Math.abs(w[idx(f.get(0))]) < 0.01f);
         }
@@ -292,13 +329,31 @@ final class Model {
      * nothing is held after the grid lets the lives go, and no key strings are built). Rebuilt when what they are made of
      * changed. A race between two threads only builds the same list twice.
      */
-    static List<String> featuresCached(Room r, int mark, int hourOfDay, int src) {
+    static List<String> featuresCached(Room r, int mark, int hourOfDay, int src) { return featsCached(r, mark, hourOfDay, src).list; }
+
+    /** Round 16 (F8 b): the cached features with their weight slots (hashed once, not on every sort). */
+    static Room.Feats featsCached(Room r, int mark, int hourOfDay, int src) {
         int k = java.util.Objects.hash(r.user, r.title, r.nick, band(r.viewers), r.tag, mark, r.gender, src, hourOfDay < 0 ? -1 : hourOfDay / 4);
         Room.Feats c = r.feats;
-        if (c != null && c.key == k) return c.list;
+        if (c != null && c.key == k) return c;
         List<String> f = features(r, mark, hourOfDay, src);
-        r.feats = new Room.Feats(k, f);
-        return f;
+        int[] slots = new int[f.size()];
+        for (int i = 0; i < slots.length; i++) slots[i] = idx(f.get(i));
+        c = new Room.Feats(k, f, slots);
+        r.feats = c;
+        return c;
+    }
+
+    /**
+     * Round 16 (F8 a): the day's exploration rank of a creator without building a string per card. The day is mixed in
+     * through a SplitMix64 finaliser, so a different creator can win each day (a plain hash ^ day would not). Pure.
+     */
+    static long exploreHash(String user, long day) {
+        long z = user.hashCode() * 0x9E3779B97F4A7C15L + day * 0xBF58476D1CE4E5B9L;
+        z ^= z >>> 31;
+        z *= 0x94D049BB133111EBL;
+        z ^= z >>> 29;
+        return z & 0xffffffffL;
     }
 
     /** At most {@code max} lives in a row with the same (non-empty) tag: the next one that differs moves up. Pure. */
@@ -323,7 +378,7 @@ final class Model {
             for (int j = pos; j < l.size() && j < pos + 30; j++) {
                 Room r = l.get(j);
                 if (!Boolean.TRUE.equals(unknown.get(r))) continue;
-                long h = (r.user + "#" + day).hashCode() & 0xffffffffL;
+                long h = exploreHash(r.user, day);
                 if (h < bestH) { bestH = h; best = j; }
             }
             if (best > pos) l.add(pos, l.remove(best));
@@ -335,12 +390,19 @@ final class Model {
     /** At most this many weights are saved / sent to the phone (the largest), so the text stays under ~12 KB. */
     static final int SAVE_MAX = 900;
 
-    String save() {
+    /** For the phone (/taste, its 14,000-byte cap): the {@link #SAVE_MAX} largest weights. */
+    String save() { return save(SAVE_MAX); }
+
+    /**
+     * Round 16 (F4): {@code max} weights at most; the tablet keeps its own copy whole ({@code save(DIM)}, at most ~37 KB),
+     * so the smaller learned weights are no longer lost at every save.
+     */
+    String save(int max) {
         List<Integer> nz = new ArrayList<>();
         for (int i = 0; i < DIM; i++) if (Math.abs(w[i]) >= 0.002f) nz.add(i);
-        if (nz.size() > SAVE_MAX) {
+        if (nz.size() > max) {
             nz.sort((a, b) -> Float.compare(Math.abs(w[b]), Math.abs(w[a])));
-            nz = new ArrayList<>(nz.subList(0, SAVE_MAX));
+            nz = new ArrayList<>(nz.subList(0, max));
             Collections.sort(nz);
         }
         StringBuilder b = new StringBuilder(nz.size() * 10 + 64);
@@ -400,11 +462,16 @@ final class Model {
                 if (i >= 0 && i < DIM && !Float.isNaN(v) && Math.abs(v) < 50) m.w[i] = v;
             }
         } catch (Exception e) { Model fresh = new Model(); fresh.seed(); return fresh; }
-        if (namedRaw != null) for (String line : namedRaw.split("\n")) {
-            int t = line.indexOf('\t');
-            if (t <= 0) continue;
-            try { float v = Float.parseFloat(line.substring(t + 1)); if (Float.isFinite(v)) m.named.put(line.substring(0, t), v); } catch (Exception ignored) { }
-            if (m.named.size() >= MAX_NAMED) break;
+        if (namedRaw != null) {
+            // Round 16 (F4): saveNamed writes the least recently touched first, so the NEWEST are the last lines: keep those.
+            String[] lines = namedRaw.split("\n");
+            for (int i = Math.max(0, lines.length - MAX_NAMED); i < lines.length; i++) {
+                String line = lines[i];
+                int t = line.indexOf('\t');
+                if (t <= 0) continue;
+                try { float v = Float.parseFloat(line.substring(t + 1)); if (Float.isFinite(v)) m.named.put(line.substring(0, t), v); } catch (Exception ignored) { }
+            }
+            m.trimNamed();
         }
         return m;
     }

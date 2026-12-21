@@ -58,7 +58,14 @@ public final class Room {
     static final class Feats {
         final int key;
         final java.util.List<String> list;
-        Feats(int key, java.util.List<String> list) { this.key = key; this.list = list; }
+        /** Round 16 (F8 b): Model.idx of each feature, worked out once. */
+        final int[] idx;
+        Feats(int key, java.util.List<String> list) { this(key, list, null); }
+        Feats(int key, java.util.List<String> list, int[] idx) {
+            this.key = key; this.list = list;
+            if (idx == null) { idx = new int[list.size()]; for (int i = 0; i < idx.length; i++) idx[i] = Model.idx(list.get(i)); }
+            this.idx = idx;
+        }
     }
     /** The quality the phone trimmed the streams for (toJson(q)), or -1 when they are all there. */
     public int fq = -1;
@@ -139,8 +146,13 @@ public final class Room {
         public final boolean hls;
         public final String label;
         public final int shortSide;     // the picture's short side (0 when TikTok does not say)
+        /** Round 16 (F1): an FLV whose codec TikTok does not name (often H.265, which the FLV reader can't open). */
+        public final boolean unnamedFlv;
         Source(String url, boolean hls, String label) { this(url, hls, label, 0); }
-        Source(String url, boolean hls, String label, int shortSide) { this.url = url; this.hls = hls; this.label = label; this.shortSide = shortSide; }
+        Source(String url, boolean hls, String label, int shortSide) { this(url, hls, label, shortSide, false); }
+        Source(String url, boolean hls, String label, int shortSide, boolean unnamedFlv) {
+            this.url = url; this.hls = hls; this.label = label; this.shortSide = shortSide; this.unnamedFlv = unnamedFlv;
+        }
         @Override public String toString() { return label; }
     }
 
@@ -167,6 +179,31 @@ public final class Room {
      */
     static volatile boolean unnamedFlvFailed;
 
+    /**
+     * Round 16 (F1, Tj's log 2026-12-21: the same dead "360p FLV" / "main FLV" addresses failed again on every re-open):
+     * FLV addresses that failed as a container this run. At most {@link #DEAD_FLV_MAX} (eldest go first, ~30 KB worst case).
+     * {@link #sources} leaves them out while the live has any other address; HLS is never put here.
+     */
+    static final int DEAD_FLV_MAX = 128;
+    private static final java.util.LinkedHashMap<String, Boolean> DEAD_FLV = new java.util.LinkedHashMap<String, Boolean>(32, 0.75f, false) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Boolean> e) { return size() > DEAD_FLV_MAX; }
+    };
+    static void markDeadFlv(String url) {
+        if (url == null || url.isEmpty()) return;
+        synchronized (DEAD_FLV) { DEAD_FLV.put(url, Boolean.TRUE); }
+    }
+    static boolean deadFlv(String url) {
+        synchronized (DEAD_FLV) { return DEAD_FLV.containsKey(url); }
+    }
+    static void clearDeadFlv() { synchronized (DEAD_FLV) { DEAD_FLV.clear(); } }
+
+    /** Round 16 (F1): every address of this source list is an FLV of unnamed codec (none named, no HLS). Pure. */
+    static boolean allUnnamedFlv(List<Source> l) {
+        if (l == null || l.isEmpty()) return false;
+        for (Source s : l) if (!s.unnamedFlv) return false;
+        return true;
+    }
+
     public boolean isLive() { return status == 2 || (status == 0 && !streams.isEmpty()); }
     public boolean hasStreams() { return !streams.isEmpty(); }
     public String key() { return !roomId.isEmpty() ? roomId : "@" + user; }
@@ -184,13 +221,16 @@ public final class Room {
         for (Stream s : ordered(maxShort)) {
             String lab = label(s);
             if (!s.flv.isEmpty() && !s.isHevc()) {
-                Source f = new Source(s.flv, false, lab + " FLV", s.shortSide());
+                Source f = new Source(s.flv, false, lab + " FLV", s.shortSide(), s.unnamed());
                 if (deferUnnamed && s.unnamed()) late.add(f); else add(out, f);
             }
             if (!s.hls.isEmpty()) add(out, new Source(s.hls, true, lab + " HLS", s.shortSide()));
         }
         for (Source f : late) add(out, f);                   // still tried: one may be H.264 after all
-        return out;
+        // Round 16 (F1): an FLV address that already failed as a container fails again: left out while anything else remains.
+        List<Source> alive = new ArrayList<>(out.size());
+        for (Source f : out) if (f.hls || !deadFlv(f.url)) alive.add(f);
+        return alive.isEmpty() ? out : alive;
     }
 
     /** The video streams in the order {@link #sources} tries them. */

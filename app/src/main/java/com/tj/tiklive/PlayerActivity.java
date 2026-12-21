@@ -106,6 +106,12 @@ public final class PlayerActivity extends Activity {
     private List<Room.Source> sources = new ArrayList<>();
     private int sourceIdx;
     private boolean reResolved;
+    /** Round 16 (F1): this live was looked up on the phone BEFORE trying its sources (they were all unnamed FLVs). */
+    private boolean preResolved;
+    /** Round 16 (F17): when the live was asked for (tap or swipe), for the "tap to frame" log line; 0 when logged. */
+    private long tapAt;
+    private int triedSources;               // sources opened for this live so far (log only)
+    private long resolveMs = -1;            // how long the phone's lookup took for this live (log only)
     private volatile int playGen;
     private long bufferingSince;
     private long sourceAt;                  // when the current source started (for the first-frame time in the log)
@@ -813,7 +819,7 @@ public final class PlayerActivity extends Activity {
         watchStop();
         playEnded();
         if (srcDirty && srcStats != null) { srcDirty = false; prefs.setSrcStats(srcStats.save()); }
-        if (modelDirty && modelObj != null) { modelDirty = false; prefs.setModel(modelObj.save(), modelObj.saveNamed()); }
+        if (modelDirty && modelObj != null) { modelDirty = false; prefs.setModel(modelObj.save(Model.DIM), modelObj.saveNamed()); }
         stopPicks();
         if (browse != null) browse.release();
         listGen++;
@@ -916,6 +922,10 @@ public final class PlayerActivity extends Activity {
                 if (sourceAt > 0) {           // playback stats for tuning the stream modes: how long until the picture came
                     firstFrameMs = SystemClock.elapsedRealtime() - sourceAt;
                     Diag.log("first frame " + firstFrameMs + " ms: " + label() + " mode " + prefs.streamMode());
+                    if (tapAt > 0) {          // Round 16 (F17): the whole wait, end to end
+                        Diag.log(playTimeLine(SystemClock.elapsedRealtime() - tapAt, resolveMs, triedSources, currentCodec()));
+                        tapAt = 0;
+                    }
                     sourceAt = 0;
                     streamLine();
                 }
@@ -994,7 +1004,8 @@ public final class PlayerActivity extends Activity {
         ExoPlayer p = player;
         if (p == null) return;
         player = null;
-        if (droppedFrames > 0) { Diag.log("video frames dropped on the last source: " + droppedFrames); droppedFrames = 0; }
+        if (rebuffers > 0) { Diag.log("previous source had " + rebuffers + " stalls"); rebuffers = 0; }
+        if (droppedFrames > 0) { Diag.log("previous source dropped " + droppedFrames + " video frames"); droppedFrames = 0; }
         if (afterFrame) {
             releasing = p;
             main.post(releaseLater);    // queued behind the traversal that draws the new screen (setVisibility asked for it)
@@ -1032,6 +1043,10 @@ public final class PlayerActivity extends Activity {
     private void playRoom(Room r) {
         room = r;
         reResolved = false;
+        preResolved = false;
+        tapAt = SystemClock.elapsedRealtime();
+        triedSources = 0;
+        resolveMs = -1;
         int gen = ++playGen;
         showInfo();
         if (browseOpen || profileOpen()) return;             // the grid or a profile is open: nothing plays behind it
@@ -1055,6 +1070,7 @@ public final class PlayerActivity extends Activity {
 
     private void resolve(Room r, int gen) {
         String t = !r.user.isEmpty() ? "@" + r.user : "#" + r.roomId;
+        final long askedAt = SystemClock.elapsedRealtime();
         bg.execute(() -> {
             if (gen != playGen) return;
             Room fresh = null;
@@ -1070,9 +1086,12 @@ public final class PlayerActivity extends Activity {
             final boolean phoneSaid = said;
             main.post(() -> {
                 if (gen != playGen || !started) return;
+                resolveMs = SystemClock.elapsedRealtime() - askedAt;
                 if (f == null && r.hasStreams()) {
-                    // A quality switch whose lookup failed: keep playing what worked (another try asks again).
-                    toast("Couldn't switch quality: playing what the phone sent.");
+                    // A quality switch whose lookup failed: keep playing what worked (another try asks again). Round 16 (F1):
+                    // a lookup made first because only unnamed FLVs were known plays those quietly, as before.
+                    if (!preResolved) toast("Couldn't switch quality: playing what the phone sent.");
+                    else Diag.log("lookup first for " + who(r) + " gave nothing: trying its unnamed FLVs");
                     r.fq = -1;
                     startSources(gen);
                     return;
@@ -1115,21 +1134,34 @@ public final class PlayerActivity extends Activity {
         sources = room.sources(prefs.quality());
         sourceIdx = 0;
         if (sources.isEmpty()) { skip("No stream this tablet can play for " + who(room) + "."); return; }
+        // Round 16 (F1, Tj's log: each such live cost two failed opens before the lookup found its "720p h264 FLV"): once an
+        // unnamed FLV failed this run, a live that has nothing else is looked up on the phone FIRST (the full list usually
+        // names an H.264 stream). When the lookup gives nothing better, these same sources are tried as before.
+        if (shouldLookUpFirst(Room.unnamedFlvFailed, preResolved || reResolved, sources, room)) {
+            preResolved = true;
+            Diag.log("only unnamed FLVs for " + who(room) + ": asking the phone for the full list first");
+            say("Opening " + who(room) + "…");
+            resolve(room, gen);
+            return;
+        }
         playSource(gen);
     }
 
     private void playSource(int gen) {
         if (gen != playGen || player == null) return;
         Room.Source s = sources.get(sourceIdx);
+        // Round 16 (F17, R1-10/R3-02): the counters of the PREVIOUS source are written and reset before this one starts,
+        // and say so (before, they came after this "play" line and read as this source's).
+        if (rebuffers > 0) { Diag.log("previous source had " + rebuffers + " stalls"); rebuffers = 0; }
+        if (droppedFrames > 0) { Diag.log("previous source dropped " + droppedFrames + " video frames"); droppedFrames = 0; }
         Diag.log("play @" + room.user + " " + s.label);
+        triedSources++;
         say("Loading " + who(room) + "…");
         player.setPlaybackParameters(PlaybackParameters.DEFAULT);
         player.setMediaSource(mediaFor(s));
         player.prepare();
         player.setPlayWhenReady(true);
         bufferingSince = sourceAt = SystemClock.elapsedRealtime();
-        if (rebuffers > 0) { Diag.log("stalls on the last source: " + rebuffers); rebuffers = 0; }
-        if (droppedFrames > 0) { Diag.log("video frames dropped on the last source: " + droppedFrames); droppedFrames = 0; }
         stallTimes.clear();
         firstFrameMs = -1;
         pausedByAudio = false;
@@ -1155,19 +1187,47 @@ public final class PlayerActivity extends Activity {
         playSource(playGen);
     }
 
-    /** The first source after {@code idx} with a smaller picture than it, or -1 (pure, unit-tested). */
+    /**
+     * The first source after {@code idx} with a smaller picture than it, or -1 (pure, unit-tested). Round 16 (R4-08): once
+     * an unnamed FLV failed this run, such FLVs are not stepped down to (they nearly always fail to open).
+     */
     static int lowerSource(List<Room.Source> l, int idx) {
         if (idx < 0 || idx >= l.size()) return -1;
         int cur = l.get(idx).shortSide;
         if (cur <= 0) return -1;
-        for (int j = idx + 1; j < l.size(); j++) if (l.get(j).shortSide > 0 && l.get(j).shortSide < cur) return j;
+        boolean skipUnnamed = Room.unnamedFlvFailed;
+        for (int j = idx + 1; j < l.size(); j++) {
+            Room.Source c = l.get(j);
+            if (skipUnnamed && c.unnamedFlv) continue;
+            if (c.shortSide > 0 && c.shortSide < cur) return j;
+        }
         return -1;
+    }
+
+    /** Round 16 (F1): look the live up before playing (pure, unit-tested). */
+    static boolean shouldLookUpFirst(boolean unnamedFailed, boolean alreadyAsked, List<Room.Source> l, Room r) {
+        return unnamedFailed && !alreadyAsked && r != null && (!r.user.isEmpty() || !r.roomId.isEmpty()) && Room.allUnnamedFlv(l);
+    }
+
+    /** Round 16 (F17): the end-to-end play line (pure, unit-tested). */
+    static String playTimeLine(long tapToFrame, long resolveMs, int tried, String codec) {
+        return "play: tap to frame " + tapToFrame + " ms" + (resolveMs >= 0 ? ", phone lookup " + resolveMs + " ms" : "")
+                + ", " + tried + (tried == 1 ? " source" : " sources") + " opened, codec " + (codec == null || codec.isEmpty() ? "unnamed" : codec);
+    }
+
+    /** The codec TikTok named for the playing source, "" when it named none (F9/F17). */
+    private String currentCodec() {
+        if (room == null || sources == null || sourceIdx < 0 || sourceIdx >= sources.size()) return "";
+        String u = sources.get(sourceIdx).url;
+        for (Room.Stream st : room.streams) if (u.equals(st.flv) || u.equals(st.hls)) return st.isHevc() && st.codec.isEmpty() ? "h265 (by address)" : st.codec;
+        return "";
     }
 
     private void streamLine() {
         lastStreamText = (firstFrameMs >= 0 ? "first frame " + firstFrameMs + " ms · " : "") + label() + " · " + rebuffers + " stalls"
                 + (droppedFrames > 0 ? " · " + droppedFrames + " frames dropped" : "")
-                + (decoderName.isEmpty() ? "" : " · " + decoderKind(decoderName) + " decoder");
+                + (decoderName.isEmpty() ? "" : " · " + decoderKind(decoderName) + " decoder")
+                + " · codec " + (currentCodec().isEmpty() ? "unnamed" : currentCodec());   // Round 16 (F9 d)
     }
 
     /**
@@ -1179,6 +1239,7 @@ public final class PlayerActivity extends Activity {
         if (sources == null || sourceIdx < 0 || sourceIdx >= sources.size() || room == null) return;
         final Room.Source s = sources.get(sourceIdx);
         if (!s.hls) {
+            Room.markDeadFlv(s.url);                     // Round 16 (F1): this address is not tried again this run
             for (Room.Stream st : room.streams) {
                 if (s.url.equals(st.flv) && st.unnamed() && !Room.unnamedFlvFailed) {
                     Room.unnamedFlvFailed = true;
@@ -1954,6 +2015,17 @@ public final class PlayerActivity extends Activity {
         Events.Sources st = srcStats();
         Object[] verdict = Reco.outcomePenalty(st.seen, st.good);
         int health = ph < 0 ? -1 : Math.max(0, ph - (Integer) verdict[0]);
+        // Round 16 (F2, Tj's log: "unknown /taste" at 20:03 and the model was never sent again that run): a phone that now
+        // reports its feed health is a newer TikLive: the "older phone" latches are tried again (at most every 10 minutes).
+        long nowH = SystemClock.elapsedRealtime();
+        if (tasteHealNow(tasteUnsupported || picksUnsupported || relatedUnsupported || marksUnsupported, ph, nowH, tasteHealedAt)) {
+            tasteHealedAt = nowH;
+            tasteUnsupported = picksUnsupported = relatedUnsupported = marksUnsupported = false;
+            tasteFails = 0;
+            tasteSentAt = -10 * 60_000L;
+            Diag.log("the phone now reports its feed health: trying TikLive's model, picks and related lives there again");
+            sendTaste();
+        }
         int[] ms = prefs.modeState();
         int before = ms[0];
         // Round 15 audit: the hysteresis counts sessions, not ⟳ taps: one step per 5 minutes (a gate, or its end, at once).
@@ -2798,8 +2870,18 @@ public final class PlayerActivity extends Activity {
     private int modelVersion, modelSentVersion = -1;
     private long tasteSentAt = -10 * 60_000L;
     private volatile boolean phoneRanks, tasteSending;
-    private boolean tasteUnsupported, tasteAccepted;
+    private volatile boolean tasteUnsupported, tasteAccepted, marksUnsupported;
     private int tasteFails;
+    private long tasteHealedAt = -20 * 60_000L;
+    private boolean olderPhoneSaid;
+
+    /** Round 16 (F2): clear the "older phone" latches now? (pure, unit-tested) */
+    static boolean tasteHealNow(boolean anyLatched, int phoneHealth, long now, long lastHeal) {
+        return anyLatched && phoneHealth >= 0 && now - lastHeal >= 10 * 60_000L;
+    }
+
+    /** Round 16 (F2, R1-04): the phone's TikLive is older than this tablet's (pure, unit-tested). */
+    static boolean phoneOlder(int phoneCode, int myCode) { return phoneCode > 0 && myCode > 0 && phoneCode < myCode; }
 
     /**
      * Round 15 (N1): the model goes to the phone (POST /taste) when it changed, at most every 2 minutes; the phone then
@@ -2831,7 +2913,9 @@ public final class PlayerActivity extends Activity {
                 // is tried again in 2 minutes, it does not turn the phone's ranking off for the run.
                 else if (w.startsWith("unknown") || (!tasteAccepted && ++tasteFails >= 2)) {
                     phoneRanks = false; modelSentVersion = v; tasteUnsupported = true;
-                    Diag.log("taste: the phone does not take TikLive's model (" + w + "); For you stays in TikTok's order there");
+                    Diag.log("taste: the phone does not take TikLive's model (" + phoneSays(w) + ")"
+                            + (w.startsWith("unknown") ? ": the phone's TikLive is older, press Update in ⚙" : "")
+                            + "; For you stays in TikTok's order there");
                 }
             });
         }, "taste").start();
@@ -2887,6 +2971,8 @@ public final class PlayerActivity extends Activity {
             }
         }
         if (forYou) browse.firstLook(keyOf(tapped));        // played() counts its look
+        // Round 16 (F3): the card just chosen is never taught later as the "worse" card of a tap further down.
+        browse.firstPair(keyOf(tapped));
         Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "open", tapped.user, srcOf(tapped), index, tapped.viewers, 0,
                 prefs.browseTopic() + "/" + prefs.browseOrder()));
     }
@@ -2952,7 +3038,7 @@ public final class PlayerActivity extends Activity {
     private void saveTaste() {
         watchStop();
         if (srcDirty && srcStats != null) { srcDirty = false; prefs.setSrcStats(srcStats.save()); }
-        if (modelDirty && modelObj != null) { modelDirty = false; modelObj.decay(today()); prefs.setModel(modelObj.save(), modelObj.saveNamed()); }
+        if (modelDirty && modelObj != null) { modelDirty = false; modelObj.decay(today()); prefs.setModel(modelObj.save(Model.DIM), modelObj.saveNamed()); }
         if (!tasteDirty || tasteObj == null) return;
         tasteDirty = false;
         tasteSavedAt = SystemClock.elapsedRealtime();
@@ -3056,6 +3142,11 @@ public final class PlayerActivity extends Activity {
                     int seq = o.optInt("seq", 0);
                     int pv = o.optInt("pv", 0);              // the phone's version number
                     if (pv > myCode && pv > prefs.updatePrompted()) main.post(() -> offerUpdate(pv));
+                    if (phoneOlder(pv, myCode) && !olderPhoneSaid) {     // Round 16 (F2, R1-04): once a run
+                        olderPhoneSaid = true;
+                        Diag.log("the phone runs TikLive " + pv + ", this tablet " + myCode + ": the phone is older");
+                        main.post(() -> toast("The phone's TikLive is older than this tablet's: press Update in ⚙."));
+                    }
                     boolean first = shareFirst;
                     shareFirst = false;
                     if (shareSeq < 0) { shareSeq = since = seq; prefs.setShareSeq(seq); continue; }   // never seen one: only learn where we are
@@ -3409,7 +3500,7 @@ public final class PlayerActivity extends Activity {
             model().clear();
             modelVersion++;
             modelDirty = true;
-            prefs.setModel(modelObj.save(), modelObj.saveNamed());
+            prefs.setModel(modelObj.save(Model.DIM), modelObj.saveNamed());
             modelDirty = false;
             tasteSentAt = -10 * 60_000L;
             if (!tasteUnsupported) sendTaste();
@@ -3653,7 +3744,9 @@ public final class PlayerActivity extends Activity {
                                 : o.optBoolean("you") ? "\nThe phone is locked to this tablet."
                                 : "\nThe phone is locked to another tablet: on the phone press Unlock.")
                         + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError)
-                        + (linkNote.isEmpty() ? "" : "\nLinkMeter (bringing the phone back): " + linkNote);
+                        + (linkNote.isEmpty() ? "" : "\nLinkMeter (bringing the phone back): " + linkNote)
+                        + versionCompareText(o.optInt("code", 0), myCode)
+                        + "\n" + tasteStateText(tasteUnsupported, tasteAccepted, o.optInt("examples", -1));
             } catch (Exception e) {
                 r = phoneProblem(e) + (wakeError.isEmpty() ? "" : "\nLast wake / sleep problem: " + wakeError)
                         + (linkNote.isEmpty() ? "" : "\nLinkMeter (bringing the phone back): " + linkNote);
@@ -3661,6 +3754,20 @@ public final class PlayerActivity extends Activity {
             final String text = r;
             main.post(() -> out.setText(text));
         }, "phone-test").start();
+    }
+
+    /** Round 16 (F2): how the phone's TikLive compares with this tablet's ("" when equal or unknown). Pure. */
+    static String versionCompareText(int phoneCode, int myCode) {
+        if (phoneCode <= 0 || myCode <= 0 || phoneCode == myCode) return "";
+        return phoneCode < myCode ? "\nThe phone's TikLive (" + phoneCode + ") is older than this tablet's (" + myCode + "): press Update below."
+                : "\nThe phone's TikLive (" + phoneCode + ") is newer than this tablet's (" + myCode + "): press Update below.";
+    }
+
+    /** Round 16 (F9 c): does the phone take TikLive's model? Pure. */
+    static String tasteStateText(boolean unsupported, boolean accepted, int phoneExamples) {
+        String s = unsupported ? "Takes TikLive's model: no (the phone's TikLive is older)"
+                : accepted ? "Takes TikLive's model: yes" : "Takes TikLive's model: not sent yet";
+        return s + (phoneExamples >= 0 ? " · the phone holds " + phoneExamples + " learned examples" : "");
     }
 
     /** Round 13: the Settings line about the phone's TikTok account (what Browse uses). Pure. */
