@@ -24,8 +24,20 @@ Status ([x] = built and pushed):
       10-min failure memo) + BrowseView (stills only after the grid stops; cancelQueued on scroll; pause on hide) +
       Prefs.liveStills (default on) + Settings checkbox in BROWSE AND CHAT.
 - [x] F10 PlayerActivity.copyStill: PixelCopy 1.5 s after the first frame -> BrowseView.keepStill (black frames dropped).
-- [ ] F11 Round18Test + HANDOFF device checks
-Next step: F11 tests (Round18Test), then full build + tests, then release.
+- [x] F11 Round18Test (20) + Round18ScreenTest (3). Local: 327 tests green, assembleRelease OK, APK 1,452,316 bytes
+      (v1.0.48 build here: 1,435,428).
+- [x] merged into claude/funny-wright-6hr5mm; main fast-forwarded; CI releases v1.0.<run number> (see GitHub releases).
+Next step: Tj presses ⚙ Update on BOTH devices (the phone sends "tf" and has F1/F2/F5; the tablet has the rest).
+NOT TESTED ON A DEVICE OR AGAINST TIKTOK (no emulator or phone here). Log lines to read after a Browse session:
+tablet `live stills: decoder <name> (software|hardware)`, `live stills: ok N (avg A KB, net X ms, decode Y ms), skipped: ...`,
+`live stills: off for this run after 3 decoder failures (...)`, `live still from the player failed: ...`,
+`browse rebuilds: N, slowest X ms at Y lives`; phone /diag `covers (live still / avatar / none)`, `room fields ... pics: ...`,
+`sign-in page closed: nobody finished the sign-in`.
+Tuning knobs: FlvKeyframe.DEFAULT_MAX_BYTES (160 KB) / DEFAULT_MAX_MS (2.5 s), Room.THUMB_MAX_SIDE (720),
+LiveThumbLoader Bucket(12, 1000 ms) / FAIL_MS (10 min) / CONNECT_MS, READ_MS, LiveStills.FRESH_MS (180 s) / SHOW_MS (20 min) /
+MAX_BYTES (3 MB). If "skipped: no tf" dominates, the phone is not updated (or has only HLS lives: HLS stills = R8-14, later).
+W2 remainders (need a phone /diag after a long Browse session first): R1-08..R1-11 feed transport / count probe / search
+fan-out, MAX_KEPT raise only if `browse rebuilds` stays under ~50 ms at 2000 lives.
 Nothing in round 18 was run on a device or against TikTok.
 
 ## ROUND 17 (battery audit v1.0.47, 2026-12-21) - older block
