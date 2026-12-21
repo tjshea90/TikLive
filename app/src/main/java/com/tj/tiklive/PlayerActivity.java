@@ -1630,6 +1630,10 @@ public final class PlayerActivity extends Activity {
             // Round 13 (Tj: use his TikTok account's recommendations as much as possible): "For you" once, then his choice.
             // Before the grid is made, so its order pill shows For you from the start.
             if (prefs.round13ForYouOnce()) Diag.log("Browse order set to For you (round 13, once)");
+            if (prefs.round16WomenOnce()) {
+                Diag.log("♀ first now uses the name guess and TikTok's gender too (round 16, once)");
+                toast("♀ first now also uses names and TikTok's gender (change it in ⚙).");
+            }
             browse = new BrowseView(this, prefs, new BrowseView.Listener() {
                 @Override public void onPick(List<Room> shown, int index) { browsePick(shown, index); }
                 @Override public void onRefresh() { forceSearch = true; loadBrowse(true); }
@@ -1661,6 +1665,7 @@ public final class PlayerActivity extends Activity {
         // half-hour clock moves on.
         playEnded();
         browse.touchSession();
+        blendW = null;                                  // Round 16 (F7): a new opening, a new blend draw
         // A feed page still on its way must not take the phone's one page from the grid's load ("busy"): drop it.
         listGen++;
         loadingMore = false;
@@ -2002,6 +2007,14 @@ public final class PlayerActivity extends Activity {
      * that says so on Browse, and for "For you" asks the account's picks (followed lives, the For You page) or, only when the
      * account can't be used, the backup's picks.
      */
+    private String lastGenderLine = "";
+    private double[] blendW;            // Round 16 (F7): this Browse opening's blend draw (null: draw at the next list)
+    private long blendSeed;
+    private int blendMode = -1;
+
+    /** Round 16 (F7): draw new blend weights? Only when none was drawn this opening or the mode changed. Pure. */
+    static boolean blendNeedsDraw(double[] w, int drawnMode, int mode) { return w == null || drawnMode != mode; }
+
     private void applySource(String[] meta, int lives, int order) {
         if (browse == null) return;
         if (!meta[5].isEmpty()) phoneSigned = meta[5];
@@ -2043,11 +2056,20 @@ public final class PlayerActivity extends Activity {
         String line = order == Prefs.ORDER_FORYOU ? Reco.modeLine(mode, meta[7], why, prefs.tuneForYou()) : otherOrderLine(src, meta[7], why, order);
         browse.setSource(order == Prefs.ORDER_FORYOU && src == Reco.SRC_ACCOUNT, line);
         // This session's blend: one Thompson draw per source (✦ For You page, ◈ like this, ✧ TikLive), weighted by mode.
-        java.util.Random rng = new java.util.Random();
-        double[] w = Reco.blendWeights(mode, new double[]{st.sample(Events.SRC_FYP, rng), st.sample(Events.SRC_RELATED, rng), st.sample(Events.SRC_BACKUP, rng)});
-        browse.setBlend(mode, w, rng.nextLong());
+        // Round 16 (F7): ONE draw per Browse opening (as Reco and BrowseView say): before, every fresh list drew new weights
+        // and a new seed, so setBlend never saw "the same" and the whole grid (up to 2000 lives) was sorted a second time.
+        if (blendNeedsDraw(blendW, blendMode, mode)) {
+            java.util.Random rng = new java.util.Random();
+            blendW = Reco.blendWeights(mode, new double[]{st.sample(Events.SRC_FYP, rng), st.sample(Events.SRC_RELATED, rng), st.sample(Events.SRC_BACKUP, rng)});
+            blendSeed = rng.nextLong();
+            blendMode = mode;
+        }
+        double[] w = blendW;
+        browse.setBlend(mode, w, blendSeed);
         Discover.STATS.set("browse mode", Reco.MODE_NAME[mode] + ", health " + health + (why.isEmpty() ? "" : " (" + why + ")")
                 + String.format(java.util.Locale.US, ", blend ✦ %.2f ◈ %.2f ✧ %.2f", w[0], w[1], w[2]));
+        String gl = browse.genderLine() + "; " + browse.topLine();     // Round 16 (F11, F17 f): once per change
+        if (!gl.equals(lastGenderLine)) { lastGenderLine = gl; Diag.log(gl); }
         if (mode != before || src != lastSource) {
             lastSource = src;
             Diag.log("mode: " + Reco.MODE_NAME[before] + " -> " + Reco.MODE_NAME[mode] + (why.isEmpty() ? "" : " because " + why)
@@ -2428,6 +2450,7 @@ public final class PlayerActivity extends Activity {
                 .setPositiveButton("Add", (d, w) -> {
                     String id = prefs.addCustomTopic(in.getText().toString());
                     if (id == null) { toast("Use letters or numbers (up to 30)."); return; }
+                    teachSearch(in.getText().toString(), "topic");     // Round 16 (F10)
                     browse.buildChips();
                     prefs.setBrowseTopic(id);
                     browse.clear();                    // the last topic's covers must not stay under the new name
@@ -2869,7 +2892,7 @@ public final class PlayerActivity extends Activity {
     /** One example for the model, from a live as the grid showed it. */
     private int modelVersion, modelSentVersion = -1;
     private long tasteSentAt = -10 * 60_000L;
-    private volatile boolean phoneRanks, tasteSending;
+    private volatile boolean phoneRanks, tasteSending, tasteAgain;
     private volatile boolean tasteUnsupported, tasteAccepted, marksUnsupported;
     private int tasteFails;
     private long tasteHealedAt = -20 * 60_000L;
@@ -2906,6 +2929,7 @@ public final class PlayerActivity extends Activity {
             final String w = why;
             main.post(() -> {
                 tasteSending = false;
+                if (tasteAgain) { tasteAgain = false; tasteSentAt = -10 * 60_000L; main.post(this::sendTaste); }
                 if (good) { tasteFails = 0; tasteAccepted = true; modelSentVersion = v; if (!phoneRanks) Diag.log("taste sent to the phone: " + body.length() + " bytes, the phone ranks For you"); phoneRanks = true; }
                 // An older phone answers "unknown", or (not reading the body) drops the connection: not again this run
                 // (round 15 audit: it was sent again every 2 minutes).
@@ -3283,7 +3307,38 @@ public final class PlayerActivity extends Activity {
             playRoom(r);
             return;
         }
+        teachSearch(q, "search");
         loadList("search", q);
+    }
+
+    /**
+     * Round 16 (F10, W3: "learned from ... searches"): up to 4 words of a typed search (or a topic of his own) become a weak
+     * liked example for the model (weight 0.3: never an "example", weaker than a favorite) and go to the phone's search
+     * words. Never from an @name, an empty query or an error. "Clear what TikLive learned" removes it.
+     */
+    private void teachSearch(String q, String from) {
+        List<String> words = searchTeachWords(q);
+        if (words.isEmpty()) return;
+        model().teachWords(words, 0.3);
+        modelVersion++;
+        modelDirty = true;
+        prefs.addSearchWords(words);
+        Diag.log(from + " '" + (q.length() > 40 ? q.substring(0, 40) : q) + "' taught: " + String.join(", ", words));
+        Events.write(getFilesDir(), Events.line(System.currentTimeMillis(), "search", "", -1, -1, -1, 0, String.join(" ", words)));
+    }
+
+    /** The words a search teaches: TikLive's own title words (the model's "w:" features), 20 letters at most, 4 at most. Pure. */
+    static List<String> searchTeachWords(String q) {
+        List<String> out = new ArrayList<>();
+        if (q == null) return out;
+        String t = q.trim();
+        if (t.isEmpty() || t.startsWith("@")) return out;
+        for (String w : Taste.words(t)) {
+            if (w.length() > 20) continue;
+            out.add(w);
+            if (out.size() >= 4) break;
+        }
+        return out;
     }
 
     private void toggleFavorite() {
@@ -3503,7 +3558,10 @@ public final class PlayerActivity extends Activity {
             prefs.setModel(modelObj.save(Model.DIM), modelObj.saveNamed());
             modelDirty = false;
             tasteSentAt = -10 * 60_000L;
-            if (!tasteUnsupported) sendTaste();
+            blendW = null;                          // Round 16 (F7)
+            prefs.setSearchWords("");               // Round 16 (F10): the searches it learned from
+            if (tasteSending) tasteAgain = true;    // Round 16 (R3-04): an upload on its way is followed by the cleared model
+            else if (!tasteUnsupported) sendTaste();
             Events.clear(getFilesDir());
             prefs.setSrcStats("");
             srcStats = null;

@@ -653,6 +653,7 @@ final class BrowseView extends LinearLayout {
         end = false;
         emptyPages = 0;
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);
+        firstTop = maxViewers(rooms);                 // Round 16 (F17 f)
         topicScore.put(prefs.browseTopic(), scoreOf(rooms));
         touchSession();
         newList();
@@ -668,7 +669,8 @@ final class BrowseView extends LinearLayout {
     void addAll(List<Room> rooms) {
         // New lives sort in among the old ones: keep the card at the top of the screen where it is, not its row number.
         int first = grid.getFirstVisiblePosition();
-        String topKey = first > 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
+        // Round 16 (R9-12): the top card is kept from the trim at the very top of the grid too (first == 0).
+        String topKey = first >= 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         int before = shown.size();
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
         // Round 14 F22: an endless list stays bounded on the 2 GB tablet: past MAX_KEPT the oldest kept lives go first
@@ -738,8 +740,10 @@ final class BrowseView extends LinearLayout {
                 }
             }
         }
+        int gf = 0, gm = 0;
         for (Room r : rooms) {
             if (!r.isLive()) continue;                       // ended lives are not "hidden by the filter"
+            if (r.gender == 2) gf++; else if (r.gender == 1) gm++;      // Round 16 (F11, R1-20): how often TikTok says
             int o = r.user.isEmpty() ? Prefs.NONE : prefs.markOf(r.user);
             int m = prefs.effectiveMark(r, o, autoOn);
             if (!r.user.isEmpty()) { marks.put(r.user, m); own.put(r.user, o); }
@@ -751,6 +755,9 @@ final class BrowseView extends LinearLayout {
             if (!r.user.isEmpty() && prefs.isHidden(r.user)) { hidden++; continue; }
             if (Prefs.visible(f, m)) shown.add(r); else hidden++;
         }
+        genderF = gf;
+        genderM = gm;
+        liveCount = rooms.size();
         int order = prefs.browseOrder();
         sortFor(shown, order);
         sortFor(favTop, order);
@@ -789,6 +796,16 @@ final class BrowseView extends LinearLayout {
         adapter.notifyDataSetChanged();
         updateInfo();
     }
+
+    private int genderF, genderM, liveCount;
+    private long firstTop = -1;
+
+    static long maxViewers(java.util.Collection<Room> l) { long m = -1; for (Room r : l) if (r.viewers > m) m = r.viewers; return m; }
+
+    /** Round 16 (F17 f, W2): the most-watched live the grid holds against the first page's (does paging find bigger ones?). */
+    String topLine() { return "top viewers: " + maxViewers(all.values()) + " in the grid of " + all.size() + ", first page's top " + firstTop; }
+    /** Round 16 (F11): the last rebuild's lives that TikTok called female / male, of all lives, for the log. */
+    String genderLine() { return "TikTok's gender on the grid's lives: ♀ " + genderF + ", ♂ " + genderM + " of " + liveCount; }
 
     private boolean isFav(Room r) { return !r.user.isEmpty() && prefs.isFavorite(r.user.toLowerCase(Locale.ROOT)); }
 

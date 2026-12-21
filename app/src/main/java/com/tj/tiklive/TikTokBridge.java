@@ -3390,11 +3390,15 @@ public final class TikTokBridge {
         return b.append("keyword=").append(w).append("&offset=0&count=20&from_page=search").toString();
     }
 
+    private static int noAnswerSc(String[] a, String text) { return a == null ? -1 : Discover.statusCode(text); }
+
     /** Pure: whether a search call's answer counts against the API (refused, not JSON, or an error with no list). */
-    static boolean searchAnswerBad(int http, String text, int rooms) {
+    static boolean searchAnswerBad(int http, String text, int rooms) { return searchAnswerBad(http, text, rooms, Discover.statusCode(text)); }
+
+    /** Round 16 (F8 c): the same with the status code already read (each answer is parsed for it once). */
+    static boolean searchAnswerBad(int http, String text, int rooms, int sc) {
         if (http != 200) return true;
         if (text == null || text.isEmpty() || text.charAt(0) != '{') return true;
-        int sc = Discover.statusCode(text);
         return rooms == 0 && sc > 0;
     }
 
@@ -3471,11 +3475,12 @@ public final class TikTokBridge {
                         for (Room r : rs) { liveBySearch(r); r.seenAt = SystemClock.elapsedRealtime(); }
                         int live = 0;
                         for (Room r : rs) if (r.isLive()) { out.add(r); live++; }
-                        boolean noAnswer = a == null, bad = !noAnswer && searchAnswerBad(http, text, rs.size());
+                        int sc = noAnswerSc(a, text);          // Round 16 (F8 c): parsed once for the check and the log
+                        boolean noAnswer = a == null, bad = !noAnswer && searchAnswerBad(http, text, rs.size(), sc);
                         if (!noAnswer) answered.incrementAndGet();
                         if (bad) bads.incrementAndGet();
                         String line = "api '" + w + "': " + (noAnswer ? "no answer" : "http " + http + ", " + live + " lives, status_code "
-                                + Discover.statusCode(text) + (a[2].isEmpty() ? "" : " (" + a[2] + ")")) + " in " + (SystemClock.elapsedRealtime() - a0) + " ms";
+                                + sc + (a[2].isEmpty() ? "" : " (" + a[2] + ")")) + " in " + (SystemClock.elapsedRealtime() - a0) + " ms";
                         Discover.STATS.search(line);           // each call in the report; the log gets one line per batch
                         synchronized (detail) { if (detail.length() < 300) detail.append(detail.length() == 0 ? "" : "; ").append(w).append(' ').append(noAnswer ? "-" : http + "/" + live); }
                         // Second review (phone M2): the search address is a guess; TikTok forbidding it (403) stops the search

@@ -15,7 +15,8 @@ Status (one line per item, [x] = built and pushed):
 - [x] F3 noteOpen firstPair  - [x] F4 Model.save(DIM) locally, newest named kept  - [x] F8 a/b explore hash, int[] slots
 - [x] F14 popularity term (Model.POP 0.12), b:2k+ seed dropped  - [x] F17 a/b/e (tap-to-frame line, previous-source counters, /ping examples)
 - [x] F5 follow (TikTokBridge FOLLOW_GAP_MS 120 s, unreadableAgain; tablet retries once after the gap; ★/✕ checked in turn)  - [x] F6 a-d
-- - [ ] F7 blend once per opening  - [ ] F8 c  - [ ] F9  - [ ] F10  - [ ] F11
+- - [x] F7 blend once per opening (PlayerActivity blendW/blendNeedsDraw)  - [x] F8 c  - [ ] F9  - [x] F10 searches teach (teachSearch, Prefs searchWords)
+- [x] F11 ♀ guess + TikTok gender on once (Prefs.round16WomenOnce), gender + top-viewers log line  - [x] R3-04 clear during upload
 - [ ] F12  - [ ] F13 /marks  - [ ] F15 Women chip  - [ ] F16 feed replays  - [ ] F17 c,d,f,g  - [ ] F18 tests
 Nothing in round 16 was run on a device or against TikTok.
 

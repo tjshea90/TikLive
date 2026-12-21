@@ -206,6 +206,28 @@ public final class Prefs {
     }
 
     /** Round 14 F28: the words of the lives Tj was not interested in (Taste.dislike; its own key, so the taste format stays). */
+    /**
+     * Round 16 (F10): the words of Tj's last typed searches, newest last (at most {@link #MAX_SEARCH_WORDS}, comma separated),
+     * and how many searches taught something. Cleared by "Clear what TikLive learned".
+     */
+    static final int MAX_SEARCH_WORDS = 20;
+    public String searchWords() { return p.getString("searchWords", ""); }
+    public int searchesLearned() { return p.getInt("searchesLearned", 0); }
+    public void setSearchWords(String s) { p.edit().putString("searchWords", s == null ? "" : s).putInt("searchesLearned", s == null || s.isEmpty() ? 0 : searchesLearned()).apply(); }
+    public void addSearchWords(java.util.List<String> words) {
+        String merged = mergeSearchWords(searchWords(), words, MAX_SEARCH_WORDS);
+        p.edit().putString("searchWords", merged).putInt("searchesLearned", searchesLearned() + 1).apply();
+    }
+
+    /** The newest {@code max} words, each once, newest last (pure, unit-tested). */
+    static String mergeSearchWords(String old, java.util.List<String> add, int max) {
+        java.util.LinkedHashSet<String> s = new java.util.LinkedHashSet<>();
+        if (old != null) for (String w : old.split(",")) if (!w.isEmpty()) s.add(w);
+        for (String w : add) { s.remove(w); s.add(w); }
+        java.util.List<String> l = new java.util.ArrayList<>(s);
+        return String.join(",", l.subList(Math.max(0, l.size() - max), l.size()));
+    }
+
     public String tasteNo() { return p.getString("tasteNo", ""); }
     public void setTasteNo(String s) { p.edit().putString("tasteNo", s).apply(); }
 
@@ -331,6 +353,17 @@ public final class Prefs {
      * on the first start of this version (he can pick another order afterwards; it is not switched again).
      * Returns whether it switched now.
      */
+    /**
+     * Round 16 (F11, W6: "a lot of women live streams"): ♀ first also uses the name guess and TikTok's own gender field,
+     * switched on ONCE (they only order "♀ first" and never hide anyone; both can be turned off in ⚙ / the filter menu,
+     * and nothing turns them on again). True only when it switched.
+     */
+    public boolean round16WomenOnce() {
+        if (p.getBoolean("r16Women", false)) return false;
+        p.edit().putBoolean("guessFemale", true).putBoolean("autoFemale", true).putBoolean("r16Women", true).apply();
+        return true;
+    }
+
     public boolean round13ForYouOnce() {
         if (p.getBoolean("r13ForYou", false)) return false;
         p.edit().putInt("browseOrder", ORDER_FORYOU).putBoolean("browseFewest", false).putBoolean("r13ForYou", true).apply();
