@@ -1327,6 +1327,11 @@ public final class HelperService extends Service {
     static String followWords(String r, boolean on, String user) {
         String who = "@" + user;
         String x = r == null ? "" : r;
+        if (x.startsWith("too-soon:")) {           // Round 16 (F5 b)
+            String n = x.substring(9);
+            return "Your last follow was less than 2 minutes ago; TikLive spaces follows so TikTok does not ask for a check."
+                    + " The favorite is saved: TikLive tries the follow again in " + n + " s.";
+        }
         if (x.startsWith("rejected:")) {
             String[] p = x.split(":", 3);
             return "TikTok did not " + (on ? "follow " : "unfollow ") + who + (p.length > 2 && !p[2].trim().isEmpty() ? ": “" + p[2].trim() + "”" : "")
@@ -1350,6 +1355,8 @@ public final class HelperService extends Service {
             case "busy": return "The phone's TikTok page is busy (sign-in is open): try again.";
             case "slow": return "TikTok was too slow; nothing was changed.";
             case "unknown": return "The phone could not read TikTok's answer: look at " + who + "'s page in TikTok to see if it worked.";
+            case "empty": case "bad-answer":       // Round 16 (F5 a): an older path; the button is read again now
+                return "TikTok answered without saying whether it worked: look at " + who + "'s page in TikTok.";
             default: return "TikTok gave the phone an answer it could not read (" + x + "); nothing more was tried.";
         }
     }

@@ -3962,9 +3962,23 @@ public final class PlayerActivity extends Activity {
         toast(added ? "Following @" + u + " on TikTok…" : "Unfollowing @" + u + " on TikTok…");
         final String press = java.util.UUID.randomUUID().toString();     // the phone acts on this press once
         new Thread(() -> { synchronized (FOLLOW_TURN) {        // two quick presses go one after the other, in order
+            // Round 16 (F5 c): ★ then ✕ quickly: the removal is checked in turn, AFTER the follow it undoes was recorded.
+            if (!added && !prefs.followedByApp(u)) return;
+            // Round 16 (F5 b): an add that is no longer a favorite by its turn (✕ pressed meanwhile) follows nobody.
+            if (added && !prefs.isFavorite(u.toLowerCase(java.util.Locale.ROOT))) return;
             String msg;
             try {
                 JSONObject o = link.get("/follow?u=" + Uri.encode(u) + "&on=" + (added ? 1 : 0) + "&n=" + press, 45000);
+                String r0 = o.optString("result");
+                int wait = added && o.optBoolean("ok") && r0.startsWith("too-soon:") ? parseIntOr(r0.substring(9), 0) : 0;
+                if (wait > 0 && wait <= 130) {          // the phone spaces follows: one more try after the gap, if still a favorite
+                    Diag.log("follow on favorite @" + u + ": spaced by the phone, again in " + wait + " s");
+                    final String n0 = o.optString("note", r0);
+                    main.post(() -> { if (!destroyed) toast(n0); });
+                    Thread.sleep((wait + 3) * 1000L);
+                    if (destroyed || !prefs.isFavorite(u.toLowerCase(java.util.Locale.ROOT))) return;
+                    o = link.get("/follow?u=" + Uri.encode(u) + "&on=1&n=" + press + "b", 45000);
+                }
                 if (!o.optBoolean("ok")) msg = phoneSays(o.optString("error"));
                 else {
                     String r = o.optString("result");
@@ -3982,4 +3996,6 @@ public final class PlayerActivity extends Activity {
     }
 
     private static final Object FOLLOW_TURN = new Object();
+
+    static int parseIntOr(String s, int d) { try { return Integer.parseInt(s.trim()); } catch (Exception e) { return d; } }
 }

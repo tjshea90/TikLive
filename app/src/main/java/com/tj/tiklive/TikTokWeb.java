@@ -502,6 +502,9 @@ final class TikTokWeb {
         return fs == 4 ? "requested" : fs > 0 ? "following" : "not-following";
     }
 
+    /** Round 16 (F5 a): an answer that says nothing either way (TikTok's empty 200, or text that is not JSON). */
+    static boolean followUnreadable(String r) { return "empty".equals(r) || "bad-answer".equals(r); }
+
     /** What the profile page's follow button says: 1 following (Following, Friends, Requested...), 0 not following, -1 unknown. */
     static int buttonFollowState(String text) {
         String t = text == null ? "" : text.trim().toLowerCase(Locale.ROOT);

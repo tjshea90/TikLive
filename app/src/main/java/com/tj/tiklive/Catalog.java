@@ -197,8 +197,10 @@ final class Catalog {
     private void storeNow(File dir) {
         String text = save();
         File tmp = new File(dir, FILE + ".tmp"), f = new File(dir, FILE);
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
+        try (FileOutputStream fos = new FileOutputStream(tmp); Writer w = new OutputStreamWriter(fos, StandardCharsets.UTF_8)) {
             w.write(text);
+            w.flush();
+            fos.getFD().sync();        // Round 16 (F6 c): on disk before the rename, so a power cut cannot leave an empty catalog
         } catch (Exception e) { synchronized (this) { dirty = true; } return; }
         if (!tmp.renameTo(f)) synchronized (this) { dirty = true; }
     }

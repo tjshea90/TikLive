@@ -152,7 +152,8 @@ final class Events {
         run(() -> {
             File f = new File(dir, FILE);
             try {
-                if (f.length() > MAX_BYTES) trim(f);
+                // Round 16 (F6 d): after a failed rename the trim waits an hour (it streamed a 750 KB copy on every write).
+                if (f.length() > MAX_BYTES && System.currentTimeMillis() - trimFailedAt > 3_600_000L) trim(f);
                 try (FileOutputStream o = new FileOutputStream(f, true)) { o.write(line.getBytes(StandardCharsets.UTF_8)); }
             } catch (Exception ignored) { }
         });
@@ -187,8 +188,9 @@ final class Events {
                 if (lineStart && off < k) o.write(b, off, k - off);
             }
         }
-        if (!tmp.renameTo(f)) { tmp.delete(); }
+        if (!tmp.renameTo(f)) { tmp.delete(); trimFailedAt = System.currentTimeMillis(); }
     }
+    private static volatile long trimFailedAt;
 
     /** How many lines the file holds (for the log; reads the file, so call it off the main thread). */
     static int lines(File dir) {

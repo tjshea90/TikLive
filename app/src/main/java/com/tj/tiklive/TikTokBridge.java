@@ -2253,6 +2253,18 @@ public final class TikTokBridge {
      */
     private final Object followTurn = new Object();     // one follow at a time (two quick presses never interleave)
     private final TikTokWeb.Recent followPresses = new TikTokWeb.Recent(20, 3 * 60_000L);   // hold followTurn
+    /**
+     * Round 16 (F5 b, Tj's log 2026-12-21: two follows 131 s apart and TikTok showed its check): follows are spaced at
+     * least this far apart. A guess from one log; lower it here if TikTok allows more. Held under followTurn.
+     */
+    static final long FOLLOW_GAP_MS = 120_000L;
+    private long lastFollowAt = -10 * 60_000L;
+
+    /** Seconds still to wait before the next follow (0 = go), pure, unit-tested. */
+    static int followWaitS(long now, long last, long gap) {
+        long left = last + gap - now;
+        return left <= 0 ? 0 : (int) Math.max(1, (left + 999) / 1000);
+    }
 
     public String follow(String user, boolean on, long waitMs) { return follow(user, on, waitMs, ""); }
 
@@ -2292,6 +2304,9 @@ public final class TikTokBridge {
                 int before = TikTokWeb.stateBeforeFollow(u.relation, button);
                 Diag.log("follow @" + user + ": before, relation " + u.relation + ", button " + button + (st == null ? " (not found)" : ""));
                 if (before == 1) return "already";            // followed already (by hand or otherwise): nothing is touched
+                int wait = followWaitS(SystemClock.elapsedRealtime(), lastFollowAt, FOLLOW_GAP_MS);
+                if (wait > 0) { Diag.log("follow @" + user + ": spaced, " + wait + " s to go"); return "too-soon:" + wait; }
+                lastFollowAt = SystemClock.elapsedRealtime();
                 int[] b4 = {before};
                 r = followByButton(user, my, button == 0 ? st : null, end, b4);
                 if ("already".equals(r)) return r;
@@ -2324,7 +2339,7 @@ public final class TikTokBridge {
         boolean pressed = click == null || click.optBoolean("clicked");      // no answer: it may have clicked
         if (pressed) {
             String r = followAnswerAfter(seq0, start0, 4000);
-            if (r != null) { Diag.log("follow @" + user + " (button): " + r); return r; }
+            if (r != null) { Diag.log("follow @" + user + " (button): " + r); return unreadableAgain(r, user, my); }
         }
         if (!onProfileNow(my, user)) return pressed ? "unknown" : "page-moved";
         JSONObject again = followButton(user, my, 2000);
@@ -2343,12 +2358,27 @@ public final class TikTokBridge {
         JSONObject at = again.optJSONObject("at");
         if (at == null || !tapAt(at, () -> onProfileNow(my, user))) return onProfileNow(my, user) ? null : "page-moved";
         String r = followAnswerAfter(seq0, start0, 4000);
-        if (r != null) { Diag.log("follow @" + user + " (tap): " + r); return r; }
+        if (r != null) { Diag.log("follow @" + user + " (tap): " + r); return unreadableAgain(r, user, my); }
         if (!onProfileNow(my, user)) return "unknown";
         JSONObject third = followButton(user, my, 2000);
         int after = third == null ? -1 : TikTokWeb.buttonFollowState(third.optString("text"), third.optString("e2e"));
         if (after == 1) { Diag.log("follow @" + user + " (tap): it says following now"); return "following"; }
         return after == 0 ? null : "unknown";       // still says Follow: neither press changed anything
+    }
+
+    /**
+     * Round 16 (F5 a, Tj's log: "an answer it could not read (empty)"): TikTok's own request came back empty or unreadable.
+     * The follow may well have worked, so the button is read again (never a second request, never a tap): "following"
+     * when it says so, otherwise "unknown".
+     */
+    private String unreadableAgain(String r, String user, int my) {
+        if (!TikTokWeb.followUnreadable(r)) return r;
+        if (!onProfileNow(my, user)) return "unknown";
+        sleepWait(1200);
+        JSONObject st = followButton(user, my, 2000);
+        int now = st == null ? -1 : TikTokWeb.buttonFollowState(st.optString("text"), st.optString("e2e"));
+        Diag.log("follow @" + user + ": answer was " + r + ", the button now says " + (now == 1 ? "following" : now == 0 ? "follow" : "nothing readable"));
+        return now == 1 ? "following" : "unknown";
     }
 
     /** The page-signed follow request (it names the account by its id, so it cannot follow anyone else). */
@@ -3498,6 +3528,11 @@ public final class TikTokBridge {
         return got;
     }
 
+    /** Round 16 (F6 a): may a catalog lookup still run (and count as checked)? Pure, unit-tested. */
+    static boolean catalogLookupStillOk(long leftMs, boolean signed, boolean busy, boolean backoff, boolean pageReady) {
+        return leftMs >= 2600 && signed && !busy && !backoff && pageReady;
+    }
+
     // ---- co-hosts and battles on the watch page (N6)
 
     private final java.util.ArrayDeque<String> cohostQueue = new java.util.ArrayDeque<>();     // hold lock
@@ -3525,18 +3560,25 @@ public final class TikTokBridge {
                 if (cohostQueue.contains(k) || cohostQueue.size() >= 6) continue;
                 cohostQueue.add(k);
             }
+            cohostWatchedNow = watched;         // Round 16 (F6 b): the live the newest names came from
             if (!cohostRunning && !cohostQueue.isEmpty()) { cohostRunning = true; start = true; }
         }
-        if (start) new Thread(() -> cohostLoop(watched), "cohosts").start();
+        if (start) new Thread(this::cohostLoop, "cohosts").start();
     }
 
-    private void cohostLoop(String watched) {
+    private String cohostWatchedNow = "";                                                    // hold lock
+
+    private void cohostLoop() {
+        boolean emptied = false;
         try {
             while (true) {
-                String n;
+                String n, watched;
                 synchronized (lock) {
                     n = cohostQueue.poll();
-                    if (n == null) return;
+                    // Round 16 (F6 b): "not running" is set in the same lock as the empty poll, so a name queued just after is
+                    // never cleared unread (before, the finally block cleared the queue after the last poll).
+                    if (n == null) { cohostRunning = false; emptied = true; return; }
+                    watched = cohostWatchedNow;
                     cohostTried.put(n, SystemClock.elapsedRealtime());
                     while (cohostTried.size() > 200) evictFirst(cohostTried);
                 }
@@ -3564,7 +3606,7 @@ public final class TikTokBridge {
         } catch (InterruptedException ignored) {
         } catch (Throwable e) { Diag.log("co-hosts: " + e);                  // audit: never the helper's process
         } finally {
-            synchronized (lock) { cohostRunning = false; cohostQueue.clear(); }
+            if (!emptied) synchronized (lock) { cohostRunning = false; cohostQueue.clear(); }
         }
     }
 
@@ -3627,6 +3669,9 @@ public final class TikTokBridge {
                         String u;
                         while ((u = todo.poll()) != null && SystemClock.elapsedRealtime() < until - 2500) {
                             if (!pageReadyNow() || !paceSigned()) break;
+                            // Round 16 (F6 a): the pace may have eaten the time, or a pause begun: then this creator is not
+                            // marked checked (lookupSigned would return nothing without asking, and it was skipped 10 min).
+                            if (!catalogLookupStillOk(until - SystemClock.elapsedRealtime(), signedIn(), manualBusy(), backoffActive(), pageReadyNow())) break;
                             Room r = lookupSigned("@" + u, until - SystemClock.elapsedRealtime(), false);
                             catalog.checked(u, SystemClock.elapsedRealtime());      // only once it was really looked up
                             lookedUp.incrementAndGet();
