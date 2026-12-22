@@ -6,8 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.Process;
 import android.widget.Toast;
 
@@ -54,15 +52,14 @@ public final class UpdateReceiver extends BroadcastReceiver {
     private void speedUp(Context c) {
         SpeedUp.afterUpdate(c, goAsync(), compiled -> {
             Diag.log(SpeedUp.status(c));
-            restartHelper(c);
-            if (compiled) new Handler(Looper.getMainLooper()).postDelayed(() -> { if (SpeedUp.idle()) Process.killProcess(Process.myPid()); }, 2000);
+            if (!restartHelper(c) && compiled && SpeedUp.unused()) Process.killProcess(Process.myPid());
         });
     }
 
-    /** The helper died with the old version; start it again if it was on. Where Android refuses, ask with a note. */
-    private static void restartHelper(Context c) {
+    /** The helper died with the old version; start it again if it was on. Where Android refuses, ask with a note. True: it is on. */
+    private static boolean restartHelper(Context c) {
         Prefs p = new Prefs(c);
-        if (!Prefs.MODE_PHONE.equals(p.mode()) || !p.helperOn()) return;
+        if (!Prefs.MODE_PHONE.equals(p.mode()) || !p.helperOn()) return false;
         try {
             HelperService.start(c);
             Diag.log("helper started again after the update");
@@ -72,5 +69,6 @@ public final class UpdateReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Updater.notify(c, NOTE_RESTART, "TikLive was updated", "Tap to turn the helper back on", tap);
         }
+        return true;
     }
 }
