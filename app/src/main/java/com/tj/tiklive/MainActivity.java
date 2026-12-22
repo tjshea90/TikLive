@@ -79,7 +79,6 @@ public final class MainActivity extends Activity {
         }
         if (prefs.helperOn() && !HelperService.isRunning()) HelperService.start(this);
         askBatteryOnce();
-        SpeedUp.later(this, Diag::log);
 
         LinearLayout outer = column();
         LinearLayout col = new LinearLayout(this);

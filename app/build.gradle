@@ -66,6 +66,3 @@ dependencies {
     testImplementation 'org.json:json:20240303'
     testImplementation 'org.robolectric:robolectric:4.14.1'     // screen smoke tests only; not part of the APK
 }
-
-// Speed profile: Android compiles the whole app when it is installed (see the script and tools/SpeedProfile.java).
-apply from: rootProject.file('gradle/speed-profile.gradle')
