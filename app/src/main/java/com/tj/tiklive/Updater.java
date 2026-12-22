@@ -213,9 +213,24 @@ final class Updater {
      */
     private static void addProfile(Context c, PackageInstaller.Session session, File apk) {
         if (Build.VERSION.SDK_INT > 30 || c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).getBoolean("noProfile", false)) return;
+        try {
+            byte[] dm = profileOf(apk);
+            if (dm == null) return;
+            // Android pairs the two files by name: TikLive.apk and TikLive.dm.
+            try (OutputStream out = session.openWrite("TikLive.dm", 0, dm.length)) {
+                out.write(dm);
+                session.fsync(out);
+            }
+        } catch (IOException | RuntimeException e) {
+            Diag.log("update goes without its speed profile: " + e);
+        }
+    }
+
+    /** The profile inside an APK, packed the way the installer of Android 9 to 11 takes it (a small zip with primary.prof); null: that version has none. */
+    static byte[] profileOf(File apk) throws IOException {
         try (ZipFile z = new ZipFile(apk)) {
             ZipEntry e = z.getEntry("assets/speed/primary.prof");
-            if (e == null) return;
+            if (e == null) return null;
             ByteArrayOutputStream dm = new ByteArrayOutputStream();
             try (InputStream in = z.getInputStream(e); ZipOutputStream out = new ZipOutputStream(dm)) {
                 out.putNextEntry(new ZipEntry("primary.prof"));
@@ -224,13 +239,7 @@ final class Updater {
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 out.closeEntry();
             }
-            // Android pairs the two files by name: TikLive.apk and TikLive.dm.
-            try (OutputStream out = session.openWrite("TikLive.dm", 0, dm.size())) {
-                dm.writeTo(out);
-                session.fsync(out);
-            }
-        } catch (IOException | RuntimeException e) {
-            Diag.log("update goes without its speed profile: " + e);
+            return dm.toByteArray();
         }
     }
 
