@@ -8,39 +8,25 @@ concurrency: { group: install-lab, cancel-in-progress: true }
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         app:
-          - { n: tiklive, repo: TikLive, ref: claude/speed-profile, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: 'TikLive-*.apk' }
-          - { n: linkmeter, repo: LinkMeter, ref: claude/speed-profile, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: LinkMeter.apk }
-          - { n: keyboard, repo: Keyboard, ref: claude/speed-profile, jdk: 21, task: ':ime:assembleRelease', apk: ime/build/outputs/apk/release/ime-release.apk, tag: swoop-v0.7.0-alpha39, glob: 'swoop-*.apk' }
-          - { n: ytlite, repo: yt-lite, ref: claude/speed-profile, jdk: 21, task: ':android:testDebugUnitTest :android:assembleRelease', apk: android/build/outputs/apk/release/android-release.apk, glob: '*.apk' }
-          - { n: portfolio, repo: Portfolio, ref: claude/speed-profile, jdk: 21, task: ':app:testDebugUnitTest :app:assembleRelease', apk: app/build/outputs/apk/release/app-release.apk, glob: '*.apk', key: app/sideload.jks }
-    name: build ${{ matrix.app.n }}
+          - { n: keyboard, repo: Keyboard, old: swoop-v0.7.0-alpha39, new: swoop-v0.7.0-alpha40 }
+          - { n: ytlite, repo: yt-lite, old: m32-audit-fixes, new: m33-speed-profile }
+          - { n: portfolio, repo: Portfolio, old: v9.8, new: v9.9 }
+    name: fetch ${{ matrix.app.n }}
     steps:
       - uses: actions/checkout@v4
         with: { path: lab }
-      - uses: actions/checkout@v4
-        with: { repository: 'tjshea90/${{ matrix.app.repo }}', ref: '${{ matrix.app.ref }}', path: src }
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '${{ matrix.app.jdk }}' }
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Build
-        run: |
-          mkdir out; cd src; export GITHUB_RUN_NUMBER=99999
-          [ -z "${{ matrix.app.key }}" ] || keytool -genkeypair -keystore ${{ matrix.app.key }} -storepass portfolio -keypass portfolio -alias portfolio -keyalg RSA -validity 1000 -dname CN=lab 2>/dev/null
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
-          ./gradlew --no-daemon ${{ matrix.app.task }} ${{ matrix.app.args }} > ../g.log 2>&1 || { grep -vE '^> Task .*(UP-TO-DATE|NO-SOURCE)$' ../g.log | tail -80; exit 1; }
-          grep -E "speed profile|warning:|^w: " ../g.log | head -20
-          java tools/SpeedProfile.java check ${{ matrix.app.apk }}
-          cp ${{ matrix.app.apk }} ../out/new0.apk; unzip -lv ../out/new0.apk | grep -E 'prof|classes|Length'
-      - name: The released version, both signed for the lab
+      - name: Both released versions, signed for the lab
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          mkdir dl; gh release download ${{ matrix.app.tag }} --repo tjshea90/${{ matrix.app.repo }} -p '${{ matrix.app.glob }}' -D dl; cp $(ls dl/*.apk | head -1) out/old0.apk
+          mkdir out; for v in old new; do mkdir dl$v; gh release download $([ $v = old ] && echo ${{ matrix.app.old }} || echo ${{ matrix.app.new }}) --repo tjshea90/${{ matrix.app.repo }} -p '*.apk' -D dl$v; cp $(ls dl$v/*.apk | head -1) out/${v}0.apk; done
+          java lab/lab/SpeedProfile.java check out/new0.apk
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); PL=$(ls -d $ANDROID_HOME/platforms/android-3* | sort -V | tail -1)
+          for v in old new; do $BT/apksigner verify --print-certs out/${v}0.apk | grep -m1 'SHA-256'; $BT/aapt2 dump badging out/${v}0.apk | grep -m1 ^package; done
           keytool -genkeypair -keystore lab.jks -storepass lablab -alias lab -keyalg RSA -validity 1000 -dname CN=lab 2>/dev/null
           for v in old new; do zip -q -d out/${v}0.apk 'lib/*' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/MANIFEST.MF' || true; $BT/zipalign -f -p 4 out/${v}0.apk out/$v.a; $BT/apksigner sign --ks lab.jks --ks-pass pass:lablab --out out/$v.apk out/$v.a; rm out/$v.a out/${v}0.apk; done
           mkdir -p eo && javac -source 11 -target 11 -cp $PL/android.jar -d eo lab/lab/edit/Main.java 2>/dev/null; $BT/d8 --min-api 26 --lib $PL/android.jar --output eo eo/lab/edit/Main.class
@@ -59,11 +45,9 @@ jobs:
       matrix:
         api: ['29', '37']
         app:
-          - { n: tiklive, pkg: com.tj.tiklive, act: .MainActivity, prefs: 'tiklive:mode=tablet' }
-          - { n: linkmeter, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=tablet,share=true' }
           - { n: keyboard, pkg: app.swoop.keyboard, act: .SetupActivity, ime: app.swoop.keyboard/.KeysService }
-          - { n: ytlite, pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity, left: 1 }
-          - { n: portfolio, pkg: com.tj.portfolio, act: .MainActivity, left: 1 }
+          - { n: ytlite, pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity }
+          - { n: portfolio, pkg: com.tj.portfolio, act: .MainActivity }
     name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4

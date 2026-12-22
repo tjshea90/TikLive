@@ -48,4 +48,19 @@ if API <= 33:
     if not IME and os.environ.get("LEFT"): print("  after it was left with Home:"); sh("input keyevent HOME"); t0 = time.time(); watch(80, t0); print("  next start:", sh(f"am start -W -n {PKG}/{ACT} | grep -E 'Total|State'").replace("\n", " "))
     if IME: print("  after it is closed:"); sh("input keyevent HOME"); t0 = time.time(); watch(30, t0); print("  keyboard shows:", edit())
 print("== a first install, then the first start"); adb("uninstall", PKG); print("  ", adb("install", "-g", NEW).splitlines()[-1], "state:", state()); sh("logcat -c"); t0 = time.time(); print("  ", sh(f"am start -W -n {PKG}/{ACT} | grep -E 'Total|State'").replace("\n", " ")); watch(45 if API <= 33 else 8, t0, 8); print("  state:", state())
+def texts():
+    sh("uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1"); return re.findall(r'text="([^"]*)"[^>]*?content-desc="([^"]*)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', sh("cat /data/local/tmp/u.xml"))
+if PKG == "com.tj.portfolio":     # what the app itself says about its speed: Settings > App speed
+    sh(f"am force-stop {PKG}; am start -W -n {PKG}/{ACT}"); time.sleep(4); W_, H_ = map(int, re.findall(r"(\d+)x(\d+)", sh("wm size"))[-1])
+    for t in texts():
+        if "ettings" in t[0] + t[1]: sh(f"input tap {(int(t[2])+int(t[4]))//2} {(int(t[3])+int(t[5]))//2}"); break
+    else: print("  no Settings button:", [t[0] or t[1] for t in texts()][:40])
+    time.sleep(2); said = None
+    for _ in range(40):
+        l = [t[0] for t in texts() if t[0]]
+        if "App speed" in l and l.index("App speed") + 1 < len(l): said = l[l.index("App speed") + 1]; break
+        sh(f"input swipe {W_//2} {H_*3//4} {W_//2} {H_//3} 250")
+    print("== Settings > App speed says:", said)
+if IME:
+    sh(f"am start -W -n {PKG}/.DiagnosticsActivity"); time.sleep(2); print("== Diagnostics says:", [t[0] for t in texts() if "speed" in t[0]][:2] or re.findall(r"speed: [^&\n]*", sh("cat /data/local/tmp/u.xml"))[:1])
 print("== crashes:", sh("logcat -b crash -d -v brief")[:3000] or "none"); print("== refused by Android:", sh(f"logcat -d -v brief | grep -E 'avc: .*denied' | grep -E 'swoop|tj|vault|ytlite|scorebox|untrusted' | sort | uniq -c | head -12") or "nothing")
