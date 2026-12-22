@@ -1,6 +1,6 @@
 # TikLive handoff (read this first)
 
-## ROUND 21 (speed profile built after all, 2026-12-22) - resume here
+## ROUND 21 (speed profile built after all, 2026-12-22, RELEASED as v1.0.51) - resume here
 Tj (16:12Z): "What are the risks of adding the speed profile to linkmeter and launcher And tiklive? If it is very low risk, build the best
 speed profile which works on install". So the small gain (round 20: nothing beyond noise on emulators) no longer decides, the risk does.
 Work branch: `claude/speed-profile-r21` from `claude/integration-20261222` (the newest line, = main + HANDOFF commits).
@@ -14,7 +14,8 @@ TESTED (Actions run 51109122945, branch claude/profile-lab3, release build insta
 903 ms), process ended, next start uses it; app opened at once: compiled while it ran and stayed open. Android 17: compiled during the install (4308 KB),
 helper path unchanged. No crash. Fresh review: nothing High or Medium; its two small remarks are done (a refused .dm no longer blocks the next press for
 2 minutes; the sentence above on first installs).
-NEXT: release (fast-forward `main`), then write the version here.
+RELEASED: v1.0.51 (Actions run 51120024410, commit 252ba5c, main); its APK checked: profile of the whole app OK, same signing certificate as v1.0.49.
+NOT TRIED ON A DEVICE. NEXT: nothing. Start the next round from `main`. Lab branch `claude/profile-lab3` is closed (same tree as the base).
 
 ## ROUND 20 (speed profile, 2026-12-22) - nothing to build (replaced by round 21)
 Tj: "Make the best profile possible for all of my apps. If the profile can be made to make any app faster, build it. And they should do the profile on install so they run as fast as possible immediately after installing".
