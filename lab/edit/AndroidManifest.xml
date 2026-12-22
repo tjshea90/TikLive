@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="lab.edit">
-  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="29"/>
-  <application android:label="edit" android:theme="@android:style/Theme.Material.Light">
-    <activity android:name=".Main" android:exported="true" android:windowSoftInputMode="stateAlwaysVisible|adjustResize"/>
-  </application>
-</manifest>
