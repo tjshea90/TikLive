@@ -1,53 +1,50 @@
-name: speed-lab
-# Lab only, never merged: what a whole-app speed profile does at install, on real Android emulators (claude/speed-profile's code).
+# Lab only, never merged: released apps, unchanged, in several compile states on real Android emulators.
 on:
   push:
     branches: ['claude/speed-lab']
 permissions:
   contents: read
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Build
-        run: |
-          GITHUB_RUN_NUMBER=1000 ./gradlew --no-daemon assembleRelease 2>&1 | grep -vE '^> Task .*(UP-TO-DATE|NO-SOURCE)$' | tail -60
-          mkdir -p out && cp app/build/outputs/apk/release/app-release.apk out/new.apk
-          java tools/SpeedProfile.java check out/new.apk
-          java tools/SpeedProfile.java dm out/new.apk out/new.dm
-          unzip -lv out/new.apk | grep -E 'prof|classes|Length'
-          find app/build/outputs -name '*.dm' -o -name 'output-metadata.json' | head
-          GH_TOKEN=${{ github.token }} gh release download --repo tjshea90/TikLive v1.0.49 -p 'TikLive-*.apk' -O out/old.apk
-          ls -la out
-      - uses: actions/upload-artifact@v4
-        with: { name: apks, path: out/ }
   emu:
-    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env: { ANDROID_AVD_HOME: /home/runner/avd }
     strategy:
       fail-fast: false
       matrix:
-        api: ['29', '34', '36', '37']
+        api: ['29', '37']
+        app:
+          - { n: tiklive, repo: TikLive, glob: 'TikLive-*.apk', pkg: com.tj.tiklive, act: .MainActivity }
+          - { n: linkmeter, repo: LinkMeter, glob: 'LinkMeter.apk', pkg: com.tj.linkmeter, act: .MainActivity }
+          - { n: scorebox, repo: scorebox, glob: '*.apk', pkg: com.scorebox.app, act: .MainActivity }
+          - { n: launcher, repo: Launcher, glob: 'Launcher-*.apk', pkg: com.tj.launcher, act: com.android.launcher3.Launcher }
+          - { n: music, repo: Launcher, glob: 'Eleven-*.apk', pkg: org.lineageos.eleven, act: .ui.activities.HomeActivity }
+          - { n: ytlite, repo: yt-lite, glob: '*.apk', pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity }
+          - { n: portfolio, repo: Portfolio, glob: '*.apk', pkg: com.tj.portfolio, act: .MainActivity }
+          - { n: keyboard, repo: Keyboard, glob: '*.apk', pkg: app.swoop.keyboard, act: .SetupActivity }
+    name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with: { name: apks, path: out }
+      - name: The released app, without native code, signed for the lab
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir -p dl && gh release download --repo tjshea90/${{ matrix.app.repo }} -p '${{ matrix.app.glob }}' -D dl
+          ls -la dl; A=$(ls dl/*.apk | head -1); cp "$A" app.apk
+          zip -q -d app.apk 'lib/*' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/MANIFEST.MF' || true
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/zipalign -f -p 4 app.apk aligned.apk
+          keytool -genkeypair -keystore lab.jks -storepass lablab -alias lab -keyalg RSA -validity 1000 -dname CN=lab 2>/dev/null
+          $BT/apksigner sign --ks lab.jks --ks-pass pass:lablab --out app.apk aligned.apk
+          $BT/aapt2 dump badging app.apk | grep -E "^package|launchable" || true
       - name: System image
-        timeout-minutes: 8
+        timeout-minutes: 10
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           SM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           IMG=$("$SM" --list 2>/dev/null | awk '{print $1}' | grep -E '^system-images;android-${{ matrix.api }}(\.[0-9]+)?;(google_apis|default);x86_64$' | sort -V | tail -1)
           echo "image: $IMG"
-          (yes || true) | timeout 400 "$SM" --install emulator platform-tools "$IMG" > sm.log 2>&1; tail -3 sm.log
+          (yes || true) | timeout 500 "$SM" --install emulator platform-tools "$IMG" > sm.log 2>&1; tail -3 sm.log
           mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$(dirname "$SM")/avdmanager" create avd -n t -k "$IMG" --force | tail -1
       - name: Boot
@@ -61,9 +58,12 @@ jobs:
             grep -q "Unknown AVD\|FATAL" emu.log && { cat emu.log; exit 1; }
             sleep 4
           done
-          adb root || true; sleep 5; adb wait-for-device; sleep 10
+          adb root || true; sleep 5; adb wait-for-device; sleep 15
           adb shell getprop ro.build.version.sdk
       - name: Lab
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 -u lab/speedlab.py --api ${{ matrix.api }} --pkg com.tj.tiklive --activity .MainActivity --old out/old.apk --new out/new.apk --dm out/new.dm --prefs tiklive --pref mode=tablet
+          python3 -u lab/states.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} app.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'shots-${{ matrix.app.n }}-${{ matrix.api }}', path: shots/, retention-days: 5 }
