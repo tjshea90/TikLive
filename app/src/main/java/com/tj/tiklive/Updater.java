@@ -245,7 +245,8 @@ final class Updater {
 
     /** The installer did not take the profile (never seen): updates go without it from now on; the app compiles itself after the install. */
     static void profileRefused(Context c) {
-        c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().putBoolean("noProfile", true).apply();
+        lastCommitAt = 0;                              // nothing is waiting any more: the next press may go at once
+        c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().putBoolean("noProfile", true).remove("lastCommitAt").apply();
     }
 
     /** A notification with a tap target, on the channel made for updates. */

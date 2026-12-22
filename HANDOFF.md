@@ -6,11 +6,15 @@ speed profile which works on install". So the small gain (round 20: nothing beyo
 Work branch: `claude/speed-profile-r21` from `claude/integration-20261222` (the newest line, = main + HANDOFF commits).
 BUILT: `gradle/speed-profile.gradle` + `tools/SpeedProfile.java` (every release build carries a profile of the whole app, no library);
 Android 16/17 (phone) compiles from it during the install; tablet (Android 10): `SpeedUp` compiles the app right after an update
-(UpdateReceiver, MY_PACKAGE_REPLACED) and ends that process only when nothing used it; a first install compiles 4 s after the first start;
+(UpdateReceiver, MY_PACKAGE_REPLACED) and ends that process only when nothing used it; a first install compiles 4 s after the player first opens;
 the app's own Update button hands the new version's profile to the installer (`Updater.addProfile`, TikLive.dm), so from the version
 after this one the tablet compiles during the install too. An installer that refuses the .dm: the next press goes without it.
 Files: app/build.gradle, UpdateReceiver, Updater, SpeedUp, MainActivity, PlayerActivity (one line in the log), SpeedUpTest, build.yml (check).
-NEXT: unit tests + build on Actions, install over v1.0.49 on Android 10 and 17 emulators, fresh review, then release (fast-forward `main`).
+TESTED (Actions run 51109122945, branch claude/profile-lab3, release build installed over v1.0.49): Android 10: compiled 2 s after the install (5118 KB,
+903 ms), process ended, next start uses it; app opened at once: compiled while it ran and stayed open. Android 17: compiled during the install (4308 KB),
+helper path unchanged. No crash. Fresh review: nothing High or Medium; its two small remarks are done (a refused .dm no longer blocks the next press for
+2 minutes; the sentence above on first installs).
+NEXT: release (fast-forward `main`), then write the version here.
 
 ## ROUND 20 (speed profile, 2026-12-22) - nothing to build (replaced by round 21)
 Tj: "Make the best profile possible for all of my apps. If the profile can be made to make any app faster, build it. And they should do the profile on install so they run as fast as possible immediately after installing".
