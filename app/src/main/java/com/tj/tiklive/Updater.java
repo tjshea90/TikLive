@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -23,6 +24,9 @@ import java.net.URL;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Updates TikLive from its own GitHub releases, on the phone and on the tablet. Only when asked (the Update button,
@@ -193,6 +197,7 @@ final class Updater {
                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 session.fsync(out);
             }
+            addProfile(c, session, apk);
             Intent result = new Intent(c, UpdateReceiver.class).setAction(UpdateReceiver.ACTION);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             session.commit(PendingIntent.getBroadcast(c, id, result, flags).getIntentSender());
@@ -200,6 +205,38 @@ final class Updater {
             // Kept on disk too: a restarted app must not throw away the install screen that is still waiting.
             c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().putLong("lastCommitAt", lastCommitAt).apply();
         }
+    }
+
+    /**
+     * The tablet (Android 9 to 11): the new version's own speed profile goes to the installer beside the APK, as the Play Store does it, so
+     * Android compiles the app while it installs. Newer Android reads the profile from the APK by itself. Never a reason to fail an update.
+     */
+    private static void addProfile(Context c, PackageInstaller.Session session, File apk) {
+        if (Build.VERSION.SDK_INT > 30 || c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).getBoolean("noProfile", false)) return;
+        try (ZipFile z = new ZipFile(apk)) {
+            ZipEntry e = z.getEntry("assets/speed/primary.prof");
+            if (e == null) return;
+            ByteArrayOutputStream dm = new ByteArrayOutputStream();
+            try (InputStream in = z.getInputStream(e); ZipOutputStream out = new ZipOutputStream(dm)) {
+                out.putNextEntry(new ZipEntry("primary.prof"));
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.closeEntry();
+            }
+            // Android pairs the two files by name: TikLive.apk and TikLive.dm.
+            try (OutputStream out = session.openWrite("TikLive.dm", 0, dm.size())) {
+                dm.writeTo(out);
+                session.fsync(out);
+            }
+        } catch (IOException | RuntimeException e) {
+            Diag.log("update goes without its speed profile: " + e);
+        }
+    }
+
+    /** The installer did not take the profile (never seen): updates go without it from now on; the app compiles itself after the install. */
+    static void profileRefused(Context c) {
+        c.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().putBoolean("noProfile", true).apply();
     }
 
     /** A notification with a tap target, on the channel made for updates. */
