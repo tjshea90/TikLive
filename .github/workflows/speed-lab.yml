@@ -4,6 +4,7 @@ on:
     branches: ['claude/speed-lab']
 permissions:
   contents: read
+concurrency: { group: speed-lab, cancel-in-progress: true }
 jobs:
   emu:
     runs-on: ubuntu-latest
@@ -21,14 +22,14 @@ jobs:
           - { n: music, repo: Launcher, glob: 'Eleven-*.apk', pkg: org.lineageos.eleven, act: .ui.activities.HomeActivity }
           - { n: ytlite, repo: yt-lite, glob: '*.apk', pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity }
           - { n: portfolio, repo: Portfolio, glob: '*.apk', pkg: com.tj.portfolio, act: .MainActivity }
-          - { n: keyboard, repo: Keyboard, glob: '*.apk', pkg: app.swoop.keyboard, act: .SetupActivity }
+          - { n: keyboard, repo: Keyboard, tag: swoop-v0.7.0-alpha39, glob: '*.apk', pkg: app.swoop.keyboard, act: .SetupActivity }
     name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4
       - name: The released app, without native code, signed for the lab
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          mkdir -p dl && gh release download --repo tjshea90/${{ matrix.app.repo }} -p '${{ matrix.app.glob }}' -D dl
+          mkdir -p dl && gh release download ${{ matrix.app.tag }} --repo tjshea90/${{ matrix.app.repo }} -p '${{ matrix.app.glob }}' -D dl
           ls -la dl; A=$(ls dl/*.apk | head -1); cp "$A" app.apk
           zip -q -d app.apk 'lib/*' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/MANIFEST.MF' || true
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
