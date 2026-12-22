@@ -52,6 +52,7 @@ jobs:
           got=$("$aapt2" dump badging "TikLive-$v.apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
           test "$got" = "$v"
           ls -la TikLive*.apk
+          java tools/SpeedProfile.java check "TikLive-$v.apk"     # round 21: the speed profile covers the whole app
 
       # Round 10 (Tj: "ensure any new future updates or changes do not lose my data or sign me out of tiktok"). Android
       # keeps an app's data (the phone's TikTok sign-in) through an update only when the package name and the signing key

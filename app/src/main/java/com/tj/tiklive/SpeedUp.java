@@ -35,7 +35,8 @@ import java.util.zip.ZipFile;
  * do: it hands Android the app's own profile (assets/speed/primary.prof, the whole app, made by tools/SpeedProfile.java at build time) and
  * has Android compile the app from it. That takes seconds, runs in Android's own low-priority process, and is needed once per install.
  *
- * Android 14 and newer (the phone) refuse this from an app and do not need it: they compile from the profile in the APK while they install.
+ * Android 14 and newer refuse this from an app. Android 16 and 17 (the phone) do not need it: they compile from the profile in the APK while
+ * they install.
  * No permission, no library; when anything here fails the app simply runs as it did before.
  */
 final class SpeedUp {
@@ -44,6 +45,9 @@ final class SpeedUp {
 
     /** A screen of the app was opened in this process since {@link #afterUpdate} (it may have left work running when it closed). */
     private static volatile boolean opened;
+
+    /** Compiled while this process ran: it goes on with the slow code, the next one has the fast code. */
+    static volatile boolean slowRun;
 
     private SpeedUp() {}
 
@@ -99,6 +103,7 @@ final class SpeedUp {
         }
         boolean ok = size > 0;
         if (ok) {
+            slowRun = true;
             p.edit().putLong("done", at).commit();
         }
         Log.i(TAG, (ok ? "compiled in " : "not compiled after ") + (SystemClock.elapsedRealtime() - t) + " ms, " + size / 1024 + " KB, "
@@ -145,6 +150,7 @@ final class SpeedUp {
      * {@code then} (may be null) in the background, with true when it was compiled just now.
      */
     static void later(Context context, Consumer<Boolean> then) {
+        opened = true;
         Context c = context.getApplicationContext();
         if (then == null && !needed(c)) {
             return;
@@ -167,6 +173,9 @@ final class SpeedUp {
 
     /** One line for the app's own log or screen: does Android have machine code for the whole app? Reads files: not on the main thread. */
     static String status(Context c) {
+        if (slowRun) {
+            return "speed: compiled just now; this run still uses the slow code, the next start of the app is the fast one";
+        }
         long size = compiledSize(c);
         return size > 0 ? String.format(Locale.US, "speed: the whole app is compiled (%.1f MB of machine code)", size / 1048576.0)
                 : "speed: not compiled yet; Android does it by itself when idle on the charger";

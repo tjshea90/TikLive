@@ -27,7 +27,7 @@ import java.util.zip.ZipFile;
  *
  *   java SpeedProfile.java make  OUTDIR [--rules FILE] classes.dex [classes2.dex ...]
  *       Writes two asset files made from the final dex files of the build:
- *         OUTDIR/art-profile/baseline.prof  format 015: Android 14 and newer read this very path in the APK at EVERY install (also a
+ *         OUTDIR/art-profile/baseline.prof  format 015: Android 16 and newer read this very path in the APK at EVERY install (also a
  *                                           sideloaded one) and compile the app from it before the install ends.
  *         OUTDIR/speed/primary.prof         format 010: Android 9 to 11. SpeedUp.java (in the app) hands it to Android after an update, and
  *                                           an updater can hand it over with the APK.
@@ -75,10 +75,13 @@ public final class SpeedProfile {
     static void make(String[] a) throws IOException {
         Path out = Paths.get(a[1]);
         Path rules = null;
+        boolean noClasses = false; // for experiments
         List<Path> files = new ArrayList<>();
         for (int i = 2; i < a.length; i++) {
             if (a[i].equals("--rules")) {
                 rules = Paths.get(a[++i]);
+            } else if (a[i].equals("--no-classes")) {
+                noClasses = true;
             } else {
                 files.add(Paths.get(a[i]));
             }
@@ -87,6 +90,9 @@ public final class SpeedProfile {
         List<Dex> dexes = new ArrayList<>();
         for (Path f : files) {
             dexes.add(readDex(Files.readAllBytes(f), dexes.isEmpty() ? "base.apk" : "base.apk!classes" + (dexes.size() + 1) + ".dex", rules != null));
+        }
+        if (noClasses) {
+            dexes.forEach(d -> d.classes.clear());
         }
         int marked = rules == null ? 0 : applyRules(dexes, rules);
         byte[] s = writeS(dexes);
