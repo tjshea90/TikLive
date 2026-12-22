@@ -23,9 +23,12 @@ def watch(sec, t0):
         last = now; l = [x for x in sh("logcat -d -v brief -s TjSpeedUp").split("\n") if "TjSpeedUp" in x]
         for x in l[seen:]: print(f"    {time.time()-t0:5.1f} s {x[:330]}")
         seen = len(l); time.sleep(1.5)
+def keyguard(): return "KeyguardShowing=true" in sh("dumpsys activity activities | grep -m1 KeyguardShowing | tr -d ' '") or "isKeyguardShowing=true" in sh("dumpsys window | grep -m1 isKeyguardShowing | tr -d ' '") or "true" in sh("dumpsys window policy | grep -m1 -E '^ *showing='")
 def lock_cycle(n):
-    sh("input keyevent 223"); time.sleep(4); a = helper(); sh("input keyevent 224"); time.sleep(2); k = "showing=true" in sh("dumpsys window policy | grep -iE 'showing='").lower() or "true" in sh("dumpsys window | grep -m1 mDreamingLockscreen"); sh("wm dismiss-keyguard"); time.sleep(3)
-    print(f"  lock and unlock {n}: lock screen {k}, helper {a}/{helper()}, front {front()}, process {pid()}")
+    sh("input keyevent 223"); time.sleep(7); a = helper(); off = keyguard(); sh("input keyevent 224"); time.sleep(3); on = keyguard(); shot(f"lock{n}")
+    sh("wm dismiss-keyguard"); time.sleep(2); sh("input swipe 540 1500 540 300 200"); time.sleep(3)
+    print(f"  lock and unlock {n}: locked with the screen off {off}, lock screen when it comes on {on}, afterwards {keyguard()}; helper {a}/{helper()}, front {front()}, process {pid()}"); shot(f"home{n}")
+def shot(n): sh("screencap -p /data/local/tmp/s.png"); os.makedirs("shots", exist_ok=True); adb("pull", "/data/local/tmp/s.png", f"shots/launcher-{n}.png")
 def setup():
     for p in ("WRITE_SECURE_SETTINGS", "DUMP", "PACKAGE_USAGE_STATS", "READ_LOGS"): sh(f"pm grant {PKG} android.permission.{p}")
     print("  home:", sh(f"cmd package set-home-activity {PKG}/{PKG}.RouterActivity"), "|", sh(f"settings put secure enabled_accessibility_services {A11Y}; settings put secure accessibility_enabled 1; settings get secure enabled_accessibility_services"))
@@ -33,9 +36,17 @@ def crash(): return sh("logcat -b crash -d -v brief")[:2500] or "none"
 print("api", sh("getprop ro.build.version.sdk"), "enforce", sh("getenforce"), "| old", os.path.getsize(OLD), "new", os.path.getsize(NEW))
 sh("settings put global package_verifier_enable 0; settings put global hide_error_dialogs 1; svc wifi disable; svc data disable; settings put system screen_off_timeout 1800000; logcat -b crash -c; logcat -G 8M; locksettings set-pin 1234 2>/dev/null; locksettings clear --old 1234 2>/dev/null")
 print("== released version"); print("  ", adb("install", "-g", OLD).splitlines()[-1]); setup(); sh("input keyevent HOME"); time.sleep(14); print("  process", pid(), "helper", helper(), "front", front(), state(), odex(), "KB, PSS", pss(), "MB"); lock_cycle(1)
-print("== update by hand"); sh("logcat -c"); t0 = time.time(); print("  ", adb("install", "-r", "-g", NEW).splitlines()[-1], state()); sh("input keyevent HOME"); time.sleep(6); p0 = pid(); lock_cycle(2); watch(150, t0)
+print("== update by hand"); sh("logcat -c"); t0 = time.time(); print("  ", adb("install", "-r", "-g", NEW).splitlines()[-1], state()); sh("input keyevent HOME"); time.sleep(6); p0 = pid(); lock_cycle(2); watch(170, t0)
 print("  the process of the first seconds still runs:", p0 == pid(), p0, pid(), "|", state(), "| PSS", pss(), "MB,", maps(), "odex maps"); lock_cycle(3)
-print("  Launcher control says:", sh(f"am start -W -n {PKG}/{PKG}.ControlActivity | grep State; sleep 4; uiautomator dump /data/local/tmp/u.xml >/dev/null; grep -o 'Compiled ahead of time[^\"]*' /data/local/tmp/u.xml | head -1")[:400]); sh("input keyevent HOME"); print("  crashes:", crash())
+sh(f"am start -n {PKG}/{PKG}.ControlActivity"); time.sleep(6)
+for _ in range(14):
+    try: sh("uiautomator dump /data/local/tmp/u.xml > /dev/null 2>&1", 40)
+    except subprocess.TimeoutExpired: print("  (screen text not read)"); break
+    m = re.search(r'Compiled ahead of time[^"]*', sh("cat /data/local/tmp/u.xml"))
+    if m: print("  Launcher control says:", m[0][-260:]); break
+    sh("input swipe 540 1500 540 300 150"); time.sleep(1)
+else: print("  Launcher control: line not found"); shot("control")
+print("  its own note:", sh(f"cat /data/data/{PKG}/shared_prefs/speedup.xml | grep -E 'said|tries'")); sh("input keyevent HOME"); print("  crashes:", crash())
 print("== restart of the device"); adb("reboot"); time.sleep(20); adb("wait-for-device")
 for _ in range(60):
     if sh("getprop sys.boot_completed") == "1": break

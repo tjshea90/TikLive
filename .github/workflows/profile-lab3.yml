@@ -13,7 +13,6 @@ jobs:
       fail-fast: false
       matrix:
         app:
-          - { n: tiklive, repo: TikLive, ref: claude/speed-profile-r21, jdk: 17, task: testReleaseUnitTest assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: 'TikLive-*.apk' }
           - { n: linkmeter, repo: LinkMeter, ref: claude/speed-profile-r67, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: LinkMeter.apk, base: a38a1ea97 }
           - { n: launcher, repo: Launcher, ref: claude/speed-profile-sp2, jdk: 21, task: ':app:testDebugUnitTest :app:assembleRelease', apk: app/build/outputs/apk/release/app-release.apk, glob: 'Launcher-*.apk', key: 'app/sideload.jks launcher' }
           - { n: kestrel, repo: Browser, ref: claude/speed-profile-kestrel, jdk: 21, task: ':geckoapp:assembleRelease', args: '-PgeckoAbi=x86_64', apk: geckoapp/build/outputs/apk/release/geckoapp-release.apk, base: 447d94832, keep: 1 }
@@ -80,17 +79,10 @@ jobs:
       fail-fast: false
       matrix:
         t:
-          - { n: tiklive, api: 29, k: after, pkg: com.tj.tiklive, act: .MainActivity, prefs: 'tiklive:mode=tablet', secs: 60 }
-          - { n: tiklive, api: 37, k: after, pkg: com.tj.tiklive, act: .MainActivity, prefs: 'tiklive:mode=phone,helperOn=true', secs: 40 }
-          - { n: linkmeter, api: 29, k: after, v: new, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=tablet,share=true,callsWatch=true,headsetMic=true,fastWanted=true', setup: 'appops set PKG ACTIVATE_VPN allow; appops set PKG SYSTEM_ALERT_WINDOW allow', secs: 80 }
-          - { n: linkmeter, api: 29, k: after, v: base, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=tablet,share=true,callsWatch=true,headsetMic=true,fastWanted=true', setup: 'appops set PKG ACTIVATE_VPN allow; appops set PKG SYSTEM_ALERT_WINDOW allow', secs: 80 }
-          - { n: linkmeter, api: 37, k: after, v: new, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=phone', secs: 40 }
-          - { n: linkmeter, api: 37, k: after, v: base, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=phone', secs: 40 }
           - { n: launcher, api: 29, k: home }
+          - { n: linkmeter, api: 29, k: repeat, pkg: com.tj.linkmeter, prefs: 'cfg:mode=tablet,share=true,callsWatch=true,headsetMic=true,fastWanted=true', setup: 'appops set PKG ACTIVATE_VPN allow; appops set PKG SYSTEM_ALERT_WINDOW allow' }
           - { n: kestrel, api: 29, k: after, pkg: app.kestrel.browser.gecko, act: app.kestrel.browser.MainActivity, secs: 60 }
           - { n: kestrel, api: 37, k: after, pkg: app.kestrel.browser.gecko, act: app.kestrel.browser.MainActivity, secs: 40 }
-          - { n: kestrel, api: 29, k: states, pkg: app.kestrel.browser.gecko, act: app.kestrel.browser.MainActivity }
-          - { n: kestrel, api: 37, k: states, pkg: app.kestrel.browser.gecko, act: app.kestrel.browser.MainActivity }
     name: ${{ matrix.t.n }} ${{ matrix.t.api }} ${{ matrix.t.k }} ${{ matrix.t.v }}
     steps:
       - uses: actions/checkout@v4
@@ -129,6 +121,7 @@ jobs:
           case ${{ matrix.t.k }} in
             after) V=${{ matrix.t.v }}; python3 -u lab/after.py ${{ matrix.t.api }} ${{ matrix.t.pkg }} ${{ matrix.t.act }} old.apk ${V:-new}.apk ;;
             home) python3 -u lab/home.py old.apk new.apk ;;
+            repeat) python3 -u lab/repeat.py old.apk new.apk base.apk 7 ;;
             states) SCROLL=0 python3 -u lab/states.py ${{ matrix.t.api }} ${{ matrix.t.pkg }} ${{ matrix.t.act }} new.apk ;;
           esac
       - uses: actions/upload-artifact@v4
