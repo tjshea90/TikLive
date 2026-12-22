@@ -1,11 +1,14 @@
 package com.tj.tiklive;
 
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
@@ -18,6 +21,7 @@ import java.io.OutputStream;
 import java.util.Enumeration;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -97,23 +101,54 @@ final class SpeedUp {
     }
 
     /**
-     * After a start of the app: compiles a little later, out of the way (a first install, where nothing runs before the first start), and
-     * tells the app's own log how this install stands.
+     * For a receiver of MY_PACKAGE_REPLACED (pending = goAsync()): compiles in the background, then tells {@code then} whether it was compiled
+     * just now, which means that this process, started before that, still runs the slow code. The broadcast is given back after 45 s at the
+     * latest (Android allows 60); the compile runs in Android's own process and goes on.
      */
-    static void later(Context context, Consumer<String> log) {
+    static void afterUpdate(Context c, BroadcastReceiver.PendingResult pending, Consumer<Boolean> then) {
+        Handler main = new Handler(Looper.getMainLooper());
+        AtomicBoolean open = new AtomicBoolean(true);
+        Runnable close = () -> {
+            if (open.getAndSet(false)) {
+                pending.finish();
+            }
+        };
+        main.postDelayed(close, 45_000L);
+        new Thread(() -> {
+            boolean compiled = false;
+            try {
+                compiled = run(c);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "not compiled: " + e);
+            }
+            try {
+                then.accept(compiled);
+            } finally {
+                main.removeCallbacks(close);
+                close.run();
+            }
+        }, "speed-up").start();
+    }
+
+    /**
+     * After a start of the app: compiles a little later, out of the way (a first install, where nothing runs before the first start), then calls
+     * {@code then} (may be null) in the background, with true when it was compiled just now.
+     */
+    static void later(Context context, Consumer<Boolean> then) {
         Context c = context.getApplicationContext();
-        if (log == null && !needed(c)) {
+        if (then == null && !needed(c)) {
             return;
         }
         Thread t = new Thread(() -> {
             SystemClock.sleep(4000L);
+            boolean compiled = false;
             try {
-                run(c);
-                if (log != null) {
-                    log.accept(status(c));
-                }
+                compiled = run(c);
             } catch (RuntimeException e) {
                 Log.w(TAG, "not compiled: " + e);
+            }
+            if (then != null) {
+                then.accept(compiled);
             }
         }, "speed-up");
         t.setPriority(Thread.MIN_PRIORITY);

@@ -6,8 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
-import android.os.SystemClock;
 import android.widget.Toast;
 
 /**
@@ -51,22 +52,11 @@ public final class UpdateReceiver extends BroadcastReceiver {
      * still runs the slow code, so it ends afterwards when nothing uses it; the next start has the fast one.
      */
     private void speedUp(Context c) {
-        PendingResult pending = goAsync();
-        new Thread(() -> {
-            boolean compiled = false;
-            try {
-                compiled = SpeedUp.run(c);
-                Diag.log(SpeedUp.status(c));
-            } catch (RuntimeException e) {
-                Diag.log("speed: " + e);
-            } finally {
-                restartHelper(c);
-                pending.finish();
-            }
-            if (!compiled) return;
-            SystemClock.sleep(1500);
-            if (SpeedUp.idle()) Process.killProcess(Process.myPid());
-        }, "speed-up").start();
+        SpeedUp.afterUpdate(c, goAsync(), compiled -> {
+            Diag.log(SpeedUp.status(c));
+            restartHelper(c);
+            if (compiled) new Handler(Looper.getMainLooper()).postDelayed(() -> { if (SpeedUp.idle()) Process.killProcess(Process.myPid()); }, 2000);
+        });
     }
 
     /** The helper died with the old version; start it again if it was on. Where Android refuses, ask with a note. */
