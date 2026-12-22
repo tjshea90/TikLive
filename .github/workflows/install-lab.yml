@@ -16,6 +16,8 @@ jobs:
           - { n: tiklive, repo: TikLive, ref: claude/speed-profile, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: 'TikLive-*.apk' }
           - { n: linkmeter, repo: LinkMeter, ref: claude/speed-profile, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: LinkMeter.apk }
           - { n: keyboard, repo: Keyboard, ref: claude/speed-profile, jdk: 21, task: ':ime:assembleRelease', apk: ime/build/outputs/apk/release/ime-release.apk, tag: swoop-v0.7.0-alpha39, glob: 'swoop-*.apk' }
+          - { n: ytlite, repo: yt-lite, ref: claude/speed-profile, jdk: 21, task: ':android:testDebugUnitTest :android:assembleRelease', apk: android/build/outputs/apk/release/android-release.apk, glob: '*.apk' }
+          - { n: portfolio, repo: Portfolio, ref: claude/speed-profile, jdk: 21, task: ':app:testDebugUnitTest :app:assembleRelease', apk: app/build/outputs/apk/release/app-release.apk, glob: '*.apk', key: app/sideload.jks }
     name: build ${{ matrix.app.n }}
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +30,7 @@ jobs:
       - name: Build
         run: |
           mkdir out; cd src; export GITHUB_RUN_NUMBER=99999
+          [ -z "${{ matrix.app.key }}" ] || keytool -genkeypair -keystore ${{ matrix.app.key }} -storepass portfolio -keypass portfolio -alias portfolio -keyalg RSA -validity 1000 -dname CN=lab 2>/dev/null
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
           ./gradlew --no-daemon ${{ matrix.app.task }} ${{ matrix.app.args }} > ../g.log 2>&1 || { grep -vE '^> Task .*(UP-TO-DATE|NO-SOURCE)$' ../g.log | tail -80; exit 1; }
           grep -E "speed profile|warning:|^w: " ../g.log | head -20
@@ -59,6 +62,8 @@ jobs:
           - { n: tiklive, pkg: com.tj.tiklive, act: .MainActivity, prefs: 'tiklive:mode=tablet' }
           - { n: linkmeter, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=tablet,share=true' }
           - { n: keyboard, pkg: app.swoop.keyboard, act: .SetupActivity, ime: app.swoop.keyboard/.KeysService }
+          - { n: ytlite, pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity }
+          - { n: portfolio, pkg: com.tj.portfolio, act: .MainActivity }
     name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4

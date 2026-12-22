@@ -5,6 +5,7 @@ API, PKG, ACT, OLD, NEW = int(sys.argv[1]), *sys.argv[2:6]; PREFS = os.environ.g
 def sh(c, t=180):
     r = subprocess.run(["adb", "shell", c], capture_output=True, text=True, timeout=t); return (r.stdout + r.stderr).replace("\r", "").strip()
 def adb(*a):
+    if a[0] == "install" and API >= 30: a = (a[0], "--no-incremental", *a[1:])   # an incremental install is never compiled; the app's own updater and the file manager do not use one
     r = subprocess.run(["adb", *a], capture_output=True, text=True, timeout=300); return (r.stdout + r.stderr).strip()
 def base(): return os.path.dirname(sh(f"pm path {PKG}").split("\n")[0].replace("package:", ""))
 def state():
