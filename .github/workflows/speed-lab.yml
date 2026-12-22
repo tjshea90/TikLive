@@ -1,10 +1,10 @@
 # Lab only, never merged: released apps, unchanged, in several compile states on real Android emulators.
 on:
   push:
-    branches: ['claude/speed-lab2']
+    branches: ['claude/ime-lab']
 permissions:
   contents: read
-concurrency: { group: speed-lab2, cancel-in-progress: true }
+concurrency: { group: ime-lab, cancel-in-progress: true }
 jobs:
   emu:
     runs-on: ubuntu-latest
@@ -15,12 +15,6 @@ jobs:
       matrix:
         api: ['29', '37']
         app:
-          - { n: tiklive, repo: TikLive, glob: 'TikLive-*.apk', pkg: com.tj.tiklive, act: .MainActivity, net: 1 }
-          - { n: linkmeter, repo: LinkMeter, glob: 'LinkMeter.apk', pkg: com.tj.linkmeter, act: .MainActivity }
-          - { n: launcher, repo: Launcher, glob: 'Launcher-*.apk', pkg: com.tj.launcher, act: com.android.launcher3.Launcher }
-          - { n: music, repo: Launcher, glob: 'Eleven-*.apk', pkg: org.lineageos.eleven, act: .ui.activities.HomeActivity }
-          - { n: ytlite, repo: yt-lite, glob: '*.apk', pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity, net: 1 }
-          - { n: portfolio, repo: Portfolio, glob: '*.apk', pkg: com.tj.portfolio, act: .MainActivity }
           - { n: keyboard, repo: Keyboard, tag: swoop-v0.7.0-alpha39, glob: '*.apk', pkg: app.swoop.keyboard, act: .SetupActivity, ime: 1 }
     name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:

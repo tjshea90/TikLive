@@ -39,20 +39,23 @@ def sample(shot=None):
         if "mInputShown=true" in sh("dumpsys input_method | grep -m1 mInputShown"): break
         time.sleep(.1)
     shown = time.time() - t; time.sleep(5)
-    a = sh(f"P=$(pidof {PKG}); {CPU}; dumpsys meminfo {PKG} | grep -m1 TOTAL").split("\n"); k = geom()
+    a = sh(f"P=$(pidof {PKG}); {CPU}").split("\n"); k = geom()
     for w in GL: sh(f"input swipe {k[w[0]][0]} {k[w[0]][1]} {k[w[1]][0]} {k[w[1]][1]} 220; sleep 0.35")
     b = sh(f"P=$(pidof {PKG}); sleep 0.5; {CPU}").split("\n")
     sh("uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1"); m = re.search(r'text="([^"]*)"[^>]*class="android.widget.EditText"', sh("cat /data/local/tmp/u.xml"))
+    pss = next((int(m[1]) / 1024 for m in (re.search(r"TOTAL(?: PSS:)?\s+(\d+)", sh(f"dumpsys meminfo {PKG}")) for _ in range(4)) if m), 0)
     if shot: sh("screencap -p /data/local/tmp/s.png"); os.makedirs("shots", exist_ok=True); adb("pull", "/data/local/tmp/s.png", f"shots/ime-{API}-{shot}.png")
     # the keyboard's own timings
     sh(f"am start -W -n {PKG}/.DiagnosticsActivity"); time.sleep(1.5); sh("uiautomator dump /data/local/tmp/u.xml >/dev/null 2>&1"); g = re.search(r"glide: ([^&]*)", sh("cat /data/local/tmp/u.xml")); sh("input keyevent BACK")
     m1, a1 = map(int, a[0].split()); m2, a2 = map(int, b[0].split())
-    return dict(shown=shown * 1000, m1=m1 / 1e6, a1=a1 / 1e6, mg=(m2 - m1) / 1e6, ag=(a2 - a1) / 1e6, pss=int(re.search(r"TOTAL(?: PSS:)?\s+(\d+)", a[1])[1]) / 1024, text=m[1] if m else None, diag=g[1][:400] if g else None)
+    return dict(shown=shown * 1000, m1=m1 / 1e6, a1=a1 / 1e6, mg=(m2 - m1) / 1e6, ag=(a2 - a1) / 1e6, pss=pss, text=m[1] if m else None, diag=g[1][:400] if g else None)
 got = {"verify": [], "all": []}; info = {}
 for r in range(ROUNDS):
     for s in (["verify", "all"] if r % 2 == 0 else ["all", "verify"]):
         info[s] = put(s); x = sample(s if r == 0 else None); print(s, info[s], x)
-        for _ in range(PER): got[s].append(sample())
+        while len(got[s]) < PER * (r + 1):
+            try: got[s].append(sample())
+            except (ValueError, IndexError, TypeError, StopIteration, subprocess.TimeoutExpired) as e: print("   again:", repr(e)); bad = info.setdefault("bad", []); bad.append(1); assert len(bad) < 9
         print("  ", s, got[s][-1])
 def col(s, k): v = [x[k] for x in got[s]]; q = st.quantiles(v, n=4); return f"{st.median(v):.0f} [{q[0]:.0f}-{q[2]:.0f}]"
 print(f"\nRESULT keyboard api {API} (median [middle half], n={ROUNDS*PER} each)\n| state | compile | keyboard shown ms | main thread CPU 5 s | all threads CPU 5 s | main CPU 12 glides | all CPU 12 glides | PSS MB |\n|" + " - |" * 8)
