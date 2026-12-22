@@ -1,6 +1,17 @@
 # TikLive handoff (read this first)
 
-## ROUND 18 (AI Hub merged report: W1-W3 + F1-F11, 2026-12-21) - resume here
+## ROUND 19 (AI Hub order "Linkmeter": phone battery audit, 2026-12-22) - resume here
+Result: **no TikLive change to build, nothing released.** Every item of the merged report (W1-W3, F1-F8) is in
+tjshea90/LinkMeter; its W/F numbers are not TikLive's. Nothing left to do here.
+Checked here: the helper starts asleep (HelperService.onCreate, `asleep = true`, no tick); the harvest holds the CPU only per ask and
+stops after 10 min (HelperService.harvestLoop); the tablet's chat loop asks at most once a second (PlayerActivity.chatWait);
+the share watch is held 25 s by the phone and backs off on errors (waitShare / startShareWatch). No LinkMeter-style tight loop.
+Branches: `claude/integration-20261222` = main (6a573fa) + the one commit of `claude/aihub-access-check-sawwfh` (HANDOFF only).
+It is the newest line; start the next round from it. `main` was not touched. The backup tags could not be pushed (git server 403);
+they would be 6a573fa (main) and d45cbc5 (sawwfh), and both branches are unchanged.
+Release (when there is something to release): fast-forward `main` to the work branch, CI releases v1.0.<run number> (> 49).
+
+## ROUND 18 (AI Hub merged report: W1-W3 + F1-F11, 2026-12-21) - older block
 Order: AI Hub work order (approved in advance by Tj): build the wishes and F1-F11, build + tests, release.
 Started from `claude/funny-wright-6hr5mm` d0ec3f9 (= v1.0.48 + HANDOFF commit). Work branch: `claude/aihub-access-check-sawwfh` (merged by fast-forward; later work: new commits there or on funny-wright, then the same fast-forwards).
 Release: merge the work branch into `claude/funny-wright-6hr5mm` (fast-forward), then `git checkout main && git merge --ff-only
