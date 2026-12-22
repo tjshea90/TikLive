@@ -1,0 +1,69 @@
+name: speed-lab
+# Lab only, never merged: what a whole-app speed profile does at install, on real Android emulators (claude/speed-profile's code).
+on:
+  push:
+    branches: ['claude/speed-lab']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        run: |
+          GITHUB_RUN_NUMBER=1000 ./gradlew --no-daemon assembleRelease 2>&1 | grep -vE '^> Task .*(UP-TO-DATE|NO-SOURCE)$' | tail -60
+          mkdir -p out && cp app/build/outputs/apk/release/app-release.apk out/new.apk
+          java tools/SpeedProfile.java check out/new.apk
+          java tools/SpeedProfile.java dm out/new.apk out/new.dm
+          unzip -lv out/new.apk | grep -E 'prof|classes|Length'
+          find app/build/outputs -name '*.dm' -o -name 'output-metadata.json' | head
+          GH_TOKEN=${{ github.token }} gh release download --repo tjshea90/TikLive v1.0.49 -p 'TikLive-*.apk' -O out/old.apk
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: apks, path: out/ }
+  emu:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: { ANDROID_AVD_HOME: /home/runner/avd }
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['29', '34', '36', '37']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: apks, path: out }
+      - name: System image
+        timeout-minutes: 8
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          SM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          IMG=$("$SM" --list 2>/dev/null | awk '{print $1}' | grep -E '^system-images;android-${{ matrix.api }}(\.[0-9]+)?;(google_apis|default);x86_64$' | sort -V | tail -1)
+          echo "image: $IMG"
+          (yes || true) | timeout 400 "$SM" --install emulator platform-tools "$IMG" > sm.log 2>&1; tail -3 sm.log
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$(dirname "$SM")/avdmanager" create avd -n t -k "$IMG" --force | tail -1
+      - name: Boot
+        timeout-minutes: 7
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          MEM=${{ matrix.api == '29' && 2048 || 3072 }}
+          nohup "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect -memory $MEM -cores 4 > emu.log 2>&1 < /dev/null &
+          for i in $(seq 1 90); do
+            [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            grep -q "Unknown AVD\|FATAL" emu.log && { cat emu.log; exit 1; }
+            sleep 4
+          done
+          adb root || true; sleep 5; adb wait-for-device; sleep 10
+          adb shell getprop ro.build.version.sdk
+      - name: Lab
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          python3 -u lab/speedlab.py --api ${{ matrix.api }} --pkg com.tj.tiklive --activity .MainActivity --old out/old.apk --new out/new.apk --dm out/new.dm --prefs tiklive --pref mode=tablet
