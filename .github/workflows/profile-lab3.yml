@@ -15,7 +15,6 @@ jobs:
         app:
           - { n: linkmeter, repo: LinkMeter, ref: claude/speed-profile-r67, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: LinkMeter.apk, base: a38a1ea97 }
           - { n: launcher, repo: Launcher, ref: claude/speed-profile-sp2, jdk: 21, task: ':app:testDebugUnitTest :app:assembleRelease', apk: app/build/outputs/apk/release/app-release.apk, glob: 'Launcher-*.apk', key: 'app/sideload.jks launcher' }
-          - { n: kestrel, repo: Browser, ref: claude/speed-profile-kestrel, jdk: 21, task: ':geckoapp:assembleRelease', args: '-PgeckoAbi=x86_64', apk: geckoapp/build/outputs/apk/release/geckoapp-release.apk, base: 447d94832, keep: 1 }
     name: build ${{ matrix.app.n }}
     steps:
       - uses: actions/checkout@v4
@@ -55,20 +54,6 @@ jobs:
           for f in out/*.apk; do $BT/aapt2 dump badging $f | head -1 | cut -c1-120; done; ls -la out
       - uses: actions/upload-artifact@v4
         with: { name: 'apks-${{ matrix.app.n }}', path: out/, retention-days: 5 }
-  tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    name: kestrel unit tests
-    steps:
-      - uses: actions/checkout@v4
-        with: { repository: tjshea90/Browser, ref: claude/speed-profile-kestrel }
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '21' }
-      - uses: gradle/actions/setup-gradle@v4
-      - run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-37.0" "platforms;android-36" > /dev/null 2>&1 || true
-          ./gradlew --no-daemon --continue :core:test :app:testDebugUnitTest > g.log 2>&1; r=$?; grep -E 'FAILED|AssertionError|BUILD|tests completed|^e: ' g.log | head -40; [ $r = 0 ] || tail -40 g.log; exit $r
   emu:
     needs: build
     if: always()
@@ -81,8 +66,6 @@ jobs:
         t:
           - { n: launcher, api: 29, k: home }
           - { n: linkmeter, api: 29, k: repeat, pkg: com.tj.linkmeter, prefs: 'cfg:mode=tablet,share=true,callsWatch=true,headsetMic=true,fastWanted=true', setup: 'appops set PKG ACTIVATE_VPN allow; appops set PKG SYSTEM_ALERT_WINDOW allow' }
-          - { n: kestrel, api: 29, k: after, pkg: app.kestrel.browser.gecko, act: app.kestrel.browser.MainActivity, secs: 60 }
-          - { n: kestrel, api: 37, k: after, pkg: app.kestrel.browser.gecko, act: app.kestrel.browser.MainActivity, secs: 40 }
     name: ${{ matrix.t.n }} ${{ matrix.t.api }} ${{ matrix.t.k }} ${{ matrix.t.v }}
     steps:
       - uses: actions/checkout@v4

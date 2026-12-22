@@ -2,7 +2,7 @@
 """Lab: how long until LinkMeter's process and its services are back after an update by hand: the new version against today's code, taking turns on one device."""
 import os, re, subprocess, sys, time, statistics
 PKG, ACT, OLD, NEW, BASE, N = "com.tj.linkmeter", ".MainActivity", *sys.argv[1:4], int(sys.argv[4])
-sys.argv = ["after.py", "29", PKG, ACT, OLD, NEW]; os.environ["ONLY"] = "none"
+sys.argv = ["after.py", "29", PKG, ACT, OLD, NEW]; os.environ["ONLY"] = "none"; os.environ["SECS"] = "70"
 src = open(os.path.join(os.path.dirname(__file__), "after.py")).read().split('print("api"')[0]; exec(src)
 sh("settings put global package_verifier_enable 0; settings put global hide_error_dialogs 1; svc wifi disable; svc data disable; settings put system screen_off_timeout 1800000; logcat -b crash -c; logcat -G 8M")
 want = ["FastVpn", "FloatingPhoneService", "HeadsetMicService", "SenderService"]; res = {"new": [], "base": []}
