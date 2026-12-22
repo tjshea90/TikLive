@@ -1,12 +1,29 @@
 # TikLive handoff (read this first)
 
-## ROUND 20 (speed profile, 2026-12-22) - nothing to build
+## ROUND 21 (speed profile built after all, 2026-12-22, RELEASED as v1.0.51) - resume here
+Tj (16:12Z): "What are the risks of adding the speed profile to linkmeter and launcher And tiklive? If it is very low risk, build the best
+speed profile which works on install". So the small gain (round 20: nothing beyond noise on emulators) no longer decides, the risk does.
+Work branch: `claude/speed-profile-r21` from `claude/integration-20261222` (the newest line, = main + HANDOFF commits).
+BUILT: `gradle/speed-profile.gradle` + `tools/SpeedProfile.java` (every release build carries a profile of the whole app, no library);
+Android 16/17 (phone) compiles from it during the install; tablet (Android 10): `SpeedUp` compiles the app right after an update
+(UpdateReceiver, MY_PACKAGE_REPLACED) and ends that process only when nothing used it; a first install compiles 4 s after the player first opens;
+the app's own Update button hands the new version's profile to the installer (`Updater.addProfile`, TikLive.dm), so from the version
+after this one the tablet compiles during the install too. An installer that refuses the .dm: the next press goes without it.
+Files: app/build.gradle, UpdateReceiver, Updater, SpeedUp, MainActivity, PlayerActivity (one line in the log), SpeedUpTest, build.yml (check).
+TESTED (Actions run 51109122945, branch claude/profile-lab3, release build installed over v1.0.49): Android 10: compiled 2 s after the install (5118 KB,
+903 ms), process ended, next start uses it; app opened at once: compiled while it ran and stayed open. Android 17: compiled during the install (4308 KB),
+helper path unchanged. No crash. Fresh review: nothing High or Medium; its two small remarks are done (a refused .dm no longer blocks the next press for
+2 minutes; the sentence above on first installs).
+RELEASED: v1.0.51 (Actions run 51120024410, commit 252ba5c, main); its APK checked: profile of the whole app OK, same signing certificate as v1.0.49.
+NOT TRIED ON A DEVICE. NEXT: nothing. Start the next round from `main`. Lab branch `claude/profile-lab3` is closed (same tree as the base).
+
+## ROUND 20 (speed profile, 2026-12-22) - nothing to build (replaced by round 21)
 Tj: "Make the best profile possible for all of my apps. If the profile can be made to make any app faster, build it. And they should do the profile on install so they run as fast as possible immediately after installing".
 Measured on Android 10 and 17 emulators (v1.0.49, not compiled against compiled whole, 12 runs each): start 411 / 408 ms and
 362 / 368 ms, a 25 s random walk through the app 1692 / 1656 ms of processor time (same-walk difference -191 to +45): noise.
-So TikLive has no profile, on purpose. How it is done where it helps: tools/SpeedProfile.java and SpeedUp in tjshea90/Portfolio.
+(Round 21 builds it anyway, on Tj's word.) How it is done where it helps: tools/SpeedProfile.java and SpeedUp in tjshea90/Portfolio.
 
-## ROUND 19 (AI Hub order "Linkmeter": phone battery audit, 2026-12-22) - resume here
+## ROUND 19 (AI Hub order "Linkmeter": phone battery audit, 2026-12-22) - older block
 Result: **no TikLive change to build, nothing released.** Every item of the merged report (W1-W3, F1-F8) is in
 tjshea90/LinkMeter; its W/F numbers are not TikLive's. Nothing left to do here.
 Checked here: the helper starts asleep (HelperService.onCreate, `asleep = true`, no tick); the harvest holds the CPU only per ask and

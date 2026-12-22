@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
+import android.os.Process;
 import android.widget.Toast;
 
 /**
@@ -19,6 +20,7 @@ public final class UpdateReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent i) {
         String a = i.getAction();
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a) && SpeedUp.needed(c)) { speedUp(c.getApplicationContext()); return; }
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a) || Intent.ACTION_BOOT_COMPLETED.equals(a)) { restartHelper(c); return; }
         if (!ACTION.equals(a)) return;
 
@@ -37,15 +39,27 @@ public final class UpdateReceiver extends BroadcastReceiver {
             PendingIntent tap = PendingIntent.getActivity(c, 0, confirm, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Updater.notify(c, NOTE_CONFIRM, "TikLive update ready", "Tap to install it", tap);
         } else if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
+            if (msg != null && msg.contains("DEX_METADATA")) Updater.profileRefused(c);      // the next press goes without it
             Diag.log("update install failed (" + status + "): " + msg);
             Toast.makeText(c, "TikLive update failed: " + (msg == null ? status : msg), Toast.LENGTH_LONG).show();
         }
     }
 
-    /** The helper died with the old version; start it again if it was on. Where Android refuses, ask with a note. */
-    private static void restartHelper(Context c) {
+    /**
+     * The tablet (Android 10) after an update: the new version is turned into machine code now, before anyone opens it (SpeedUp). This process
+     * still runs the slow code, so it ends afterwards when nothing uses it; the next start has the fast one.
+     */
+    private void speedUp(Context c) {
+        SpeedUp.afterUpdate(c, goAsync(), compiled -> {
+            Diag.log(SpeedUp.status(c));
+            if (!restartHelper(c) && compiled && SpeedUp.unused()) Process.killProcess(Process.myPid());
+        });
+    }
+
+    /** The helper died with the old version; start it again if it was on. Where Android refuses, ask with a note. True: it is on. */
+    private static boolean restartHelper(Context c) {
         Prefs p = new Prefs(c);
-        if (!Prefs.MODE_PHONE.equals(p.mode()) || !p.helperOn()) return;
+        if (!Prefs.MODE_PHONE.equals(p.mode()) || !p.helperOn()) return false;
         try {
             HelperService.start(c);
             Diag.log("helper started again after the update");
@@ -55,5 +69,6 @@ public final class UpdateReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Updater.notify(c, NOTE_RESTART, "TikLive was updated", "Tap to turn the helper back on", tap);
         }
+        return true;
     }
 }
