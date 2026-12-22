@@ -22,7 +22,7 @@ jobs:
           - { n: music, repo: Launcher, glob: 'Eleven-*.apk', pkg: org.lineageos.eleven, act: .ui.activities.HomeActivity }
           - { n: ytlite, repo: yt-lite, glob: '*.apk', pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity }
           - { n: portfolio, repo: Portfolio, glob: '*.apk', pkg: com.tj.portfolio, act: .MainActivity }
-          - { n: keyboard, repo: Keyboard, tag: swoop-v0.7.0-alpha39, glob: '*.apk', pkg: app.swoop.keyboard, act: .SetupActivity }
+          - { n: keyboard, repo: Keyboard, tag: swoop-v0.7.0-alpha39, glob: '*.apk', pkg: app.swoop.keyboard, act: .SetupActivity, ime: 1 }
     name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +64,14 @@ jobs:
       - name: Lab
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 -u lab/states.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} app.apk
+          if [ -n "${{ matrix.app.ime }}" ]; then
+            BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); PL=$(ls -d $ANDROID_HOME/platforms/android-3* | sort -V | tail -1)
+            mkdir -p eo && javac -source 11 -target 11 -cp $PL/android.jar -d eo lab/edit/Main.java 2>/dev/null; $BT/d8 --min-api 26 --lib $PL/android.jar --output eo eo/lab/edit/Main.class
+            $BT/aapt2 link -o e0.apk -I $PL/android.jar --manifest lab/edit/AndroidManifest.xml && (cd eo && zip -q ../e0.apk classes.dex) && $BT/zipalign -f 4 e0.apk e1.apk && $BT/apksigner sign --ks lab.jks --ks-pass pass:lablab --out lab-edit.apk e1.apk
+            python3 -u lab/ime.py ${{ matrix.api }} app.apk
+          else
+            python3 -u lab/states.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} app.apk
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'shots-${{ matrix.app.n }}-${{ matrix.api }}', path: shots/, retention-days: 5 }
