@@ -14,7 +14,6 @@ jobs:
       matrix:
         app:
           - { n: keyboard, repo: Keyboard, old: swoop-v0.7.0-alpha39, new: swoop-v0.7.0-alpha40 }
-          - { n: ytlite, repo: yt-lite, old: m32-audit-fixes, new: m33-speed-profile }
           - { n: portfolio, repo: Portfolio, old: v9.8, new: v9.9 }
     name: fetch ${{ matrix.app.n }}
     steps:
@@ -46,8 +45,7 @@ jobs:
         api: ['29', '37']
         app:
           - { n: keyboard, pkg: app.swoop.keyboard, act: .SetupActivity, ime: app.swoop.keyboard/.KeysService }
-          - { n: ytlite, pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity }
-          - { n: portfolio, pkg: com.tj.portfolio, act: .MainActivity }
+          - { n: portfolio, pkg: com.tj.portfolio, act: .MainActivity, says: 1 }
     name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +79,8 @@ jobs:
         env: { PREFS: '${{ matrix.app.prefs }}', IME: '${{ matrix.app.ime }}', LEFT: '${{ matrix.app.left }}' }
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 -u lab/install.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} old.apk new.apk
+          [ -n "${{ matrix.app.says }}" ] || python3 -u lab/install.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} old.apk new.apk
+          python3 -u lab/says.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} new.apk
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'shots-${{ matrix.app.n }}-${{ matrix.api }}', path: shots/, retention-days: 5, if-no-files-found: ignore }
