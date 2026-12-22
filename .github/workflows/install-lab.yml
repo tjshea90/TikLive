@@ -62,8 +62,8 @@ jobs:
           - { n: tiklive, pkg: com.tj.tiklive, act: .MainActivity, prefs: 'tiklive:mode=tablet' }
           - { n: linkmeter, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=tablet,share=true' }
           - { n: keyboard, pkg: app.swoop.keyboard, act: .SetupActivity, ime: app.swoop.keyboard/.KeysService }
-          - { n: ytlite, pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity }
-          - { n: portfolio, pkg: com.tj.portfolio, act: .MainActivity }
+          - { n: ytlite, pkg: io.github.tjshea90.ytlite, act: app.ytlite.android.MainActivity, left: 1 }
+          - { n: portfolio, pkg: com.tj.portfolio, act: .MainActivity, left: 1 }
     name: ${{ matrix.app.n }} ${{ matrix.api }}
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +94,7 @@ jobs:
           adb root || true; sleep 5; adb wait-for-device; sleep 15
           adb shell getprop ro.build.version.sdk
       - name: Lab
-        env: { PREFS: '${{ matrix.app.prefs }}', IME: '${{ matrix.app.ime }}' }
+        env: { PREFS: '${{ matrix.app.prefs }}', IME: '${{ matrix.app.ime }}', LEFT: '${{ matrix.app.left }}' }
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           python3 -u lab/install.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} old.apk new.apk
