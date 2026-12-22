@@ -199,8 +199,6 @@ public final class PlayerActivity extends Activity {
         // A topic that came back empty last time is not remembered: start on All instead of an empty tab.
         if (!Topics.ALL.equals(prefs.browseTopic()) && !prefs.topicWorked()) prefs.setBrowseTopic(Topics.ALL);
         if (prefs.openOnBrowse()) openBrowse(); else loadList("feed", "");
-        android.content.Context app = getApplicationContext();
-        SpeedUp.later(app, x -> Diag.log(SpeedUp.status(app)));
     }
 
     /** The QR sign-in code is on the screen and must stay visible to be scanned (round 11). Main thread. */
