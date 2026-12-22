@@ -1,0 +1,98 @@
+# Lab only, never merged: builds each app's speed-profile branch and installs it over the released version on real Android emulators.
+on:
+  push:
+    branches: ['claude/install-lab']
+permissions:
+  contents: read
+concurrency: { group: install-lab, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        app:
+          - { n: tiklive, repo: TikLive, ref: claude/speed-profile, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: 'TikLive-*.apk' }
+          - { n: linkmeter, repo: LinkMeter, ref: claude/speed-profile, jdk: 17, task: assembleRelease, apk: app/build/outputs/apk/release/app-release.apk, glob: LinkMeter.apk }
+          - { n: keyboard, repo: Keyboard, ref: claude/speed-profile, jdk: 21, task: ':ime:assembleRelease', apk: ime/build/outputs/apk/release/ime-release.apk, tag: swoop-v0.7.0-alpha39, glob: 'swoop-*.apk' }
+    name: build ${{ matrix.app.n }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: lab }
+      - uses: actions/checkout@v4
+        with: { repository: 'tjshea90/${{ matrix.app.repo }}', ref: '${{ matrix.app.ref }}', path: src }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '${{ matrix.app.jdk }}' }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        run: |
+          mkdir out; cd src; export GITHUB_RUN_NUMBER=99999
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          ./gradlew --no-daemon ${{ matrix.app.task }} ${{ matrix.app.args }} > ../g.log 2>&1 || { grep -vE '^> Task .*(UP-TO-DATE|NO-SOURCE)$' ../g.log | tail -80; exit 1; }
+          grep -E "speed profile|warning:|^w: " ../g.log | head -20
+          java tools/SpeedProfile.java check ${{ matrix.app.apk }}
+          cp ${{ matrix.app.apk }} ../out/new0.apk; unzip -lv ../out/new0.apk | grep -E 'prof|classes|Length'
+      - name: The released version, both signed for the lab
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir dl; gh release download ${{ matrix.app.tag }} --repo tjshea90/${{ matrix.app.repo }} -p '${{ matrix.app.glob }}' -D dl; cp $(ls dl/*.apk | head -1) out/old0.apk
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1); PL=$(ls -d $ANDROID_HOME/platforms/android-3* | sort -V | tail -1)
+          keytool -genkeypair -keystore lab.jks -storepass lablab -alias lab -keyalg RSA -validity 1000 -dname CN=lab 2>/dev/null
+          for v in old new; do zip -q -d out/${v}0.apk 'lib/*' 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/MANIFEST.MF' || true; $BT/zipalign -f -p 4 out/${v}0.apk out/$v.a; $BT/apksigner sign --ks lab.jks --ks-pass pass:lablab --out out/$v.apk out/$v.a; rm out/$v.a out/${v}0.apk; done
+          mkdir -p eo && javac -source 11 -target 11 -cp $PL/android.jar -d eo lab/lab/edit/Main.java 2>/dev/null; $BT/d8 --min-api 26 --lib $PL/android.jar --output eo eo/lab/edit/Main.class
+          $BT/aapt2 link -o e0.apk -I $PL/android.jar --manifest lab/lab/edit/AndroidManifest.xml && (cd eo && zip -q ../e0.apk classes.dex) && $BT/zipalign -f 4 e0.apk e1.apk && $BT/apksigner sign --ks lab.jks --ks-pass pass:lablab --out out/lab-edit.apk e1.apk
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: 'apks-${{ matrix.app.n }}', path: out/, retention-days: 5 }
+  emu:
+    needs: build
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: { ANDROID_AVD_HOME: /home/runner/avd }
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ['29', '37']
+        app:
+          - { n: tiklive, pkg: com.tj.tiklive, act: .MainActivity, prefs: 'tiklive:mode=tablet' }
+          - { n: linkmeter, pkg: com.tj.linkmeter, act: .MainActivity, prefs: 'cfg:mode=tablet,share=true' }
+          - { n: keyboard, pkg: app.swoop.keyboard, act: .SetupActivity, ime: app.swoop.keyboard/.KeysService }
+    name: ${{ matrix.app.n }} ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: 'apks-${{ matrix.app.n }}', path: . }
+      - name: System image
+        timeout-minutes: 10
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          SM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          IMG=$("$SM" --list 2>/dev/null | awk '{print $1}' | grep -E '^system-images;android-${{ matrix.api }}(\.[0-9]+)?;(google_apis|default);x86_64$' | sort -V | tail -1)
+          echo "image: $IMG"
+          (yes || true) | timeout 500 "$SM" --install emulator platform-tools "$IMG" > sm.log 2>&1; tail -3 sm.log
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$(dirname "$SM")/avdmanager" create avd -n t -k "$IMG" --force | tail -1
+      - name: Boot
+        timeout-minutes: 7
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          MEM=${{ matrix.api == '29' && 2048 || 3072 }}
+          nohup "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -gpu swiftshader_indirect -memory $MEM -cores 4 > emu.log 2>&1 < /dev/null &
+          for i in $(seq 1 90); do
+            [ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            grep -q "Unknown AVD\|FATAL" emu.log && { cat emu.log; exit 1; }
+            sleep 4
+          done
+          adb root || true; sleep 5; adb wait-for-device; sleep 15
+          adb shell getprop ro.build.version.sdk
+      - name: Lab
+        env: { PREFS: '${{ matrix.app.prefs }}', IME: '${{ matrix.app.ime }}' }
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          python3 -u lab/install.py ${{ matrix.api }} ${{ matrix.app.pkg }} ${{ matrix.app.act }} old.apk new.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'shots-${{ matrix.app.n }}-${{ matrix.api }}', path: shots/, retention-days: 5, if-no-files-found: ignore }
