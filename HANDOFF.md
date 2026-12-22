@@ -1,5 +1,11 @@
 # TikLive handoff (read this first)
 
+## ROUND 20 (speed profile, 2026-12-22) - nothing to build
+Tj: "Make the best profile possible for all of my apps. If the profile can be made to make any app faster, build it. And they should do the profile on install so they run as fast as possible immediately after installing".
+Measured on Android 10 and 17 emulators (v1.0.49, not compiled against compiled whole, 12 runs each): start 411 / 408 ms and
+362 / 368 ms, a 25 s random walk through the app 1692 / 1656 ms of processor time (same-walk difference -191 to +45): noise.
+So TikLive has no profile, on purpose. How it is done where it helps: tools/SpeedProfile.java and SpeedUp in tjshea90/Portfolio.
+
 ## ROUND 19 (AI Hub order "Linkmeter": phone battery audit, 2026-12-22) - resume here
 Result: **no TikLive change to build, nothing released.** Every item of the merged report (W1-W3, F1-F8) is in
 tjshea90/LinkMeter; its W/F numbers are not TikLive's. Nothing left to do here.
