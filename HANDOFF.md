@@ -1,10 +1,13 @@
 # TikLive handoff (read this first)
 
-## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23) - resume here
+## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - resume here
 Order: AI Hub work order (approved in advance by Tj): build the wishes and the fix list, test, release.
 Started from `claude/integration-20261222` 490a179 (= v1.0.51 + HANDOFF commit = `main`). Work branch: `claude/tikhub-aihub-review-0ssgd9`.
 Release path: work branch -> `claude/integration-20261222` (fast-forward) -> `main` (fast-forward, push); CI tags and releases v1.0.<run number> (> 51).
 Build here: AI Hub MVN1 relay, `printf 'sdk.dir=/opt/android-sdk\n' > local.properties`, `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+RELEASED: v1.0.52 (tag on 35cbb29, Actions run 51216780121, 4th attempt: attempts 1-3 failed only because Maven Central answered 429 to
+Robolectric's Android image download on GitHub's machine; if that happens again, wait ~10 min and re-run the failed job, the code is fine).
+NEXT: Tj presses ⚙ Update on BOTH devices, does the device check below and sends the logs. Nothing else is open.
 The bug behind W3: the automatic fresh look at the end of Browse "All" never ran: each /feed answer said "busy" (the ask itself starts the
 phone's search) and the tablet looked only when the phone was not busy.
 - [x] F1 phone: `/feed?...&look=1` (from > 0): add-only fresh look (TikTokBridge.browseLook / feedLook / lookAllowed / lookWhy); answer has "at".
