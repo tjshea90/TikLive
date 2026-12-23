@@ -194,11 +194,14 @@ final class LiveThumbDecoder {
                             int[] win, int boxW, int boxH) {
         short[] out = new short[boxW * boxH];
         int yLim = y.limit(), uLim = u.limit(), vLim = v.limit();
+        // Round 22 (F6): the source column of each pixel, worked out once (a 64-bit division per pixel is a library call on 32-bit ARM).
+        int[] xs = new int[boxW];
+        for (int bx = 0; bx < boxW; bx++) xs[bx] = win[0] + (int) ((long) bx * win[2] / boxW);
         for (int by = 0; by < boxH; by++) {
             int sy = win[1] + (int) ((long) by * win[3] / boxH);
             int yr = sy * yRow, cr = (sy >> 1) * uvRow;
             for (int bx = 0; bx < boxW; bx++) {
-                int sx = win[0] + (int) ((long) bx * win[2] / boxW);
+                int sx = xs[bx];
                 int yi = yr + sx * yPix, ci = cr + (sx >> 1) * uvPix;
                 int yy = yi < yLim ? (y.get(yi) & 0xFF) : 16;
                 int uu = ci < uLim ? (u.get(ci) & 0xFF) : 128;

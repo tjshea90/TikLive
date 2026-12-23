@@ -471,6 +471,7 @@ public final class PlayerActivity extends Activity {
                 if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
                 // Round 14 F7: a quick Home and back (no reload) left "still looking" with nobody asking (onStop removed it).
                 else if (phoneLooking) { main.removeCallbacks(feedInfoPoll); main.postDelayed(feedInfoPoll, 3000); }
+                lookAgainSoon();           // round 22 (F2): onStop took a waiting look away
             }
         } else if (room != null) {
             playRoom(room);
@@ -702,6 +703,7 @@ public final class PlayerActivity extends Activity {
         main.removeCallbacks(stillCopy);             // round 18 (F10)
         watchNetwork(false);
         main.removeCallbacks(feedInfoPoll);
+        main.removeCallbacks(lookAgain);             // round 22 (F2)
         stopPicks();
         stopChat();
         // Round 11: the QR sign-in dialog goes with the screen. Its loop asked the phone every 3 s (and for a new code every
@@ -840,6 +842,15 @@ public final class PlayerActivity extends Activity {
         super.onTrimMemory(level);
         if (!browseOpen && browse != null && level >= TRIM_MEMORY_RUNNING_CRITICAL) browse.release();
         else if (browse != null && level >= TRIM_MEMORY_RUNNING_LOW) browse.trimCovers();
+        if (dropStills(level, browseOpen)) LiveStills.clear();
+    }
+
+    /**
+     * Round 22 (F5): memory is really short (before, the worst case kept the stills' 3 MB while a milder one halved them). Not
+     * when TikLive only left the screen (UI_HIDDEN), so a quick trip out keeps its pictures. Pure, unit-tested.
+     */
+    static boolean dropStills(int level, boolean gridShown) {
+        return level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_CRITICAL && !gridShown;
     }
 
     @Override
@@ -1566,6 +1577,7 @@ public final class PlayerActivity extends Activity {
         pos = -1;
         endOfList = false;
         loadingMore = false;
+        prefetchDry = false;
         pendingStep = false;
         fetched = 0;
         filteredRuns = 0;
@@ -1588,26 +1600,76 @@ public final class PlayerActivity extends Activity {
         fetchMore(gen, true);
     }
 
-    private void fetchMore(int gen, boolean playFirst) {
+    private void fetchMore(int gen, boolean playFirst) { fetchMore(gen, playFirst, SWIPE_NORMAL); }
+
+    /** Round 22 (F8): where the swipe list's next lives are asked: the next page, lives like those watched, a fresh look. */
+    static final int SWIPE_NORMAL = 0, SWIPE_RELATED = 1, SWIPE_LOOK = 2;
+    /** Round 22 (F8): the lives like those watched are asked at most this often while swiping. */
+    static final long RELATED_SWIPE_MS = 60_000L;
+    private long relatedAt = -10 * 60_000L;
+    /** Round 22 (F8): the last ask ahead found nothing: no more asking ahead (a swipe past the last live still asks). */
+    private boolean prefetchDry;
+
+    /**
+     * Round 22 (F8): what to ask next when {@code tried} brought nothing, or -1. A fresh look loads the LIVE page on the
+     * phone (and pauses the chat), so only once Tj swiped past the last live. Pure, unit-tested.
+     */
+    static int nextSwipeSource(int tried, boolean browse, boolean swipedPast, boolean relatedOk, boolean lookOk) {
+        if (tried < SWIPE_RELATED && browse && relatedOk) return SWIPE_RELATED;
+        if (tried < SWIPE_LOOK && swipedPast && lookOk) return SWIPE_LOOK;
+        return -1;
+    }
+
+    /** Round 22 (F9): whether the next page is asked now, with {@code ahead} lives or fewer left. Pure, unit-tested. */
+    static boolean wantAhead(boolean end, boolean dry, int size, int pos, int ahead) { return !end && !dry && size - pos <= ahead; }
+
+    /** Round 22 (F8): lists that go on for ever: the LIVE feed and Browse "All" (a topic, favorites and a search wrap round). */
+    private boolean endless() { return kind.equals("feed") || kind.equals("browse") && Topics.ALL.equals(pickTopic); }
+
+    /** From 0 the phone knows no look (it would start the list over). */
+    private boolean swipeLookOk() {
+        return !lookUnsupported && SystemClock.elapsedRealtime() - dryLookAt >= DRY_LOOK_MS && (kind.equals("browse") ? swipeFrom : fetched) > 0;
+    }
+
+    /** Round 22 (F8): {@code tried} brought no live to an endless list: the next source, or the end (said, then live 1). */
+    private void swipeDry(int gen, boolean playFirst, int tried) {
+        boolean relOk = !relatedUnsupported && SystemClock.elapsedRealtime() - relatedAt >= RELATED_SWIPE_MS;
+        int next = nextSwipeSource(tried, kind.equals("browse"), pendingStep, relOk, swipeLookOk());
+        if (next >= 0) { fetchMore(gen, playFirst, next); return; }
+        if (!pendingStep) { prefetchDry = true; return; }
+        pendingStep = false;
+        endOfList = true;
+        say("");
+        toast("No new lives right now: back to the first one.");
+        step(1);
+    }
+
+    private void fetchMore(int gen, boolean playFirst, int source) {
         if (loadingMore || endOfList || destroyed) return;
         loadingMore = true;
         lastAskAt = SystemClock.elapsedRealtime();
         int n = fetched == 0 ? 3 : 8;      // a small first page, so the first live starts sooner
         final boolean fromGrid = kind.equals("browse");
-        String path = kind.equals("search")
+        final boolean look = source == SWIPE_LOOK, rel = source == SWIPE_RELATED;
+        if (look) dryLookAt = lastAskAt;
+        if (rel) relatedAt = lastAskAt;
+        String path = rel ? "/related?n=40&quality=" + prefs.quality()
+                : look ? "/feed?from=" + (fromGrid ? swipeFrom + "&n=20&keep=1&sort=" + swipeSort() : fetched + "&n=8") + "&look=1&quality=" + prefs.quality()
+                : kind.equals("search")
                 ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n + "&quality=" + prefs.quality()
                 : fromGrid
                 // Round 14 F23: past a Browse pick: the phone's kept "All" list from where the grid stopped (ram=1: what it
-                // holds, no page load, no harvest); an empty answer ends it and swiping wraps round as before.
+                // holds, no page load, no harvest); round 22: after an empty answer swipeDry looks further.
                 ? "/feed?from=" + swipeFrom + "&n=20&keep=1&ram=1&sort=" + swipeSort() + "&quality=" + prefs.quality()
                 : "/feed?from=" + fetched + "&n=" + n + "&quality=" + prefs.quality();
-        final int timeout = kind.equals("search") ? 40000 : fromGrid ? 12000 : 35000;     // the phone's search may use up to 32 s
+        final int timeout = rel ? 15000 : look ? 35000 : kind.equals("search") ? 40000 : fromGrid ? 12000 : 35000;     // the phone's search may use up to 32 s
         bg.execute(() -> {
             if (gen != listGen) return;
             List<Room> got = null;
             String why = "";
             boolean said = false;
-            try { got = link.rooms(path, timeout); }
+            final String[] meta = newMeta();
+            try { got = link.rooms(path, timeout, meta); }
             catch (PhoneLink.HelperError e) { why = e.getMessage(); said = true; }
             catch (Exception e) { why = e.getMessage(); }
             final List<Room> g = got;
@@ -1616,6 +1678,11 @@ public final class PlayerActivity extends Activity {
             main.post(() -> {
                 if (gen != listGen || destroyed) return;
                 loadingMore = false;
+                if (g == null && rel && phoneSaid && String.valueOf(w).startsWith("unknown")) {       // an older phone: go on
+                    relatedUnsupported = true;
+                    if (started) swipeDry(gen, playFirst, source); else pendingStep = false;
+                    return;
+                }
                 if (g == null) {
                     // Made only on a failure (it reads the Wi-Fi address).
                     final String problem = phoneSaid ? "The phone says: " + w : phoneProblem(w);
@@ -1626,12 +1693,21 @@ public final class PlayerActivity extends Activity {
                 int before = list.size();
                 boolean showMale = prefs.showMarkedMale();
                 for (Room r : g) if ((showMale || prefs.markOf(r.user) != Prefs.MALE) && !prefs.isHidden(r.user)) addRoom(r);
-                fetched += g.size();
-                if (fromGrid) swipeFrom += g.size();
-                if (g.isEmpty()) endOfList = true;
+                if (list.size() > before) prefetchDry = false;
+                if (look && !meta[12].isEmpty()) {              // round 22: the phone says where these start in its list
+                    int next = metaInt(meta[12]) + g.size();
+                    if (fromGrid) swipeFrom = next; else fetched = next;
+                } else if (!rel) {                              // the related lives are no part of that list
+                    fetched += g.size();
+                    if (fromGrid) swipeFrom += g.size();
+                    if (look) lookUnsupported = true;
+                }
+                if (look) Diag.log("swiping: fresh look gave " + g.size() + " lives, " + (list.size() - before) + " new");
+                boolean goesOn = endless() && !list.isEmpty();
+                if (g.isEmpty() && !goesOn) endOfList = true;
                 // Pages where every live was hidden (marked ♂, ended or already in the list): ask again, but at most
                 // five times in a row, so a list of only hidden lives can't keep the phone busy for ever.
-                filteredRuns = list.size() == before && !g.isEmpty() ? filteredRuns + 1 : 0;
+                if (!rel) filteredRuns = list.size() == before && !g.isEmpty() ? filteredRuns + 1 : 0;
                 if (filteredRuns >= MAX_FILTERED_RUNS) {
                     filteredRuns = 0;
                     pendingStep = false;
@@ -1641,6 +1717,7 @@ public final class PlayerActivity extends Activity {
                 // The user left the app while this was loading: keep the rooms, but start nothing (no playing, no
                 // further request to the phone). onStart picks up from here.
                 if (!started) { pendingStep = false; return; }
+                if (goesOn && (g.isEmpty() || rel && list.size() == before)) { swipeDry(gen, playFirst, source); return; }
                 if (!g.isEmpty() && list.size() == before && (list.isEmpty() || pendingStep)) { fetchMore(gen, playFirst); return; }
                 if (list.isEmpty()) {
                     say(kind.equals("search") ? "No lives found for “" + query + "”." : "The phone found no lives. TikTok may want a check: open TikLive on the phone.");
@@ -1669,6 +1746,7 @@ public final class PlayerActivity extends Activity {
             n += d;
             if (n < 0) { toast("This is the first one."); return; }
             if (n >= list.size()) {
+                if (endOfList && endless() && swipeLookOk()) endOfList = false;      // round 22 (F8): 90 s on, ask again
                 if (endOfList) n = 0;
                 else { say("Finding more lives…"); fetchMore(listGen, false); pendingStep = true; return; }
             }
@@ -1688,7 +1766,8 @@ public final class PlayerActivity extends Activity {
         pos = Math.max(0, Math.min(n, list.size() - 1));
         playRoom(list.get(pos));
         boolean fromGrid = kind.equals("browse");
-        if (!endOfList && list.size() - pos <= (fromGrid ? 5 : 3)) {
+        final int ahead = fromGrid || kind.equals("feed") ? 5 : 3;           // round 22 (F9): the LIVE feed too (was 3)
+        if (wantAhead(endOfList, prefetchDry, list.size(), pos, ahead)) {
             // The next page is fetched on the phone's one TikTok page, which the chat of this live is about to use:
             // with chat on and another live still queued, let the chat start first (12 s), then fetch.
             // Round 12 F8: on the last live too (it used to fetch at once there and take the page the 💬 send needs).
@@ -1698,7 +1777,10 @@ public final class PlayerActivity extends Activity {
             if (delay == 0) fetchMore(listGen, false);
             else {
                 final int g = listGen;
-                main.postDelayed(() -> { if (g == listGen && started && !browseOpen && !destroyed) fetchMore(g, false); }, delay);
+                // Round 22 (F9): looked at again then: another swipe's ask may have brought the page already.
+                main.postDelayed(() -> {
+                    if (g == listGen && started && !browseOpen && !destroyed && wantAhead(endOfList, prefetchDry, list.size(), pos, ahead)) fetchMore(g, false);
+                }, delay);
             }
         }
     }
@@ -1754,6 +1836,8 @@ public final class PlayerActivity extends Activity {
                 // Scrolling, or a page that showed nothing new: only while TikLive is on the screen (a fling that
                 // ends after Home, or an ask queued just before onStop, must not load a page in the background).
                 @Override public void onMore() { if (started) loadBrowse(false); }
+                @Override public void onBottom() { emptyLooks = 0; lookAgainSoon(); }        // round 22 (F2)
+                @Override public void onMoreTap() { moreTapped(); }
                 // Round 10: Browse is TikLive's home screen; its ✕ closes TikLive and lets the phone helper rest at once.
                 @Override public void onClose() { closeApp(); }
                 @Override public void onSettings() { showSettings(); }
@@ -1800,6 +1884,7 @@ public final class PlayerActivity extends Activity {
         browse.onShow();
         if (browse.isEmpty()) loadBrowse(true, 0, "quick");
         else if (SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+        lookAgainSoon();
     }
 
     /**
@@ -1848,7 +1933,11 @@ public final class PlayerActivity extends Activity {
                 // Round 13: the phone has stopped looking: the For You page can be read now without stopping that.
                 if (prefs.browseOrder() == Prefs.ORDER_FORYOU && browse.accountSource()) loadAccountPicks();
                 // Round 12 F30: the phone stopped and TikTok's feed has nothing more for this look: say how to get new ones.
-                if (!f.optBoolean("more", true) && !grew) browse.setNote("TikTok has no more lives for this look: ⟳ starts a fresh one.");
+                // Round 22 (F2): the grid looks again by itself at its end; only an older phone still needs ⟳.
+                if (!f.optBoolean("more", true) && !grew) {
+                    if (lookUnsupported) browse.setNote("TikTok has no more lives for this look: ⟳ starts a fresh one.");
+                    else lookAgainSoon();
+                }
                 if (!grew && total <= browseFetched) return;
                 if (keptReloadDone || browseLoading) return;
                 keptReloadDone = true;
@@ -1876,7 +1965,7 @@ public final class PlayerActivity extends Activity {
                     // its streams were dropped, so the restored grid threw it away: it is saved as live (2). A tap still
                     // looks the live up afresh (/room), so a saved card is never taken as proof.
                     if (r.isLive()) o.put("status", 2);
-                    o.remove("streams"); o.remove("fq");
+                    o.remove("streams"); o.remove("fq"); o.remove("tf");      // round 22 (F3): tf is a stream address too
                     a.put(o);
                 }
                 String body = new JSONObject().put("topic", topic).put("at", System.currentTimeMillis()).put("rooms", a).toString();
@@ -1947,6 +2036,7 @@ public final class PlayerActivity extends Activity {
         stopPicks();                                   // round 13: the account's / backup's picks must not either
         browseLoading = false;
         main.removeCallbacks(feedInfoPoll);
+        main.removeCallbacks(lookAgain);
         browse.setLoading(false, "");
         browse.setVisibility(View.GONE);
         browse.onHide();
@@ -1971,9 +2061,9 @@ public final class PlayerActivity extends Activity {
      */
     private void loadBrowse(boolean fresh, int attempt, String how) {
         if (browseLoading || destroyed || browse == null) return;
-        // Round 14 F22: "dry": the fresh look at the end of a dry list. Its lives are ADDED to the grid (the long list Tj
-        // scrolled through stays, the top card stays), not put in place of it.
-        final boolean dry = "dry".equals(how);
+        // Round 14 F22, round 22 F2: "look": a fresh look at the end of a dry list. Its lives are ADDED on both devices (the
+        // long list Tj scrolled through stays, and the phone's places in it), not put in place of it.
+        final boolean look = "look".equals(how);
         // Round 12 F11: a profile over the grid uses the phone's one page: no grid load (the 8 s fresh list, a kept reload)
         // takes it from the profile. closeProfile reloads a stale grid.
         if (profileOpen()) { gridWaits = true; return; }
@@ -1987,11 +2077,11 @@ public final class PlayerActivity extends Activity {
         final int from = fresh ? 0 : browseFetched;
         final String topic = prefs.browseTopic();
         final boolean all = Topics.ALL.equals(topic);
-        browse.setLoading(true, fresh ? "Finding lives…" : "Finding more lives…");
+        browse.setLoading(true, fresh ? "Finding lives…" : look ? "Looking again for fresh lives…" : "Finding more lives…");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
         // The phone's reason for an empty list, where a topic's lives came from, then (All) its count, still looking, kept.
-        final String[] meta = {"", "", "", "", "", "", "", "", "", "", "", ""};
-        final String extra = !all || !fresh ? "" : "kept".equals(how) ? "&kept=1" : "quick".equals(how) ? "&quick=1" : "";
+        final String[] meta = newMeta();
+        final String extra = look ? "&look=1" : !all || !fresh ? "" : "kept".equals(how) ? "&kept=1" : "quick".equals(how) ? "&quick=1" : "";
         if (showSavedFirst(fresh, attempt, browse.isEmpty(), how)) paintSavedList(topic, gen);
         // Round 12 F23: TikTok's order and "For you" ask the phone for TikTok's own order (sort 0, no re-ranking there).
         final int order = prefs.browseOrder();
@@ -2030,6 +2120,7 @@ public final class PlayerActivity extends Activity {
                 browseLoading = false;
                 if (destroyed) return;
                 if (g == null) {
+                    dryEnd = false;                    // round 22: a failure is no end of the list: no look by itself
                     final String problem = phoneSaid ? phoneSays(w) : phoneProblem(w);     // made only on a failure
                     // The tablet often joins the phone's hotspot a few seconds after the app opens: for a link that is
                     // not up yet (a failure that came at once, not the phone's answer and not a long wait that timed
@@ -2068,16 +2159,19 @@ public final class PlayerActivity extends Activity {
                 if (fresh && !all) prefs.setTopicWorked(!g.isEmpty());
                 // Round 12 F11: one apply path. A fresh load that was empty or "kept" used to be applied twice (replaceAll,
                 // then addAll of the same rooms, which counted as an empty page and asked up to 3 pages for nothing).
-                if (dry) {                                     // round 14 F22: the phone's list started over; the grid stays
-                    browseFetched = 0;
-                    browse.addAll(g);
-                    if (!g.isEmpty()) browse.setEnd(false);
-                    Diag.log("dry feed: fresh look gave " + g.size() + " lives, grid now " + browse.shownRooms().size());
+                boolean grew = true;
+                if (fresh) { browseFetched = 0; resumeTotal = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
+                else {
+                    if (look && !g.isEmpty()) browse.setEnd(false);        // before addAll, which may ask for the next page
+                    grew = browse.addAll(g);
                 }
-                else if (fresh) { browseFetched = 0; resumeTotal = 0; browse.replaceAll(g); }    // keeps the scroll position on a reload
-                else browse.addAll(g);
-                if (fresh && !dry && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
-                browseFetched += g.size();
+                if (fresh && !g.isEmpty() && !"kept".equals(meta[4])) saveList(topic, g);
+                if (look && !meta[12].isEmpty()) browseFetched = metaInt(meta[12]) + g.size();     // the phone says where they start
+                else browseFetched += g.size();
+                if (look && meta[12].isEmpty()) { lookUnsupported = true; Diag.log("dry feed: the phone's TikLive is older and knows no looks"); }
+                if (look) Diag.log("dry feed: look gave " + g.size() + " lives, grid now " + browse.shownCount());
+                if (grew) emptyLooks = 0; else if (look) emptyLooks++;
+                dryEnd = all && !fresh && g.isEmpty();
                 browseAt = SystemClock.elapsedRealtime();
                 // Round 14 F29: one line per later page (how fast endless scrolling is fed).
                 if (!fresh) Diag.log("browse page from=" + from + ": " + g.size() + " lives in " + (browseAt - askedAt) + " ms");
@@ -2086,22 +2180,18 @@ public final class PlayerActivity extends Activity {
                 String none = all ? "No more lives right now."
                         : "No more lives for " + Topics.label(topic) + " right now.";
                 if (fresh && !all) none = "Nothing found for " + Topics.label(topic) + "." + reason + " Tap All for every live.";
-                if (fresh && all && !dry) none = "No lives right now." + reason;
+                if (fresh && all) none = "No lives right now." + reason;
+                if (dryEnd && look && !meta[12].isEmpty() && !meta[0].isEmpty()) none = meta[0];      // why the phone did not look
+                else if (dryEnd && emptyLooks >= MAX_EMPTY_LOOKS) none = "No new lives for now. Scroll down or tap More lives to look again.";
                 if (fresh || !g.isEmpty()) browse.setNote(g.isEmpty() ? "" : viaNote(meta[1], Topics.label(topic)));
                 // Round 13 (was round 12 F27's note): which source Browse uses, said on its own line, and the account's (or
                 // the backup's) picks asked for "For you". A "kept" list says nothing new about the phone's account.
-                if (all && fresh && !dry && !"kept".equals(meta[4])) applySource(meta, g.size(), order);
+                if (all && fresh && !"kept".equals(meta[4])) applySource(meta, g.size(), order);
                 browse.setLoading(false, g.isEmpty() ? none : "");
                 // Round 12 F26: live favorites the feed may lack, after a fresh "All" list (at most once a minute).
                 if (all && fresh && !g.isEmpty()) loadFavoriteLives();
-                // Round 12 F30: the end of a dry list: one fresh look at the LIVE feed (at most every 4 minutes).
-                if (all && !fresh && g.isEmpty() && shouldLookAgain(phoneLooking, started, browseOpen, profileOpen(),
-                        SystemClock.elapsedRealtime() - dryLookAt)) {
-                    dryLookAt = SystemClock.elapsedRealtime();
-                    Diag.log("dry feed: fresh look");
-                    browse.setNote("Looking again for fresh lives…");
-                    main.post(() -> { if (gen == browseGen && !browseLoading && browseOpen && started) loadBrowse(true, 0, "dry"); });
-                }
+                // Round 12 F30, round 22 F2: the end of a dry list: a fresh look at the LIVE feed (at most every 90 s).
+                if (dryEnd) lookAgainSoon();
             });
         });
     }
@@ -2155,6 +2245,8 @@ public final class PlayerActivity extends Activity {
             Diag.log("the phone now reports its feed health: trying TikLive's model, picks and related lives there again");
             sendTaste();
         }
+        // Round 22: the same for the fresh looks, apart (a phone of round 15-21 reports its health but knows no looks).
+        if (tasteHealNow(lookUnsupported, ph, nowH, lookHealedAt)) { lookHealedAt = nowH; lookUnsupported = false; }
         int[] ms = prefs.modeState();
         int before = ms[0];
         // Round 15 audit: the hysteresis counts sessions, not ⟳ taps: one step per 5 minutes (a gate, or its end, at once).
@@ -2473,17 +2565,68 @@ public final class PlayerActivity extends Activity {
     }
 
     private long dryLookAt = -10 * 60_000L;
-    // Round 14 F22: 90 s (was 4 min). Reached only when Tj scrolled to the end of a dry list, and the look now adds to the
-    // grid instead of replacing it; 403/429 pauses on the phone still hold it back.
+    // Round 14 F22: 90 s (was 4 min). Reached only when Tj scrolled to the end of a dry list, and the look adds to the
+    // grid instead of replacing it; the phone refuses it during a check, a sign-in or a 403/429 pause.
     static final long DRY_LOOK_MS = 90_000L;
 
+    /** Looks in a row that brought nothing before the grid waits for Tj (a scroll at the end, or More lives). */
+    static final int MAX_EMPTY_LOOKS = 3;
+    /** More lives at a dry end looks at once, but not more often than this. */
+    static final long TAP_LOOK_MS = 15_000L;
+    private boolean dryEnd;                     // Browse "All": the last page came back empty (not a failure)
+    private boolean lookUnsupported;            // the phone's TikLive is older and knows no looks
+    private long lookHealedAt = -10 * 60_000L;
+    private int emptyLooks;
+    private final Runnable lookAgain = () -> { if (lookWait() == 0) startLook(); };
+
     /**
-     * Round 12 F30: whether a dry "All" list (a later page came back empty) gets one fresh look at the LIVE feed by itself:
-     * not while the phone is still looking, only on screen with the grid up and no profile over it, at most every 4 minutes. Pure.
+     * Round 22 F2: how long until a dry "All" list gets a fresh look by itself (0 now, -1 not at all): only on screen, near the
+     * grid's end, every 90 s at most, and not after three that brought nothing. Whether the phone is "still looking" does not
+     * matter: it always says so, because each page ask starts its search again (that is why the look never ran before). Pure.
      */
-    static boolean shouldLookAgain(boolean phoneLooking, boolean started, boolean browseOpen, boolean profileOpen, long sinceLastLook) {
-        return !phoneLooking && started && browseOpen && !profileOpen && sinceLastLook >= DRY_LOOK_MS;
+    static long lookDelay(boolean dryEnd, boolean nearBottom, boolean onScreen, int emptyLooks, long sinceLast) {
+        if (!dryEnd || !nearBottom || !onScreen || emptyLooks >= MAX_EMPTY_LOOKS) return -1;
+        return Math.max(0, DRY_LOOK_MS - sinceLast);
     }
+
+    /** The grid of "All" is on the screen, idle, and the phone can be asked for a look. */
+    private boolean lookOnScreen() {
+        return started && !destroyed && browse != null && browseOpen && !profileOpen() && !browseLoading && !lookUnsupported
+                && browseFetched > 0 && Topics.ALL.equals(prefs.browseTopic());
+    }
+
+    private long lookWait() {
+        return lookDelay(dryEnd, browse != null && browse.nearBottom(), lookOnScreen(), emptyLooks, SystemClock.elapsedRealtime() - dryLookAt);
+    }
+
+    private void lookAgainSoon() {
+        main.removeCallbacks(lookAgain);
+        long d = lookWait();
+        if (d >= 0) main.postDelayed(lookAgain, d);
+    }
+
+    private void startLook() {
+        main.removeCallbacks(lookAgain);
+        dryLookAt = SystemClock.elapsedRealtime();
+        loadBrowse(false, 0, "look");
+    }
+
+    /** The More lives button: at a dry end it looks again now, else it asks for the next page. */
+    private void moreTapped() {
+        if (!started) return;
+        emptyLooks = 0;
+        if (dryEnd && lookOnScreen() && SystemClock.elapsedRealtime() - dryLookAt >= TAP_LOOK_MS) startLook();
+        else loadBrowse(false);
+    }
+
+    /** An empty answer note for PhoneLink.rooms (what each place holds is said there). */
+    private static String[] newMeta() {
+        String[] m = new String[13];
+        java.util.Arrays.fill(m, "");
+        return m;
+    }
+
+    private static int metaInt(String s) { try { return Integer.parseInt(s); } catch (NumberFormatException e) { return 0; } }
 
     // ---------------------------------------------------------------- round 12 F26: live favorites in Browse "All"
 
@@ -2609,6 +2752,9 @@ public final class PlayerActivity extends Activity {
         PhoneLink.cancel(browseCall);          // the old topic's request stops at once instead of holding a worker
         browseLoading = false;
         browseFetched = 0;
+        dryEnd = false;                        // round 22 (F2)
+        emptyLooks = 0;
+        main.removeCallbacks(lookAgain);
         loadBrowse(true);
     }
 
@@ -2635,6 +2781,7 @@ public final class PlayerActivity extends Activity {
         endOfList = !endless;
         swipeFrom = browseFetched;
         fetched = list.size();
+        prefetchDry = false;
         loadingMore = false;
         pendingStep = false;
         fromShare = false;
@@ -4180,6 +4327,7 @@ public final class PlayerActivity extends Activity {
                 gridWaits = false;
                 if (started && (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000)) loadBrowse(true);
             }
+            lookAgainSoon();               // round 22 (F2): none ran under the profile
             return;
         }
         if (!resume) return;

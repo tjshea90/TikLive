@@ -185,12 +185,12 @@ public class Round12Test {
     }
 
     // F30
-    @Test public void aDryListLooksAgainAtMostEveryFourMinutes() {
-        assertTrue(PlayerActivity.shouldLookAgain(false, true, true, false, PlayerActivity.DRY_LOOK_MS));
-        assertFalse(PlayerActivity.shouldLookAgain(false, true, true, false, PlayerActivity.DRY_LOOK_MS - 1));
-        assertFalse(PlayerActivity.shouldLookAgain(true, true, true, false, 999_999));      // the phone still looks
-        assertFalse(PlayerActivity.shouldLookAgain(false, false, true, false, 999_999));    // off the screen
-        assertFalse(PlayerActivity.shouldLookAgain(false, true, true, true, 999_999));      // a profile is over it
+    @Test public void aDryListLooksAgainOnlyOnScreenAtItsEnd() {
+        assertEquals(0, PlayerActivity.lookDelay(true, true, true, 0, PlayerActivity.DRY_LOOK_MS));
+        assertEquals(1, PlayerActivity.lookDelay(true, true, true, 0, PlayerActivity.DRY_LOOK_MS - 1));
+        assertEquals(-1, PlayerActivity.lookDelay(false, true, true, 0, 999_999));     // the list is not at its end
+        assertEquals(-1, PlayerActivity.lookDelay(true, false, true, 0, 999_999));     // Tj is further up
+        assertEquals(-1, PlayerActivity.lookDelay(true, true, false, 0, 999_999));     // off the screen, or a profile over it
     }
 
     // F7

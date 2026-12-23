@@ -47,6 +47,9 @@ final class LiveThumbLoader {
             });
     private final Set<String> inFlight = new HashSet<>();            // hold this
     private final Map<String, Long> failedAt = new HashMap<>();      // hold this
+    // Round 22 (F3): creators whose card had no still address, counted once each and never blocked: a list kept from last time
+    // has none, and the fresh list a moment later does (they went 10 minutes without a still). Hold this.
+    private final Set<String> noSource = new HashSet<>();
     private final Bucket bucket = new Bucket(12, 1000);
     private volatile int gen;
     private volatile boolean closed;
@@ -82,7 +85,11 @@ final class LiveThumbLoader {
                 if (inFlight.contains(key)) continue;
                 Long f = failedAt.get(key);
                 if (f != null && now - f < FAIL_MS) continue;
-                if (url.isEmpty()) { skip("no tf"); failedAt.put(key, now); trimFailed(); continue; }
+                if (url.isEmpty()) {
+                    if (noSource.size() > FAIL_CAP) noSource.clear();
+                    if (noSource.add(key)) skip("no tf");
+                    continue;
+                }
                 if (!bucket.take(now)) return;             // the rest wait for the next stop of the grid
                 inFlight.add(key);
             }

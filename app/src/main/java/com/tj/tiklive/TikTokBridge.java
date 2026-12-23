@@ -969,6 +969,68 @@ public final class TikTokBridge {
         }
     }
 
+    /**
+     * Round 22 F1: whether a fresh look may open the LIVE page now: never during a check, a sign-in or a pause TikTok asked
+     * for, nor when the kept list is full. Pure, unit-tested.
+     */
+    static boolean lookAllowed(boolean check, boolean signIn, boolean paused, int held) {
+        return !check && !signIn && !paused && held < MAX_FEED;
+    }
+
+    /**
+     * Round 22 F1: a fresh look for the end of Browse "All" that only ADDS lives: the places already handed out stay (from=0
+     * re-sorts them). Lives the phone holds past {@code from} go at once, with no page load. {@code at[0]} gets the index of
+     * the first live of the answer: smaller than {@code from} when the phone rested meanwhile and forgot its list.
+     */
+    public List<Room> browseLook(int from, int n, long waitMs, int sort, int[] at) {
+        enter();
+        try {
+            why.set("");
+            boolean signIn = manualBusy();
+            int start, before;
+            synchronized (lock) {
+                snap = extendSnap(snap, feed.values(), sort);
+                start = Math.min(from, snap.size());
+                at[0] = start;
+                if (start < snap.size()) return sub(snap, start, n);
+                if (!lookAllowed(captcha, signIn, backoff.active(SystemClock.elapsedRealtime()), Math.max(feed.size(), snap.size()))) return new ArrayList<>();
+                newLookLocked();                  // no prune: the tablet compares the phone's total with what it fetched
+                before = feed.size();
+            }
+            Diag.log("fresh look from " + start + ": the LIVE page opens again");
+            feedInner(before, n, waitMs, true, false);          // counts only lives not held yet
+            synchronized (lock) {
+                snap = extendSnap(snap, feed.values(), sort);
+                return sub(snap, start, n);
+            }
+        } finally { leave(); }
+    }
+
+    /** Round 22 F1: the same add-only fresh look for the plain LIVE feed (swiping full screen). */
+    public List<Room> feedLook(int from, int n, long waitMs, int[] at) {
+        enter();
+        try {
+            why.set("");
+            boolean signIn = manualBusy();
+            int start;
+            synchronized (lock) {
+                start = Math.min(from, feed.size());
+                at[0] = start;
+                if (start < feed.size()) return slice(feed, start, n);
+                if (!lookAllowed(captcha, signIn, backoff.active(SystemClock.elapsedRealtime()), feed.size())) return new ArrayList<>();
+                newLookLocked();
+            }
+            Diag.log("fresh look from " + start + " (LIVE feed): the LIVE page opens again");
+            return feedInner(start, n, waitMs, false, false);
+        } finally { leave(); }
+    }
+
+    /** Round 22 F1: why a look was refused, in words for the tablet; "" when it was not refused (TikTok just had nothing new). */
+    String lookWhy() {
+        if (pauseActive()) return backoffWords();
+        return captcha || manualBusy() ? whyEmpty(null, 0) : "";
+    }
+
     /** Lives in the LIVE feed's kept list that are live now (the tablet's "N found" while the phone keeps looking). */
     public int liveCount() {
         synchronized (lock) {
@@ -1067,12 +1129,7 @@ public final class TikTokBridge {
                 // from=0 is the tablet starting a new browsing session: forget the lives seen earlier (many have ended)
                 // and open the LIVE page again, so the list is today's and does not grow for as long as the helper runs.
                 if (keep) prune(feed, start); else feed.clear();
-                page = "";
-                if (!chains.isEmpty()) Discover.STATS.set("feed chains (last look)", chainsTextLocked());
-                chains.clear();                       // round 15: a new look: every channel starts again from the page
-                mainCh = "";
-                extrasMade = false;
-                replayCh.clear();
+                newLookLocked();
             } else if (feed.size() >= from + n) {
                 return slice(feed, from, n);            // already kept: no page load just to hand them out
             }
@@ -1111,6 +1168,16 @@ public final class TikTokBridge {
             sleepWait(1000);
         }
         synchronized (lock) { return slice(feed, from, n); }
+    }
+
+    /** The next request opens the LIVE page again and every channel starts afresh from it (round 15). Hold {@code lock}. */
+    private void newLookLocked() {
+        page = "";
+        if (!chains.isEmpty()) Discover.STATS.set("feed chains (last look)", chainsTextLocked());
+        chains.clear();
+        mainCh = "";
+        extrasMade = false;
+        replayCh.clear();
     }
 
     /** Round 14 F13: a "more" wait ends early on a feed TikTok called finished, after two still asks. Pure, unit-tested. */
@@ -3283,6 +3350,16 @@ public final class TikTokBridge {
     }
     private String webcastHost = "";       // hold lock
 
+    private static final Pattern WEBCAST_MODEL = Pattern.compile("^https://webcast[a-z0-9.-]*\\.tiktok\\.com/webcast/[^?]*\\?");
+
+    /**
+     * Round 22 F4: whether a request of the page is the model for the phone's own webcast requests (its common parameters),
+     * on any of TikTok's webcast hosts (a US account's page uses webcast.us.tiktok.com); never a chat send. Pure, unit-tested.
+     */
+    static boolean isWebcastModel(String abs) {
+        return abs != null && WEBCAST_MODEL.matcher(abs).find() && !abs.contains("/room/chat");
+    }
+
     /** Pure: "https://HOST" of a webcast address on a TikTok host, else https://webcast.tiktok.com. */
     static String webcastBaseOf(String template) {
         java.util.regex.Matcher m = Pattern.compile("^https://(webcast[a-z0-9.-]*\\.tiktok\\.com)/").matcher(template == null ? "" : template);
@@ -3902,7 +3979,7 @@ public final class TikTokBridge {
                 if (abs.startsWith("https://www.tiktok.com/api/") && abs.indexOf('?') > 0) apiTemplate = abs;
                 // Round 15 (R5): the page's own live-search address, copied for the phone's own search calls.
                 if (isLiveSearchUrl(abs)) searchTemplate = abs;        // audit: the live search's own path only
-                else if (abs.startsWith("https://webcast.tiktok.com/webcast/") && abs.indexOf('?') > 0 && !abs.contains("/room/chat")) webcastTemplate = abs;
+                else if (isWebcastModel(abs)) webcastTemplate = abs;
                 // Round 13b: the webcast host the page really uses (webcast.us.tiktok.com in the US), for signed lookups.
                 if (abs.startsWith("https://webcast") && abs.contains(".tiktok.com/webcast/")) webcastHost = webcastBaseOf(abs);
                 // Only TikTok's LIVE feed itself is replayed for more, and only from the LIVE page.

@@ -309,15 +309,15 @@ final class Model {
      */
     void sort(List<Room> l, Marks marks, int hourOfDay, long now, long day) {
         if (l.size() < 2) return;
-        final IdentityHashMap<Room, Double> sc = new IdentityHashMap<>();
-        final IdentityHashMap<Room, Boolean> unknown = new IdentityHashMap<>();
+        final IdentityHashMap<Room, Double> sc = new IdentityHashMap<>(l.size());
+        final IdentityHashMap<Room, Boolean> unknown = new IdentityHashMap<>(l.size());
         java.util.HashMap<String, Double> sm = sessionMap(now);
         for (Room r : l) {
             Room.Feats fc = featsCached(r, marks == null ? 0 : marks.of(r), hourOfDay, marks == null ? Events.srcOf(r.pick, r.follow) : marks.src(r));
             List<String> f = fc.list;
             sc.put(r, score(fc.idx) + 0.5 * sessionScore(f, sm) + popularity(r.viewers));
             // The creator feature is the first one ("c:..."), so no second lower-case string per card.
-            unknown.put(r, !r.user.isEmpty() && !f.isEmpty() && f.get(0).startsWith("c:") && Math.abs(w[idx(f.get(0))]) < 0.01f);
+            unknown.put(r, !r.user.isEmpty() && !f.isEmpty() && f.get(0).startsWith("c:") && Math.abs(w[fc.idx[0]]) < 0.01f);
         }
         Collections.sort(l, (a, b) -> Double.compare(sc.get(b), sc.get(a)));
         variety(l, 3);
@@ -331,9 +331,22 @@ final class Model {
      */
     static List<String> featuresCached(Room r, int mark, int hourOfDay, int src) { return featsCached(r, mark, hourOfDay, src).list; }
 
+    /** Round 22 (F7): what the cached features are made of, as Objects.hash gives it but without its array per live and sort. */
+    static int featsKey(Room r, int mark, int hourOfDay, int src) {
+        int k = 31 + java.util.Objects.hashCode(r.user);
+        k = 31 * k + java.util.Objects.hashCode(r.title);
+        k = 31 * k + java.util.Objects.hashCode(r.nick);
+        k = 31 * k + java.util.Objects.hashCode(band(r.viewers));
+        k = 31 * k + java.util.Objects.hashCode(r.tag);
+        k = 31 * k + mark;
+        k = 31 * k + r.gender;
+        k = 31 * k + src;
+        return 31 * k + (hourOfDay < 0 ? -1 : hourOfDay / 4);
+    }
+
     /** Round 16 (F8 b): the cached features with their weight slots (hashed once, not on every sort). */
     static Room.Feats featsCached(Room r, int mark, int hourOfDay, int src) {
-        int k = java.util.Objects.hash(r.user, r.title, r.nick, band(r.viewers), r.tag, mark, r.gender, src, hourOfDay < 0 ? -1 : hourOfDay / 4);
+        int k = featsKey(r, mark, hourOfDay, src);
         Room.Feats c = r.feats;
         if (c != null && c.key == k) return c;
         List<String> f = features(r, mark, hourOfDay, src);

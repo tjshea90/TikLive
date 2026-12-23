@@ -49,6 +49,10 @@ final class BrowseView extends LinearLayout {
         default void onSearch() { }
         /** Round 12 F21: the ★ pill (the saved favorites). */
         default void onFavorites() { }
+        /** Round 22 F2: a finger scroll came to rest at the end of the grid. */
+        default void onBottom() { }
+        /** Round 22 F2: the More lives button (Tj asks himself, unlike the automatic {@link #onMore}). */
+        default void onMoreTap() { onMore(); }
     }
 
     private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first (♂ hidden)"};
@@ -201,9 +205,12 @@ final class BrowseView extends LinearLayout {
 
         grid.setOnScrollListener(new AbsListView.OnScrollListener() {
             private int scrollState = SCROLL_STATE_IDLE, prefetchedTo = -1;
+            private boolean byFinger;
             @Override public void onScrollStateChanged(AbsListView v, int state) {
                 scrollState = state;
                 gridScrollState = state;
+                if (state == SCROLL_STATE_TOUCH_SCROLL) byFinger = true;
+                else if (state == SCROLL_STATE_IDLE && byFinger) { byFinger = false; if (nearBottom()) listener.onBottom(); }
                 if (state == SCROLL_STATE_IDLE) prefetchBelow(v.getFirstVisiblePosition() + v.getChildCount());
                 // Round 18 (F9): live stills only for cards the grid stopped on, never during a scroll or a fling.
                 if (state == SCROLL_STATE_IDLE) scheduleStills();
@@ -234,7 +241,7 @@ final class BrowseView extends LinearLayout {
         });
         filterBtn.setOnClickListener(v -> filterMenu());
         refreshBtn.setOnClickListener(v -> listener.onRefresh());
-        moreBtn.setOnClickListener(v -> { end = false; listener.onMore(); });
+        moreBtn.setOnClickListener(v -> { end = false; listener.onMoreTap(); });
         sortBtn.setOnClickListener(v -> orderMenu());
         settings.setOnClickListener(v -> listener.onSettings());
         close.setOnClickListener(v -> listener.onClose());
@@ -412,6 +419,11 @@ final class BrowseView extends LinearLayout {
         return total > 0 && visible > 0 && first + visible >= total - 12;
     }
 
+    /** Round 22 F2: the grid shows its end (or nothing at all): the place where a fresh look is wanted. */
+    boolean nearBottom() {
+        return shown.isEmpty() || nearEnd(grid.getFirstVisiblePosition(), grid.getChildCount(), shown.size());
+    }
+
     /** Shown again: pictures may load (the covers kept while a live played are still there). */
     void onShow() {
         if (covers == null) covers = new CoverLoader(getContext().getCacheDir()); else covers.resume();
@@ -540,6 +552,8 @@ final class BrowseView extends LinearLayout {
         int gw = grid.getWidth() > 0 ? grid.getWidth() : getResources().getDisplayMetrics().widthPixels;
         return Math.max(Ui.dp(getContext(), 130), gw / cols);
     }
+
+    int shownCount() { return shown.size(); }
 
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
@@ -775,15 +789,18 @@ final class BrowseView extends LinearLayout {
         }
     }
 
-    void addAll(List<Room> rooms) {
+    /** Adds a later page. True when Tj sees more by it (a full grid swaps its oldest lives for the new ones). */
+    boolean addAll(List<Room> rooms) {
         // New lives sort in among the old ones: keep the card at the top of the screen where it is, not its row number.
         int first = grid.getFirstVisiblePosition();
         // Round 16 (R9-12): the top card is kept from the trim at the very top of the grid too (first == 0).
         String topKey = first >= 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         int before = shown.size();
-        for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);    // a newer copy replaces the older (fresh stream addresses)
+        boolean fresh = false;
+        for (Room r : rooms) if (all.put(PlayerActivity.keyOf(r), r) == null) fresh = true;    // a newer copy replaces the older (fresh stream addresses)
         // Round 14 F22: an endless list stays bounded on the 2 GB tablet: past MAX_KEPT the oldest kept lives go first
         // (never the card at the top of the screen). About 2-3 MB at most.
+        boolean full = all.size() > MAX_KEPT;
         trimOldest(all, MAX_KEPT, topKey);
         String topic = prefs.browseTopic();
         topicScore.put(topic, Math.max(score(topic), scoreOf(all.values())));
@@ -792,6 +809,7 @@ final class BrowseView extends LinearLayout {
             emptyPages++;
             post(() -> { if (!loading && !end) listener.onMore(); });
         } else if (shown.size() > before) emptyPages = 0;
+        return shown.size() > before || full && fresh;
     }
 
     void setLoading(boolean on, String text) {

@@ -309,6 +309,8 @@ public final class PhoneLink {
             meta[10] = o.has("ph") ? Integer.toString(o.optInt("ph")) : "";
             meta[11] = o.optString("phWhy", "");
         }
+        // Round 22 (F1): where a fresh look's lives start in the phone's list ("" from an older phone, which knows no looks).
+        if (meta != null && meta.length >= 13) meta[12] = o.has("at") ? Integer.toString(o.optInt("at")) : "";
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         return parseRooms(o);
     }

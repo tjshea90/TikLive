@@ -148,8 +148,8 @@ public class Round14Test {
     // ---- F22-F28: endless Browse and learning
 
     @Test public void theDryLookComesAfter90Seconds() {
-        assertTrue(PlayerActivity.shouldLookAgain(false, true, true, false, 90_000L));
-        assertFalse(PlayerActivity.shouldLookAgain(false, true, true, false, 89_999L));
+        assertEquals(0, PlayerActivity.lookDelay(true, true, true, 0, 90_000L));
+        assertEquals(1, PlayerActivity.lookDelay(true, true, true, 0, 89_999L));
     }
 
     @Test public void anEndlessGridKeepsAtMostMaxKeptLivesButNeverTheTopCard() {

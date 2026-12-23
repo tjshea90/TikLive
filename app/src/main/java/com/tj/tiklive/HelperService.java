@@ -415,6 +415,10 @@ public final class HelperService extends Service {
                     // Round 14 F23: ram=1 (swiping on past a Browse pick): only what the phone holds, no page load, no harvest.
                     boolean ram = keep && from(u) > 0 && "1".equals(u.getQueryParameter("ram"));
                     if (ram) { fr = bridge.browseAllRam(from(u), count(u), sort); fresh = false; }
+                    // Round 22 (F1): look=1 at the end of the tablet's list: a fresh look that only adds ("at": where its lives start).
+                    boolean look = !ram && from(u) > 0 && "1".equals(u.getQueryParameter("look"));
+                    int[] at = {from(u)};
+                    if (look) fr = keep ? bridge.browseLook(from(u), count(u), 26000, sort, at) : bridge.feedLook(from(u), count(u), 20000, at);
                     if (fr == null) {
                         // Round 11: a quick ask that found too few kept lives means the tablet's grid is empty: the first
                         // page goes as soon as it is ready, without the "Top now" warm-up (about 20 s more); the harvest
@@ -424,7 +428,8 @@ public final class HelperService extends Service {
                         else fr = bridge.feed(from(u), count(u), 20000);
                     }
                     if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
-                    JSONObject fo = roomsJson(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q);
+                    JSONObject fo = roomsJson(fr, !fr.isEmpty() ? "" : look ? bridge.lookWhy() : bridge.whyEmpty(null, 0), "", q);
+                    if (look) fo.put("at", at[0]);
                     if (keep) {
                         // Round 12 F27: whether these are the account's LIVE feed (signed in) or TikTok's general one.
                         boolean signed = TikTokBridge.signedIn();
