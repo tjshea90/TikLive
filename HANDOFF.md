@@ -1,6 +1,33 @@
 # TikLive handoff (read this first)
 
-## ROUND 21 (speed profile built after all, 2026-12-22, RELEASED as v1.0.51) - resume here
+## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23) - resume here
+Order: AI Hub work order (approved in advance by Tj): build the wishes and the fix list, test, release.
+Started from `claude/integration-20261222` 490a179 (= v1.0.51 + HANDOFF commit = `main`). Work branch: `claude/tikhub-aihub-review-0ssgd9`.
+Release path: work branch -> `claude/integration-20261222` (fast-forward) -> `main` (fast-forward, push); CI tags and releases v1.0.<run number> (> 51).
+Build here: AI Hub MVN1 relay, `printf 'sdk.dir=/opt/android-sdk\n' > local.properties`, `./gradlew --no-daemon testReleaseUnitTest assembleRelease`.
+The bug behind W3: the automatic fresh look at the end of Browse "All" never ran: each /feed answer said "busy" (the ask itself starts the
+phone's search) and the tablet looked only when the phone was not busy.
+- [x] F1 phone: `/feed?...&look=1` (from > 0): add-only fresh look (TikTokBridge.browseLook / feedLook / lookAllowed / lookWhy); answer has "at".
+      No page load while unseen lives are held, or during a check, sign-in, 403/429 pause, or with a full list (4000).
+- [x] F2 tablet: PlayerActivity.lookDelay / lookAgainSoon / startLook / moreTapped; BrowseView.nearBottom, onBottom, onMoreTap. Every 90 s at
+      the end of All, three empty looks stop it until Tj scrolls there or taps More lives. Older phone: lookUnsupported (⟳ as before).
+- [x] F3 stills: a card without an address no longer blocks its creator for 10 min; browse.json keeps no "tf".
+- [x] F4 phone: webcast settings are copied from regional hosts too (TikTokBridge.isWebcastModel). If chat send gets worse on the US account, undo it.
+- [x] F5 stills cache freed when memory is critical (PlayerActivity.dropStills).
+- [x] F6 LiveThumbDecoder: source columns worked out once. F7 Model: no array per live and sort, no second hash. (Gain not measured.)
+- [x] F8 swiping past the last live: phone's list, then /related (once a minute), then a look, then live 1 with a toast (nextSwipeSource / swipeDry).
+- [x] F9 LIVE feed asks 5 ahead (was 3), and a delayed ask is dropped when the page already came (wantAhead).
+- [x] F10 Round22Test, Round22ScreenTest (a stand-in phone over HTTP that always says "busy"), README.
+**F1, F2, F4 and F8 are NOT TESTED ON A DEVICE and not against TikTok.** Unknown: how many new lives one look brings.
+Device check (update BOTH devices first): 1. Browse All, scroll to the end, wait: "Looking again for fresh lives…", then cards or a message.
+2. Tap one of the last cards and swipe past the end: no jump to the first live without the toast. 3. Send one chat message.
+4. After a long session read (⚙ Show log): tablet `dry feed: look gave N lives`, `swiping: fresh look gave`, `browse rebuilds: ...`, `live stills: ...`;
+phone `fresh look from`, `feed chains:`, `browse All: N replays`.
+W3 left for later, each needs that phone log first: signed feed repeats, rotating LIVE channels, refill from search, smaller "still looking"
+request, endless topics. MAX_KEPT (2000) stays until `browse rebuilds` shows under ~50 ms on the tablet.
+Tuning knobs: PlayerActivity.DRY_LOOK_MS (90 s), MAX_EMPTY_LOOKS (3), TAP_LOOK_MS (15 s), RELATED_SWIPE_MS (60 s).
+
+## ROUND 21 (speed profile built after all, 2026-12-22, RELEASED as v1.0.51) - older block
 Tj (16:12Z): "What are the risks of adding the speed profile to linkmeter and launcher And tiklive? If it is very low risk, build the best
 speed profile which works on install". So the small gain (round 20: nothing beyond noise on emulators) no longer decides, the risk does.
 Work branch: `claude/speed-profile-r21` from `claude/integration-20261222` (the newest line, = main + HANDOFF commits).

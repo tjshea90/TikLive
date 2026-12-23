@@ -78,7 +78,7 @@ public class Round22ScreenTest {
             if (first == null) return;
             for (String h = in.readLine(); h != null && !h.isEmpty(); h = in.readLine()) { /* headers */ }
             String path = first.split(" ")[1];
-            if (path.startsWith("/wait")) { Thread.sleep(20_000); return; }
+            if (path.startsWith("/wait") || path.startsWith("/hang")) { Thread.sleep(20_000); return; }
             if (path.startsWith("/feed?") || path.startsWith("/related")) asked.add(path);
             byte[] b = body(path).getBytes(StandardCharsets.UTF_8);
             c.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + b.length + "\r\nConnection: close\r\n\r\n")
@@ -100,11 +100,11 @@ public class Round22ScreenTest {
         return rooms("u", from, Math.min(feedLives, from + n)).put("busy", true).put("total", feedLives).toString();
     }
 
-    private static JSONObject rooms(String name, int from, int to) throws Exception {
+    private JSONObject rooms(String name, int from, int to) throws Exception {
         JSONArray a = new JSONArray();
         for (int i = from; i < to; i++) {
             a.put(new JSONObject().put("id", name.hashCode() % 1000 + 5000 + "" + i).put("user", name + i).put("status", 2).put("viewers", 1000 - i)
-                    .put("streams", new JSONArray().put(new JSONObject().put("q", "sd").put("flv", "").put("hls", "http://127.0.0.1:9/" + name + i + ".m3u8").put("codec", "h264"))));
+                    .put("streams", new JSONArray().put(new JSONObject().put("q", "sd").put("flv", "").put("hls", "http://127.0.0.1:" + phone.getLocalPort() + "/hang/" + name + i + ".m3u8").put("codec", "h264"))));
         }
         return new JSONObject().put("ok", true).put("rooms", a);
     }
@@ -206,9 +206,11 @@ public class Round22ScreenTest {
 
     private void swipe() throws Exception { call("userStep", new Class<?>[]{int.class}, 1); }
 
-    /** The last card of the grid is picked, and the ask ahead has been answered. */
+    /** The last card but one is picked and swiped past, and the ask ahead has been answered. */
     private void pickLast() throws Exception {
-        call("browsePick", new Class<?>[]{List.class, int.class}, grid().shownRooms(), 19);
+        call("browsePick", new Class<?>[]{List.class, int.class}, grid().shownRooms(), 18);
+        swipe();
+        assertEquals(19, num("pos"));
         until("the ask ahead", () -> flag("prefetchDry") && !flag("loadingMore"));
     }
 
@@ -243,7 +245,8 @@ public class Round22ScreenTest {
     @Test public void relatedLivesJoinTheSwipeListWithoutMovingItsPlace() throws Exception {
         relatedLives = 4;
         openGrid();
-        call("browsePick", new Class<?>[]{List.class, int.class}, grid().shownRooms(), 19);
+        call("browsePick", new Class<?>[]{List.class, int.class}, grid().shownRooms(), 18);
+        swipe();
         until("the related lives", () -> { try { return ((List<?>) get("list")).size() == 24; } catch (Exception e) { return false; } });
         assertEquals(20, num("swipeFrom"));
         assertEquals(0, looks());
@@ -298,6 +301,16 @@ public class Round22ScreenTest {
         return (Map<String, Room>) f.get(b);
     }
 
+    /** The phone's one page object lives as long as the process: each test starts with nothing handed out. */
+    private static TikTokBridge emptyBridge(Context app) throws Exception {
+        TikTokBridge b = TikTokBridge.get(app);
+        feedOf(b).clear();
+        Field f = TikTokBridge.class.getDeclaredField("snap");
+        f.setAccessible(true);
+        f.set(b, null);
+        return b;
+    }
+
     private static Room live(int i) {
         Room r = new Room();
         r.user = "p" + i; r.roomId = "70000" + i; r.status = 2; r.viewers = i; r.seenAt = SystemClock.elapsedRealtime();
@@ -307,9 +320,9 @@ public class Round22ScreenTest {
     private static List<String> users(List<Room> l) { List<String> o = new ArrayList<>(); for (Room r : l) o.add(r.user); return o; }
 
     @Test public void aLookOnThePhoneKeepsThePlacesAndSaysWhereItStarts() throws Exception {
-        TikTokBridge b = TikTokBridge.get(app);
+        TikTokBridge b = emptyBridge(app);
         Map<String, Room> feed = feedOf(b);
-        synchronized (feed) { feed.clear(); for (int i = 0; i < 5; i++) feed.put(live(i).key(), live(i)); }
+        synchronized (feed) { for (int i = 0; i < 5; i++) feed.put(live(i).key(), live(i)); }
         int[] at = new int[1];
         // Lives not handed out yet: at once, in the order asked for, and the page is not touched.
         String before = b.state();
@@ -337,9 +350,8 @@ public class Round22ScreenTest {
     }
 
     @Test public void aRefusedLookLoadsNothingAndSaysWhy() throws Exception {
-        TikTokBridge b = TikTokBridge.get(app);
+        TikTokBridge b = emptyBridge(app);
         Map<String, Room> feed = feedOf(b);
-        feed.clear();
         Room one = live(1);
         feed.put(one.key(), one);
         Field c = TikTokBridge.class.getDeclaredField("captcha");

@@ -36,7 +36,10 @@ type its address in the tablet's ⚙ Settings.
   what it learned on the tablet from your favorites and the lives you watched longest (their order, plus ✧ LIVE searches of
   the words it learned; cleared in ⚙). The top line of Browse always says which source it is using and why. For All the phone sorts everything it has kept, and the count says "found so far" because TikTok never
   gives a full list. Scrolling near the end loads more by itself; ⟳ reloads (lives found in the last 30 minutes stay),
-  **More lives** asks again. Tap one to watch it; swiping then goes through the grid in that order. The filter button
+  **More lives** asks again. At the very end of **All** the phone looks again for fresh lives by itself (every 90 seconds;
+  after three looks that found nothing it waits for a scroll or **More lives**), and new ones join at the bottom.
+  Tap one to watch it; swiping then goes through the grid in that order, then on with lives like the ones you watched
+  and a fresh look; when there is nothing new it says so and goes back to the first. The filter button
   opens a menu: hide ♂ / ♀ only / everyone / ♀ first (♂ hidden; the default for new installs; an install from before it
   keeps "Hide ♂"), **Mark all shown as ♀**, "count creators TikTok calls female as
   ♀", and 2 or 3 columns. Turn "Open on Browse" off in ⚙ to start on the feed.
