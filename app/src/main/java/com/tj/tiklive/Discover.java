@@ -216,6 +216,13 @@ final class Discover {
          */
         int zero;
         boolean replayOff;
+        /**
+         * Round 23 (Tj's log of 2026-12-24: TikTok's best channel, 86, answered none of the plain repeats, while calls signed by
+         * the page's own signer worked for the search and the lookups): a chain whose plain repeats are off is asked with signed
+         * calls instead; after {@link #SIGNED_BAD_STOP} of those that gave nothing readable the chain rests ({@code signedOff}).
+         */
+        int signedAsks, signedBad;
+        boolean signedOff;
         Chain(String ch, boolean ours) { this.ch = ch; this.ours = ours; }
 
         /** Round 16 (F16): a replay's status: 0 / -1 (no answer reached the page) count; any real answer starts again. */
@@ -248,17 +255,28 @@ final class Discover {
 
         void stop(String why) { stopped = true; stopWhy = why; }
 
+        /** Round 23: what a signed call of this chain gave: readable (an answer with TikTok's list in it) or not. */
+        void signedAnswer(boolean readable) {
+            signedAsks++;
+            if (readable) { signedBad = 0; return; }
+            if (++signedBad >= SIGNED_BAD_STOP) signedOff = true;
+        }
+
+        /** Round 23: may be asked at all: a plain repeat, or a signed call once those are off. */
+        boolean askable() { return !stopped && !(replayOff && signedOff) && hasMore && !template.isEmpty(); }
+
         /** Round 15 audit: still worth asking: not stopped, more to come, and not asked yet or its last answer brought new lives. */
-        boolean productive() { return !stopped && !replayOff && hasMore && !template.isEmpty() && (answers == 0 || (emptyRun == 0 && staleRun == 0)); }
+        boolean productive() { return !stopped && !(replayOff && signedOff) && hasMore && !template.isEmpty() && (answers == 0 || (emptyRun == 0 && staleRun == 0)); }
 
         String text() {
             return ch + (main ? " (the page's main)" : ours ? " (started by TikLive)" : " (the page's)") + ": " + asks + " asks, " + answers + " answers, " + rooms
                     + " rooms, " + added + " new" + (hasMore ? "" : ", no more") + (stopped ? ", stopped: " + stopWhy : "")
-                    + (replayOff ? ", replays off (" + CHAIN_ZERO_STOP + " with no answer)" : "");
+                    + (replayOff ? ", replays off (" + CHAIN_ZERO_STOP + " with no answer)" : "")
+                    + (signedAsks > 0 ? ", " + signedAsks + " signed" + (signedOff ? " (off: nothing readable)" : "") : "");
         }
     }
 
-    static final int CHAIN_EMPTY_STOP = 3, CHAIN_STALE_STOP = 4, CHAIN_REFUSED_STOP = 2, MAX_EXTRA_CHAINS = 3, CHAIN_ZERO_STOP = 3;
+    static final int CHAIN_EMPTY_STOP = 3, CHAIN_STALE_STOP = 4, CHAIN_REFUSED_STOP = 2, MAX_EXTRA_CHAINS = 3, CHAIN_ZERO_STOP = 3, SIGNED_BAD_STOP = 2;
     /** An extra chain is asked at most this often (the page's own chain keeps its own pace). */
     static final long CHAIN_GAP_MS = 6000;
     /** Channels the phone tries beside the page's own: 87 recommended, 42 following, 1111006 gaming, 86 suggested (UNPROVEN). */
@@ -291,6 +309,19 @@ final class Discover {
             sep = '&';
         }
         return had ? b.toString() : null;
+    }
+
+    /** TikTok's gaming channel: never the main chain (it would fill Browse with games). */
+    static final String GAMING = "1111006";
+
+    /**
+     * Round 23: whether the page's channel {@code c} takes over as the main chain (asked at every step) from {@code main}.
+     * The page's first channel became the main one, and in Tj's log of 2026-12-24 that was "following" (or one with no number),
+     * which answered 35 times with no live at all. A channel whose answers carry at least twice as many lives replaces it. Pure.
+     */
+    static boolean betterMain(Chain main, Chain c, int roomsIn) {
+        if (main == null || c == null || c == main || c.ours || c.stopped || GAMING.equals(c.ch) || roomsIn <= 0 || main.answers == 0) return false;
+        return roomsIn * (long) main.answers >= 2L * main.rooms;
     }
 
     /** The extra channels to start beside {@code have} (the ones known already), at most {@link #MAX_EXTRA_CHAINS} in all. Pure. */

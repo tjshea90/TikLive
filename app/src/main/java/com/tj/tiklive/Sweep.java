@@ -1,0 +1,402 @@
+package com.tj.tiklive;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Round 23 (Tj, 2026-12-24: "a search for the browse section which runs in the background automatically ... female names like
+ * Kayla, Lauren, etc. And female type topics like beautiful, fit check, etc. ... hundreds of searches to continually add more
+ * live streams"), phone: which words the background search asks TikTok's LIVE search next, and how fast.
+ *
+ * The words are first names of women who are adults now (names given mostly 1965-2000), topics adults go live about, and a few
+ * of Tj's own interests. Each word's results are remembered on the phone (a small file), so every visit goes on where the last
+ * one stopped: words that found lives come first, the rest take turns, words that found nothing rest for days.
+ *
+ * The pace: one search at a time, {@link #FAST_GAP_MS} apart for the first {@link #FAST_CALLS} of a run, then
+ * {@link #GAP_MS}. When TikTok shows a check or answers 403/429 the app's shared pause stops everything as before, and the
+ * next runs are slower ({@link #level}: doubled each time, one step back per quiet day). Nothing here avoids a check.
+ *
+ * Pure (no Android; clocks are passed in), unit-tested. Thread-safe: every method that touches the words is synchronized.
+ */
+final class Sweep {
+    static final String FILE = "sweep.tsv";
+
+    static final int NAME = 0, TOPIC = 1, INTEREST = 2;
+
+    // ---------------------------------------------------------------- the words
+
+    /**
+     * Women's first names given mostly between 1965 and 2000 in the US (Latina names too). Left out on purpose: names that
+     * became popular for children after 2000 (Madison, Harper, Skylar...) and names men have as often (Taylor, Jordan...).
+     */
+    static final String[] NAMES = {
+            "kayla", "lauren", "ashley", "jessica", "amanda", "brittany", "samantha", "stephanie", "nicole", "megan",
+            "courtney", "danielle", "amber", "rachel", "chelsea", "heather", "melissa", "tiffany", "vanessa", "crystal",
+            "kelsey", "kimberly", "michelle", "christina", "katie", "lindsey", "kristen", "monica", "natalie", "natasha",
+            "veronica", "bianca", "diana", "adriana", "gabriela", "alejandra", "karina", "marissa", "cassandra", "whitney",
+            "brandi", "candace", "keisha", "latoya", "ebony", "jasmine", "brianna", "destiny", "shelby", "sierra",
+            "alyssa", "rebecca", "sarah", "jennifer", "lisa", "angela", "erica", "tara", "tanya", "kristina",
+            "katrina", "kathryn", "erin", "holly", "april", "misty", "stacy", "tracy", "wendy", "denise",
+            "yolanda", "maribel", "maricela", "leticia", "claudia", "patricia", "sandra", "carolina", "paola", "yesenia",
+            "brenda", "cynthia", "lorena", "marisol", "rocio", "viviana", "liliana", "guadalupe", "rosa", "carmen",
+            "teresa", "allison", "caitlin", "kaitlyn", "molly", "bethany", "jenna", "jillian", "kara", "kendra",
+            "krista", "kristy", "krystal", "latasha", "leslie", "lindsay", "mallory", "maria", "marie", "melanie",
+            "meredith", "miranda", "nichole", "priscilla", "raven", "sabrina", "selena", "shannon", "sharon", "sheena",
+            "sonia", "susan", "tabitha", "tamara", "tasha", "tatiana", "theresa", "tina", "toni", "trisha",
+            "valerie", "victoria", "virginia", "yvette", "yvonne", "alicia", "alisha", "amy", "ana", "andrea",
+            "angelica", "anna", "annie", "ariel", "barbara", "becky", "beth", "bonnie", "brandy", "bridget",
+            "brittney", "carrie", "cassie", "catherine", "charlene", "christine", "cindy", "colleen", "cristina", "dana",
+            "dawn", "deanna", "debbie", "deja", "desiree", "diamond", "dominique", "elizabeth", "erika", "felicia",
+            "gina", "ginger", "gloria", "heidi", "imani", "irene", "ivette", "jackie", "jacqueline", "janelle",
+            "janet", "janice", "jeanette", "jenny", "jessie", "joanna", "julia", "julie", "kate", "kelly",
+            "kelli", "kiara", "kiersten", "kirsten", "krystle", "lacey", "lakeisha", "latisha", "laura", "linda",
+            "lori", "margaret", "marina", "martha", "mary", "mercedes", "mindy", "monique", "nadia", "nancy",
+            "nina", "pamela", "paula", "penny", "rachael", "ramona", "regina", "renee", "rhonda", "robin",
+            "roxanne", "ruth", "sasha", "shana", "shanice", "shauna", "sheila", "sherry", "simone", "stacey",
+            "stefanie", "sylvia", "tammy", "tonya", "alexandra", "ashlee", "ashleigh", "britney", "chelsey", "christy",
+            "connie", "donna", "ellen", "gretchen", "hillary", "jaclyn", "jazmin", "jodi", "jolene", "karen",
+            "kathleen", "kathy", "katelyn", "kassandra", "kelsie", "kim", "kristin", "lakisha", "larissa", "leanne",
+            "lena", "lucia", "mandy", "margarita", "marisa", "marlene", "mayra", "meagan", "meghan", "melinda",
+            "melody", "michele", "miriam", "nadine", "nikki", "norma", "raquel", "roxana", "sally", "shantel",
+            "shawna", "sherri", "sonya", "susana", "suzanne", "tameka", "tania", "tanisha", "tricia", "vicky",
+            "vivian", "xiomara", "araceli", "blanca", "celeste", "graciela", "iris", "magdalena", "mireya", "silvia",
+    };
+
+    /** What adults (women above all) go live about: Tj's own examples first. */
+    static final String[] TOPICS = {
+            "beautiful", "fit check", "just chatting", "outfit check", "women", "get ready with me", "grwm", "makeup", "come chat", "single mom",
+            "ladies", "ootd", "talk to me", "can't sleep", "late night chat", "hair and makeup", "nurse life", "mom life", "keep me company", "ladies night",
+            "makeup tutorial", "nails", "nail tech", "hairstylist", "braiding hair", "lash tech", "skincare routine", "beauty tips", "gorgeous", "queen",
+            "chatting", "ask me anything", "get to know me", "new friends", "bored come talk", "after work", "day off", "night shift", "work from home", "office life",
+            "storytime", "dating advice", "relationship advice", "divorced", "first date", "wine night", "coffee and chat", "morning coffee", "good morning",
+            "good night", "sunday reset", "clean with me", "cleaning motivation", "laundry day", "cook with me", "whats for dinner", "baking", "mukbang", "stay at home mom",
+            "wife life", "boss lady", "small business owner", "packing orders", "live sale", "thrift haul", "jewelry", "crochet", "candle making", "painting",
+            "tarot reading", "tarot", "astrology", "psychic", "crystals", "singing", "singer", "karaoke", "country music", "piano",
+            "violin", "salsa", "bachata", "line dancing", "yoga", "pilates", "workout", "gym motivation",
+            "weight loss journey", "running", "hiking", "beach day", "road trip", "vacation", "fashion", "fashion haul", "plus size fashion", "curvy fashion",
+            "modeling", "photoshoot", "gamer woman", "tattoo artist", "tattoos", "bartender", "waitress", "flight attendant", "esthetician",
+            "realtor", "farm life", "horses", "gardening", "plants", "book club", "reading", "asmr", "whisper", "relaxing",
+            "meditation", "motivation", "self care", "natural hair", "wig install", "curly hair", "blonde", "redhead", "brunette", "spanish chat",
+    };
+
+    /** Tj's own interests (Browse topics he uses): asked in turn with the rest. */
+    static final String[] INTERESTS = {"gta 6", "cats", "gta rp", "kittens", "gta 6 online", "cat live", "gta 6 gameplay", "rescue cats", "cat lady", "gta"};
+
+    /** Words that must never be searched (brief: adults only; nothing that points at minors or at school). */
+    private static final Pattern NOT_ADULT = Pattern.compile(
+            "\\b(teen\\w*|tween\\w*|preteen\\w*|minor|minors|under ?age\\w*|under ?18|kid|kids|kiddo\\w*|child\\w*|girl|girls|gurl\\w*|girlie\\w*|boy|boys|"
+                    + "young|younger|youth|little|lil|baby|babies|toddler\\w*|infant\\w*|daughter\\w*|son|niece\\w*|jr|junior|school\\w*|highschool\\w*|"
+                    + "student\\w*|classroom|homework|class of|grade|grader\\w*|freshman|sophomore|prom|homecoming|cheerleader\\w*|college|campus|dorm|"
+                    + "teacher\\w*|jailbait|lolita|loli|barely legal|1[0-7]|sweet sixteen|sixteen|seventeen)\\b", Pattern.CASE_INSENSITIVE);
+
+    /** Whether a word may be searched: only plain letters, digits and spaces, and nothing that points at minors or school. */
+    static boolean adult(String word) {
+        if (word == null) return false;
+        String w = word.trim().toLowerCase(Locale.ROOT);
+        return w.matches("[a-z0-9][a-z0-9' ]{1,29}") && !NOT_ADULT.matcher(w).find();
+    }
+
+    /** A live that says its host is under 18 or is about school: "15 y/o", "im 16", "17f", "high school", "8th grade", "teen". */
+    private static final Pattern MINOR_HINT = Pattern.compile(
+            "\\b(?:teen|teens|teenage\\w*|tween\\w*|preteen\\w*|under ?age\\w*|minors|middle ?school\\w*|high ?school\\w*|elementary school|"
+                    + "(?:[6-9]|1[0-2])th grade\\w*|freshman|sophomore|"
+                    + "(?:i'?m|i am|age|aged|turning|just turned) ?1[0-7](?![/0-9])|1[0-7]f|1[0-7] ?(?:yo|y/o)|1[0-7] ?(?:yrs?|years?) ?olds?)\\b",
+            Pattern.CASE_INSENSITIVE);
+
+    /** Whether a live's own words say it is a minor's: such a live is left out of what the background search adds. */
+    static boolean minorHint(String text) {
+        return text != null && !text.isEmpty() && MINOR_HINT.matcher(text).find();
+    }
+
+    private static final Set<String> NAME_SET = new HashSet<>(Arrays.asList(NAMES));
+    /** Searched, but not taken as a sign that a creator is a woman (words, places and names men have too). */
+    private static final Set<String> NOT_A_SIGN = new HashSet<>(Arrays.asList("april", "raven", "crystal", "diamond", "destiny", "sierra", "ginger", "misty",
+            "penny", "robin", "toni", "leslie", "dominique", "ariel", "jackie", "jessie", "dana", "tracy", "stacy", "stacey", "shannon", "sasha", "virginia",
+            "carmen", "mercedes", "dawn", "holly", "ebony", "shelby", "courtney", "guadalupe", "rosa", "ana", "kelly", "marina", "marie", "kendra", "andrea",
+            "simone", "imani", "mary", "ramona", "regina", "victoria", "selena", "kim", "melody", "iris", "blanca", "celeste", "deja", "karen", "sandra",
+            "lena", "lucia", "kara", "tara", "asia"));
+
+    /** Whether a creator's shown name or @name has, as a word of its own, a first name that is almost only women's. */
+    static boolean womansName(String nick, String user) { return hasName(nick) || hasName(user); }
+
+    /**
+     * Whether a live found by searching the woman's name {@code word} is by someone who carries it: as a word of their names,
+     * or, for names of five letters and more, inside them (@kaylarose22). Names that are also words or men's never count.
+     */
+    static boolean nameHint(String word, String nick, String user) {
+        if (word == null || !NAME_SET.contains(word) || NOT_A_SIGN.contains(word)) return false;
+        return carries(word, nick) || carries(word, user);
+    }
+
+    private static boolean carries(String name, String text) {
+        if (text == null || text.isEmpty()) return false;
+        String t = text.toLowerCase(Locale.ROOT);
+        if (name.length() >= 5) return t.contains(name);
+        Matcher m = LETTERS.matcher(t);
+        while (m.find()) if (m.group().equals(name)) return true;
+        return false;
+    }
+
+    private static final Pattern LETTERS = Pattern.compile("[a-z]+");
+
+    private static boolean hasName(String text) {
+        if (text == null || text.isEmpty()) return false;
+        Matcher m = LETTERS.matcher(text.toLowerCase(Locale.ROOT));
+        while (m.find()) {
+            String w = m.group();
+            if (w.length() >= 3 && NAME_SET.contains(w) && !NOT_A_SIGN.contains(w)) return true;
+        }
+        return false;
+    }
+
+    // ---------------------------------------------------------------- one word's memory
+
+    static final class Word {
+        final String text;
+        final int kind, order;
+        int asks;               // answers so far
+        int empty;              // answers in a row with no live at all
+        double fresh = -1;      // new lives an ask brings, newest answers weigh most (-1: never asked)
+        long at;                // wall clock of its last answer (0: never)
+        long handed;            // wall clock when it was last handed out (not saved)
+
+        Word(String text, int kind, int order) { this.text = text; this.kind = kind; this.order = order; }
+    }
+
+    /** A word that found lives before is asked again after this long (lives come and go; the phone keeps them 30 minutes). */
+    static final long GOOD_AGAIN_MS = 20 * 60_000L;
+    /** Any other word after this long. */
+    static final long AGAIN_MS = 60 * 60_000L;
+    /** A word whose last {@link #DEAD_EMPTY} answers had no live rests this long. */
+    static final int DEAD_EMPTY = 2;
+    static final long DEAD_MS = 5 * 24 * 3_600_000L;
+    static final long HANDED_MS = 10 * 60_000L;
+    /** New lives an ask must bring for a word to count as good. */
+    static final double GOOD = 3;
+    /** Good words asked first in a run, before the others get their turns. */
+    static final int GOOD_FIRST = 8;
+
+    private final LinkedHashMap<String, Word> words = new LinkedHashMap<>();
+    private int picked;                     // words handed out in this run
+    private boolean dirty;
+
+    Sweep() {
+        // One name, one topic, in turn; an interest after every twelfth: every part of the lists is reached early.
+        int n = 0, t = 0, k = 0, o = 0;
+        while (n < NAMES.length || t < TOPICS.length || k < INTERESTS.length) {
+            if (t < TOPICS.length) o = put(TOPICS[t++], TOPIC, o);
+            if (n < NAMES.length) o = put(NAMES[n++], NAME, o);
+            if (o % 12 < 2 && k < INTERESTS.length) o = put(INTERESTS[k++], INTEREST, o);
+            else if (n >= NAMES.length && t >= TOPICS.length && k < INTERESTS.length) o = put(INTERESTS[k++], INTEREST, o);
+        }
+    }
+
+    private int put(String w, int kind, int order) {
+        if (!adult(w) || words.containsKey(w)) return order;
+        words.put(w, new Word(w, kind, order));
+        return order + 1;
+    }
+
+    synchronized int size() { return words.size(); }
+    synchronized Word get(String w) { return words.get(w); }
+
+    /** A new run (Browse opened): the good words lead again. */
+    synchronized void newRun() { picked = 0; }
+
+    static boolean dead(Word w, long now) { return w.empty >= DEAD_EMPTY && now - w.at < DEAD_MS && now >= w.at; }
+
+    private static boolean due(Word w, long now) {
+        // Handed out a moment ago (its answer never came, or was empty like its neighbours'): the others go first.
+        if (now >= w.handed && now - w.handed < HANDED_MS) return false;
+        if (w.at == 0 || now < w.at) return true;                 // never asked, or the clock was set back
+        return !dead(w, now) && now - w.at >= (w.fresh >= GOOD ? GOOD_AGAIN_MS : AGAIN_MS);
+    }
+
+    /**
+     * The next word to search, or null when every word was asked lately. The first {@link #GOOD_FIRST} of a run are the words
+     * that found most new lives before; then one good word for every two of the others, which take turns: never asked ones in
+     * the list's order, then the one asked longest ago (so a visit goes on where the last one stopped).
+     */
+    synchronized String next(long now) {
+        Word good = null, turn = null;
+        for (Word w : words.values()) {
+            if (!due(w, now)) continue;
+            if (w.fresh >= GOOD) { if (good == null || w.fresh > good.fresh) good = w; }
+            else if (turn == null || before(w, turn)) turn = w;
+        }
+        boolean wantGood = picked < GOOD_FIRST || picked % 3 == 0;
+        Word w = wantGood ? (good != null ? good : turn) : (turn != null ? turn : good);
+        if (w == null) return null;
+        picked++;
+        w.handed = now;
+        return w.text;
+    }
+
+    private static boolean before(Word a, Word b) {
+        if (a.at != b.at) return a.at < b.at;                    // never asked (0) first, then the longest ago
+        return a.order < b.order;
+    }
+
+    /** What a search brought: {@code lives} in the answer, {@code fresh} of them new to the phone's list. */
+    synchronized void answered(String word, int lives, int fresh, long now) {
+        Word w = words.get(word);
+        if (w == null) return;
+        w.asks++;
+        w.at = now;
+        w.empty = lives > 0 ? 0 : w.empty + 1;
+        w.fresh = w.fresh < 0 ? fresh : 0.5 * w.fresh + 0.5 * fresh;
+        dirty = true;
+    }
+
+    /** The words that find most, for the log: "kayla 14, makeup 11". */
+    synchronized String bestText(int n) {
+        List<Word> l = new ArrayList<>();
+        for (Word w : words.values()) if (w.fresh > 0) l.add(w);
+        Collections.sort(l, (a, b) -> Double.compare(b.fresh, a.fresh));
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < l.size() && i < n; i++) b.append(i == 0 ? "" : ", ").append(l.get(i).text).append(' ').append(Math.round(l.get(i).fresh));
+        return b.toString();
+    }
+
+    /** "N words, A asked, D resting". */
+    synchronized String countText(long now) {
+        int asked = 0, rest = 0;
+        for (Word w : words.values()) { if (w.at > 0) asked++; if (dead(w, now)) rest++; }
+        return words.size() + " words, " + asked + " asked so far, " + rest + " resting (found nothing)";
+    }
+
+    // ---------------------------------------------------------------- the pace
+
+    static final long FAST_GAP_MS = 1500, GAP_MS = 2500, AHEAD_GAP_MS = 10_000, MAX_GAP_MS = 20_000;
+    static final int FAST_CALLS = 30;
+    /** TikTok's stops so far, 0-4: each doubles the gap. */
+    static final int MAX_LEVEL = 4;
+    static final long LEVEL_DOWN_MS = 24 * 3_600_000L;
+    private int level;
+    private long levelAt;                    // wall clock of the last change
+
+    /** Start-to-start gap before search number {@code calls} of a run, {@code ahead} lives waiting that the tablet has not seen. */
+    static long gap(int calls, int level, boolean ahead) {
+        long g = ahead ? AHEAD_GAP_MS : calls < FAST_CALLS && level == 0 ? FAST_GAP_MS : GAP_MS;
+        for (int i = 0; i < level; i++) g *= 2;
+        return Math.min(g, MAX_GAP_MS);
+    }
+
+    /** The slow-down steps now: one less for each quiet day since the last stop. */
+    synchronized int level(long now) {
+        while (level > 0 && now - levelAt >= LEVEL_DOWN_MS) { level--; levelAt += LEVEL_DOWN_MS; dirty = true; }
+        return level;
+    }
+
+    /** TikTok showed a check or answered 403/429 while the search ran: the next searches are slower. */
+    synchronized void refused(long now) {
+        level(now);
+        level = Math.min(MAX_LEVEL, level + 1);
+        levelAt = now;
+        dirty = true;
+    }
+
+    /** Lives the phone holds beyond what the tablet has: past this the search slows down (no use hurrying). */
+    static final int AHEAD = 800;
+    /** The search stops while the phone holds this many lives (the list's limit is 4000). */
+    static final int FULL = 3500;
+    /** Searches after the tablet's last sign of interest (Browse opened, a page asked, ⟳) before it rests. */
+    static final int PER_INTEREST = 250;
+
+    /**
+     * Why the search must stop now ("" = go on). {@code sinceInterest}: searches since the tablet last opened Browse or asked
+     * for a page. Pure.
+     */
+    static String stopWhy(int held, int sinceInterest, boolean signedIn, boolean signIn, boolean check, boolean paused) {
+        if (signIn) return "sign-in is open on the phone";
+        if (check) return "TikTok shows a check on the phone";
+        if (paused) return "TikTok asked the phone to slow down";
+        if (!signedIn) return "the phone is not signed in to TikTok";
+        if (held >= FULL) return "the phone holds " + held + " lives, enough for now";
+        if (sinceInterest >= PER_INTEREST) return PER_INTEREST + " searches since Browse was last used";
+        return "";
+    }
+
+    // ---------------------------------------------------------------- the file
+
+    synchronized boolean dirty() { return dirty; }
+
+    synchronized String save() {
+        StringBuilder b = new StringBuilder(words.size() * 32);
+        b.append("#\t").append(level).append('\t').append(levelAt).append('\n');
+        for (Word w : words.values()) {
+            if (w.at == 0) continue;
+            b.append(w.text).append('\t').append(w.asks).append('\t').append(w.empty).append('\t')
+                    .append(String.format(Locale.US, "%.2f", w.fresh)).append('\t').append(w.at).append('\n');
+        }
+        dirty = false;
+        return b.toString();
+    }
+
+    /** Reads what {@link #save} wrote; damaged lines, words no longer in the lists and times in the future are left out. */
+    synchronized void parse(String raw, long now) {
+        if (raw == null) return;
+        for (String line : raw.split("\n")) {
+            String[] f = line.split("\t", -1);
+            try {
+                if (f.length == 3 && "#".equals(f[0])) {
+                    level = Math.max(0, Math.min(MAX_LEVEL, Integer.parseInt(f[1])));
+                    levelAt = Math.min(now, Long.parseLong(f[2]));
+                    continue;
+                }
+                if (f.length != 5) continue;
+                Word w = words.get(f[0]);
+                if (w == null) continue;
+                int asks = Integer.parseInt(f[1]), empty = Integer.parseInt(f[2]);
+                double fresh = Double.parseDouble(f[3]);
+                long at = Long.parseLong(f[4]);
+                if (at <= 0 || at > now || Double.isNaN(fresh)) continue;
+                w.asks = Math.max(0, asks);
+                w.empty = Math.max(0, empty);
+                w.fresh = Math.max(0, Math.min(200, fresh));
+                w.at = at;
+            } catch (NumberFormatException ignored) { }
+        }
+        dirty = false;
+    }
+
+    // ---------------------------------------------------------------- one answer
+
+    /** What a live-search answer held. */
+    static final class Answer {
+        int code = -1;                       // TikTok's status_code (-1: none, or not JSON)
+        boolean json;
+        List<Room> rooms = new ArrayList<>();
+    }
+
+    /** Reads a search answer once (status code and rooms; {@link Discover#roomsOf} reads the same shapes). */
+    static Answer read(String text, int max) {
+        Answer a = new Answer();
+        if (text == null || text.isEmpty() || text.charAt(0) != '{') return a;
+        org.json.JSONObject j;
+        try { j = new org.json.JSONObject(text); } catch (Exception e) { return a; }
+        a.json = true;
+        a.code = j.has("status_code") ? j.optInt("status_code", -1) : j.optInt("statusCode", -1);
+        List<org.json.JSONObject> objs = new ArrayList<>();
+        Discover.roomsIn(j, 0, objs, max);
+        for (org.json.JSONObject o : objs) { Room r = Room.parseAny(o); if (r != null) a.rooms.add(r); }
+        return a;
+    }
+
+    /** What the search has done since the phone's helper started (hold the run's lock or call from its thread). */
+    static final class Tally {
+        int calls, lives, fresh, unanswered, bad;
+        long busyMs;
+
+        /** Searches a minute over the time the search really ran. */
+        double perMinute() { return busyMs < 1000 ? 0 : calls * 60_000.0 / busyMs; }
+    }
+}

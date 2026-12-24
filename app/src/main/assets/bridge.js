@@ -181,9 +181,12 @@
     return '';
   }
   // Requests the phone made itself (__tlApi): their answers go to Java once, as the reply, not again as page data.
+  // Round 23: known by their address without its signature values, which TikTok's own code on the page may add to it on the
+  // way (then one was taken for the page's own request: its address became the model for the next ones, its lives were read twice).
   var own = {};
+  function bare(u) { return String(u || '').replace(/([?&])(?:X-Bogus|X-Gnarly|_signature|msToken|a_bogus)=[^&#]*/g, '$1').replace(/([?&])&+/g, '$1').replace(/[?&]+$/, ''); }
   function sendData(kind, url, text) {
-    if (own[url]) { delete own[url]; return; }
+    if (own[bare(url)]) { delete own[bare(url)]; return; }
     if (!kind || typeof text !== 'string' || text.length > 3000000) return;
     try { B.data(kind, String(url), text); } catch (e) {}
   }
@@ -206,20 +209,22 @@
   if (origFetch) {
     window.fetch = function (input, init) {
       var url = (typeof input === 'string') ? input : (input && input.url) || '';
-      var mine = !!own[url];                              // one of the phone's own requests (__tlApi)
+      var mine = !!own[bare(url)];                        // one of the phone's own requests (__tlApi)
       if (!mine) started(url);
       var p = origFetch.apply(this, arguments);
       if (interesting(url)) {
         p.then(function (r) {
           try {
-            if (!mine) B.seen(String(url));                // review L2: never a model for the page's own requests
-            if (!mine) refusedCheck(url, r.status);       // the phone's own requests: Java reads their status
+            // The phone's own request: Java reads its status, its lives and its paging from the reply (review L2: never a model
+            // for the page's own requests; round 13b: its rooms never go into the list of the page that happens to be open;
+            // round 23: so the answer, up to 0.5 MB for a search, is not copied and read a second time here).
+            if (mine) { delete own[bare(url)]; return; }
+            B.seen(String(url));
+            refusedCheck(url, r.status);
             var dk = dataKind(url);
-            // Round 13b: the phone's own lookups (a live's details) answer the phone only: their rooms do not go into the
-            // list of the page that happens to be open (a topic, the LIVE feed).
-            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); if (!mine) harvest(t, url, r.status); else if (own[url] && !dk) delete own[url]; }, function () {});
+            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); harvest(t, url, r.status); }, function () {});
           } catch (e) {}
-        }, function () {});
+        }, function () { if (mine) delete own[bare(url)]; });
       }
       return p;
     };
@@ -675,7 +680,7 @@
         } catch (e) { how.push('sign-failed'); }
       }
       if (Object.keys(own).length > 50) own = {};     // a wrapper that changed the address: never kept for long
-      own[url] = 1;
+      own[bare(url)] = 1;
       var init = { method: method, credentials: 'include' };
       if (method === 'POST') {
         init.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
@@ -843,27 +848,33 @@
   };
 
   // A request made with the page's own XMLHttpRequest, so the page adds its usual parameters.
+  // Round 23 (Tj's log of 2026-12-24: every repeat failed as XMLHttpRequest and then worked with fetch): once that has
+  // happened on a page, its next repeats go with fetch at once, so each one asks TikTok once, not twice.
+  var getByFetch = false;
   window.__tlGet = function (id, url) {
+    // Round 16 (F16, Tj's log: every feed repeat answered status 0): once, the same address with fetch (no new signing,
+    // no new parameters). Its answer is harvested like the page's own; Java hears its status marked 'fetch' for the log.
+    // Never through the hooked fetch: a 403 there would start the phone's shared pause (second review M2).
+    function byFetch() {
+      if (!origFetch) { try { B.reply(id, 0, ''); } catch (e) {} return; }
+      try {
+        origFetch.call(window, url, {credentials: 'include'}).then(function (r) {
+          getByFetch = true;
+          r.text().then(function (t) {
+            try { B.seen(String(url)); var dk = dataKind(url); if (dk) sendData(dk, url, t); harvest(t, url, r.status); } catch (e) {}
+            try { B.reply(id, r.status, 'fetch'); } catch (e) {}
+          }, function () { try { B.reply(id, r.status, 'fetch'); } catch (e) {} });
+        }, function () { try { B.reply(id, 0, 'fetch'); } catch (e) {} });
+      } catch (e) { try { B.reply(id, 0, ''); } catch (e2) {} }
+    }
     try {
+      if (getByFetch) { byFetch(); return; }
       var x = new XMLHttpRequest();
       x.open('GET', url, true);
       x.withCredentials = true;
       x.__tlMine = 1;
       x.onload = function () { try { B.reply(id, x.status, ''); } catch (e) {} };
-      // Round 16 (F16, Tj's log: every feed repeat answered status 0): once, the same address with fetch (no new signing,
-      // no new parameters). Its answer is harvested like the page's own; Java hears its status marked 'fetch' for the log.
-      // Never through the hooked fetch: a 403 there would start the phone's shared pause (second review M2).
-      x.onerror = function () {
-        if (!origFetch) { try { B.reply(id, 0, ''); } catch (e) {} return; }
-        try {
-          origFetch.call(window, url, {credentials: 'include'}).then(function (r) {
-            r.text().then(function (t) {
-              try { B.seen(String(url)); var dk = dataKind(url); if (dk) sendData(dk, url, t); harvest(t, url, r.status); } catch (e) {}
-              try { B.reply(id, r.status, 'fetch'); } catch (e) {}
-            }, function () { try { B.reply(id, r.status, 'fetch'); } catch (e) {} });
-          }, function () { try { B.reply(id, 0, 'fetch'); } catch (e) {} });
-        } catch (e) { try { B.reply(id, 0, ''); } catch (e2) {} }
-      };
+      x.onerror = byFetch;
       x.send();
     } catch (e) { try { B.reply(id, -1, String(e)); } catch (e2) {} }
   };

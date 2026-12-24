@@ -378,6 +378,7 @@ public final class HelperService extends Service {
             String type = "application/json";
             boolean busyPage = bridge.manualBusy();
             String busyText = "The phone's TikTok page is open for sign-in. Tap Done on the phone, then try again.";
+            if (stopsSweep(path)) stopSweep("a live, a profile or a search was opened on the tablet");      // round 23
             switch (path) {
                 case "/ping": {
                     JSONObject o = new JSONObject().put("ok", true).put("app", "tiklive")
@@ -428,6 +429,7 @@ public final class HelperService extends Service {
                         else fr = bridge.feed(from(u), count(u), 20000);
                     }
                     if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
+                    if (keep && !ram) { sweepHas = from(u) + fr.size(); sweep(true); }          // round 23: and search meanwhile
                     JSONObject fo = roomsJson(fr, !fr.isEmpty() ? "" : look ? bridge.lookWhy() : bridge.whyEmpty(null, 0), "", q);
                     if (look) fo.put("at", at[0]);
                     if (keep) {
@@ -437,7 +439,8 @@ public final class HelperService extends Service {
                         // seconds at most; the LIVE page is open then, so no page load), so Browse can say whose feed this is.
                         if (signed && fresh && from(u) == 0) bridge.checkAccount(4000);
                         fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed)
-                                .put("acct", bridge.accountState()).put("account", bridge.accountName()).put("check", bridge.captcha());
+                                .put("acct", bridge.accountState()).put("account", bridge.accountName()).put("check", bridge.captcha())
+                                .put("sweep", sweeping).put("fc", bridge.fypByCalls());           // round 23
                         // Round 15 (S1 R2, N3): how well TikTok personalises this feed (the tablet's mode decides on it).
                         Object[] ph = bridge.health();
                         fo.put("ph", (int) ph[0]).put("phWhy", (String) ph[1]);
@@ -454,14 +457,25 @@ public final class HelperService extends Service {
                     body = fo.toString();
                     break;
                 }
-                case "/feedinfo":
+                case "/feedinfo": {
                     // The tablet still shows Browse "All" (it asks this only then): keep looking for another minute.
                     if (harvesting) harvestUntil = SystemClock.elapsedRealtime() + HARVEST_ASK_MS;
+                    // Round 23: go=1 (a tablet that knows the background search, its Browse in front): the search goes on, or starts
+                    // again after a live was watched; at: how many of the phone's lives the tablet has. An older tablet only
+                    // keeps a running one going.
+                    if ("1".equals(u.getQueryParameter("go")) && !stopped() && !busyPage) {
+                        sweepHas = num(u, "at", sweepHas);
+                        sweep("1".equals(u.getQueryParameter("open")));
+                    } else if (sweeping) sweepUntil = SystemClock.elapsedRealtime() + SWEEP_ASK_MS;
                     // Cheap: what the phone has found for Browse "All" and whether it is still looking (no page work).
                     // Round 12 F30: "more" says whether TikTok's feed still has more for this look (false: only ⟳ finds new ones).
-                    body = new JSONObject().put("ok", true).put("total", bridge.liveCount()).put("busy", harvesting)
-                            .put("more", bridge.feedHasMore()).toString();
+                    JSONObject fi = new JSONObject().put("ok", true).put("total", bridge.liveCount()).put("busy", harvesting)
+                            .put("more", bridge.feedHasMore()).put("sweep", sweeping).put("searches", bridge.sweepCalls())
+                            .put("word", sweeping ? bridge.sweepWord() : "").put("fc", bridge.fypByCalls());
+                    if (Topics.WOMEN.equals(u.getQueryParameter("t"))) fi.put("women", bridge.womenCount());
+                    body = fi.toString();
                     break;
+                }
                 case "/topic": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : topic(u); break;
                 case "/search": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : search(u); break;
                 case "/chat": body = stopped() ? err("the helper is stopping") : restingChat ? chatResting() : chat(u); break;
@@ -529,7 +543,7 @@ public final class HelperService extends Service {
                 case "/diag":
                     type = "text/plain";
                     // The newest 120 log lines only: the tablet shows its own log above, and the whole log is long.
-                    body = "state: " + bridge.state() + "\ncheck: " + bridge.captcha() + "\nfeed: " + bridge.feedSize()
+                    body = "TikLive " + versionName + " on the phone\nstate: " + bridge.state() + "\ncheck: " + bridge.captcha() + "\nfeed: " + bridge.feedSize()
                             + "\nsigned in: " + TikTokBridge.signedIn() + ", asleep: " + asleep
                             + "\nmemory: " + android.os.Debug.getPss() / 1024 + " MB, threads: " + Thread.activeCount()
                             + ", background allowed: " + batteryExempt()
@@ -697,8 +711,117 @@ public final class HelperService extends Service {
         }
     }
 
+    // ---------------------------------------------------------------- round 23: the background search while Browse is open
+
+    /** The search goes on this long after the tablet's last word that its Browse is open (it says so every 15 s). */
+    static final long SWEEP_ASK_MS = 60_000;
+    /** One that ended by itself (no page, no answers, every word done) is not started again for this long. */
+    static final long SWEEP_REST_MS = 3 * 60_000L;
+    /** Seconds the search waits for a TikTok page that is ready before it gives up. */
+    static final int SWEEP_WAITS = 45;
+    private volatile long sweepUntil;
+    private volatile boolean sweeping;
+    private volatile int sweepGen, sweepHas;         // sweepHas: how many of the phone's lives the tablet has
+    private volatile String sweepStopWhy = "";
+    private final AtomicInteger sweepSince = new AtomicInteger();     // searches since Browse was last used
+    private Thread sweepThread;                      // the running search (hold this)
+    private int sweepThreadGen;                      // the number it runs for (hold this)
+    private long sweepRestUntil;                     // hold this
+
+    /** Requests that mean Tj does something else now (a live, a profile, a search of his own): the phone works for that. Pure. */
+    static boolean stopsSweep(String path) {
+        switch (path == null ? "" : path) {
+            case "/room": case "/chat": case "/say": case "/watch": case "/chatprobe": case "/profile": case "/videos": case "/media":
+            case "/follow": case "/users": case "/search": case "/loginqr": return true;
+            default: return false;
+        }
+    }
+
+    /**
+     * Browse is open on the tablet: the phone asks TikTok's LIVE search for one word after another (Sweep) and adds what it
+     * finds to Browse "All", until Browse closes, a live or a profile opens, TikTok objects, or there is plenty.
+     * {@code interest}: Browse was opened or asked for a page just now (the search may run {@link Sweep#PER_INTEREST} more).
+     */
+    private void sweep(boolean interest) {
+        long now = SystemClock.elapsedRealtime();
+        sweepUntil = now + SWEEP_ASK_MS;
+        if (interest) sweepSince.set(0);
+        final TikTokBridge b = bridge;
+        if (asleep || briefWake || !b.sweepStop(sweepSince.get()).isEmpty()) return;
+        final Thread t;
+        synchronized (this) {
+            if (sweepThread != null && sweepThreadGen == sweepGen || now < sweepRestUntil) return;
+            sweeping = true;
+            sweepStopWhy = "";
+            final int gen = sweepGen;
+            t = new Thread(() -> sweepLoop(b, gen), "sweep");
+            sweepThread = t;
+            sweepThreadGen = gen;
+        }
+        t.start();
+    }
+
+    private void sweepLoop(TikTokBridge b, int gen) {
+        int calls = 0, waits = 0;
+        long ran = 0;
+        String why = "";
+        boolean rest = false;
+        try {
+            b.sweepStart();
+            while (true) {
+                long t0 = SystemClock.elapsedRealtime();
+                if (gen != sweepGen) break;
+                if (t0 > sweepUntil) { why = "Browse is closed on the tablet"; break; }
+                if (stopping || asleep || briefWake || running != this) { why = "the helper rests"; break; }
+                String st;
+                busyStart();
+                try { st = b.sweepStep(sweepSince.get(), waits); }
+                finally { busyEnd(!asleep); }
+                if ("wait".equals(st)) {
+                    if (++waits > SWEEP_WAITS) { why = "no TikTok page was ready"; rest = true; break; }
+                    Thread.sleep(1000);
+                    continue;
+                }
+                waits = 0;
+                if (!"ok".equals(st)) { why = st; rest = true; break; }
+                calls++;
+                sweepSince.incrementAndGet();
+                long gap = b.sweepGap(sweepHas);
+                Thread.sleep(Math.max(300, gap - (SystemClock.elapsedRealtime() - t0)));
+                ran += SystemClock.elapsedRealtime() - t0;
+            }
+        } catch (InterruptedException e) {
+            // stopSweep: its reason is kept there
+        } catch (Throwable e) {
+            why = String.valueOf(e);                 // never the helper's process
+            rest = true;
+        } finally {
+            if (why.isEmpty()) why = sweepStopWhy.isEmpty() ? "the helper rests" : sweepStopWhy;
+            synchronized (this) {
+                if (sweepThread == Thread.currentThread()) { sweeping = false; sweepThread = null; }
+                if (rest) sweepRestUntil = SystemClock.elapsedRealtime() + SWEEP_REST_MS;
+            }
+            Thread.interrupted();                    // the file below is written whole
+            try { b.sweepEnd(why, calls, ran); } catch (Throwable e) { Diag.log("background search: " + e); }
+        }
+    }
+
+    /** The background search ends now, not at its next word. */
+    private void stopSweep(String why) {
+        Thread t;
+        synchronized (this) {
+            t = sweepThread;
+            if (t == null) return;
+            sweepStopWhy = why;
+            sweepGen++;
+            sweeping = false;
+        }
+        t.interrupt();
+    }
+
     /** Round 11: the harvest ends now (the tablet left TikLive, or the helper rests or stops), not at its next ask. */
     private void stopHarvest() {
+        stopSweep("the tablet left TikLive");
         Thread t;
         synchronized (this) {
             harvestGen++;
@@ -1024,13 +1147,14 @@ public final class HelperService extends Service {
             for (Room x : r) { Room c = Room.fromJson(x.toJson()); c.pick = Room.PICK_BACKUP; c.seenAt = x.seenAt; marked.add(c); }
             r = marked;
         }
+        if (Topics.WOMEN.equals(t) && !stopped()) { sweepHas = Math.max(sweepHas, from + r.size()); sweep(true); }     // round 23
         String why = "";
         if (r.isEmpty()) {
             why = "live".equals(via) && !bridge.captcha() && !bridge.manualBusy() && !"taken".equals(bridge.lastWhy())
                     ? noMatchWhy(Topics.label(t), bridge.feedSize(), TikTokBridge.signedIn())
                     : bridge.whyEmpty(t, sources.size());
         }
-        return rooms(r, why, via, q);
+        return Topics.WOMEN.equals(t) ? roomsJson(r, why, via, q).put("sweep", sweeping).toString() : rooms(r, why, via, q);
     }
 
     /** Why a topic is empty after its searches and the LIVE feed both found nothing for it (pure, unit-tested). */
@@ -1444,7 +1568,8 @@ public final class HelperService extends Service {
             why = "The phone is not signed in to TikTok.";
         } else {
             bridge.checkAccount(5000);
-            l = Reco.accountUsable(bridge.accountState()) ? bridge.forYouLives(32000, "1".equals(u.getQueryParameter("force"))) : new ArrayList<>();
+            l = Reco.accountUsable(bridge.accountState())
+                    ? bridge.forYouLives(32000, "1".equals(u.getQueryParameter("force")), "1".equals(u.getQueryParameter("calls"))) : new ArrayList<>();
             why = l.isEmpty() ? (Reco.EXPIRED.equals(bridge.accountState()) ? "The phone's TikTok sign-in has expired." : bridge.fypWhy()) : "";
         }
         JSONObject o = roomsJson(TikTokBridge.sub(l, from(u), count(u)), from(u) == 0 ? why : "", "fyp", q);

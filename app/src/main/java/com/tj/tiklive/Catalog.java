@@ -55,12 +55,19 @@ final class Catalog {
     }
 
     /** A live seen now ({@code how}: this hour of the week). One sighting per creator per clock hour counts. */
-    synchronized void see(Room r, long wall, int how) {
+    synchronized void see(Room r, long wall, int how) { see(r, wall, how, true); }
+
+    /**
+     * Round 23: {@code add} false only updates creators already known: the background search passes thousands of strangers a
+     * day, and each one added would push a creator Tj really meets out of the {@link #MAX} kept.
+     */
+    synchronized void see(Room r, long wall, int how, boolean add) {
         if (r == null || r.user.isEmpty() || !r.isLive()) return;
         String u = r.user.toLowerCase(Locale.ROOT);
         if (!HANDLE.matcher(u).matches()) return;            // audit: compiled once (it was compiled per room)
         Entry e = map.get(u);
         if (e == null) {
+            if (!add) return;
             e = new Entry(u);
             map.put(u, e);
             while (map.size() > MAX) map.remove(map.keySet().iterator().next());
