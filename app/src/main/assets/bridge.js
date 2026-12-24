@@ -752,7 +752,7 @@
     try { checkCap(); } catch (e) {}
     var how = [];
     var chat = dataKind(url) === 'chat-send';
-    if (chat) ownChat++;
+    if (chat) { ownChat++; setTimeout(function () { if (chat) { chat = false; ownChat--; } }, 10000); }   // one that is never answered (Java waits 9 s)
     function reply(code, text) { if (chat) { chat = false; ownChat--; } try { B.apiReply(String(id), code, String(text || '').slice(0, 3000000), how.join(' ')); } catch (e) {} }
     try {
       if (url.indexOf('msToken=') < 0) {

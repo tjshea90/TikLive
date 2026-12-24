@@ -194,9 +194,9 @@ final class CheckServer {
                 if (!CheckWire.LOADING.equals(said)) { said = CheckWire.LOADING; say(said); }
             } else {
                 bareAt = loadAt = -1;
-                if (readyAt < 0) readyAt = t;
+                if (!s.ready) readyAt = -1; else if (readyAt < 0) readyAt = t;
                 if (goneAt < 0) goneAt = t;
-                if (seen ? t - goneAt > (s.ready ? GONE_MS : GONE_LOADING_MS) : t - readyAt > SHOW_MS) {
+                if (seen ? (s.ready ? t - readyAt > GONE_MS : t - goneAt > GONE_LOADING_MS) : t - readyAt > SHOW_MS) {
                     bridge.checkPassed();
                     return CheckWire.GONE;
                 }

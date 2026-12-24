@@ -1,6 +1,6 @@
 # TikLive handoff (read this first)
 
-## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, IN PROGRESS) - own block, resume here for these two jobs
+## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, BUILT, being released) - own block, resume here for these two jobs
 Order: Tj, 2026-12-24 (Claude Duet), "Yes, do both" to: (1) make chat sent from the tablet reach the live's chat; (2) when TikTok shows a check on the
 phone's page, show it on the tablet so Tj solves it there by hand.
 Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round24-chat-checks-57wzvu`. Round 23 (Browse, feeds, searches) is built by another
@@ -21,14 +21,23 @@ Plan ([x] = built and pushed):
 - [x] K1 phone: `/wait?ck=N` answers `chk` (number of the check, 0 none) at once when it changes; `/check` (key + lock): CheckServer + CheckWire,
       TikTokBridge.checkBegin/checkShot/checkTouch/checkPassed/checkEnd; bridge.js `__tlCheckBox`. The page is kept while it is open (load() refuses).
 - [x] K2 tablet: PlayerActivity.showCheckBar/openCheck/checkClosed, CheckScreen (own socket, one picture in flight), PhoneLink.openCheck.
-- [ ] L1 emulator lab: branch `claude/tiklive-r24-lab` (NEVER merged), `.github/workflows/r24-lab.yml` + `lab/r24.py`, made-up pages in LabPages.java, no network.
+- [x] L1 emulator lab: branch `claude/tiklive-r24-lab` (NEVER merged), `.github/workflows/r24-lab.yml` + `lab/r24.py`, made-up pages in LabPages.java, no
+      network. Android 15 and 16 (Actions run 51670975538): every chat case; checks with pointer and touch events, on a scrolled page, with the screen off,
+      two puzzles in a row, a page opened again (slow too), an emptied box left behind, a password beside the check (never pictured); the tablet's own
+      notice and screen; the phone's own way; a page that was on the phone's screen before. About 19 pictures during a drag of 1.2 s, 7-17 KB each.
 - [x] R1 independent review: no way to post twice, no false "sent"; its findings are fixed: a page that was once on the phone's screen is made anew
       (`webShown` / `freshWeb`: Android's browser draws nothing new in it once it is hidden again), "gone" only once the check's page is all there, never
       the page around a check, hidden or old toasts are not read as TikTok's answer, names only in the log.
-- [x] README. [ ] release. Round 23 is not on `main` yet: whoever is second merges (conflicts: HANDOFF, bridge.js, HelperService, TikTokBridge).
+- [x] README. [x] joined with round 23 (HANDOFF, bridge.js: `own` by its bare address plus `ownChat`, HelperService, TikTokBridge.apiCall). [ ] release.
 Tests: Round24Test (plain), Round24ScreenTest (Robolectric, a stand-in phone). A quick local check without the Android SDK: javac against
 Robolectric's android-all.jar and small stand-ins for media3/webkit, then JUnit for the tests without Robolectric (about 6 s); the rest runs on GitHub.
-NEXT: read the lab's result (Actions, "r24-lab"), fix what it finds, then release (fetch `main` first; merge it if it moved).
+**NOTHING WAS TRIED ON A DEVICE OR AGAINST TIKTOK in this round.** That the old rule typed into the frame is certain from the code and from public
+descriptions of TikTok's page; that TikTok's box takes a message this way is only known from made-up pages.
+Device check for Tj (update BOTH devices): 1. Send one chat message on a live. 2. When "TikTok wants a check" shows, tap Solve it here and solve it.
+3. If a message does not arrive: ⚙ Show log and send it. The lines that decide: phone `chat send: page ...`, `chat send: the page asks ...`,
+`chat send (the page's chat box): ...`, `chat send route: ...`, `chat send: ... seen` / `not seen`; tablet `the check on this tablet: ...`.
+Follow on a favorite (empty http 200, then a check, @carafoxygirl 15:01:56): not touched; TikTok probably wanted the check for it, so solve it, then Follow again.
+NEXT: release (fetch `main` first, merge it if it moved), then Tj's device check. Nothing else is open.
 
 ## ROUND 23 (many more lives of women in Browse: background searches, 2026-12-24, BUILT, being released) - resume here
 Order: Tj, 2026-12-24 (Claude Duet): "find more ways to make it like the real tiktok live and use my account as much as possible because it still
