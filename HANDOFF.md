@@ -1,6 +1,6 @@
 # TikLive handoff (read this first)
 
-## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, BUILT, being released) - own block, resume here for these two jobs
+## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, RELEASED as v1.0.61 together with round 23) - resume here
 Order: Tj, 2026-12-24 (Claude Duet), "Yes, do both" to: (1) make chat sent from the tablet reach the live's chat; (2) when TikTok shows a check on the
 phone's page, show it on the tablet so Tj solves it there by hand.
 Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round24-chat-checks-57wzvu`. Round 23 (Browse, feeds, searches) is built by another
@@ -32,7 +32,8 @@ Plan ([x] = built and pushed):
       the page around a check, hidden or old toasts are not read as TikTok's answer, names only in the log.
 - [x] R2 second review (the fixes and the join): two fixes: `ownChat` gives up after 10 s (a request of the phone's own that is never answered would have
       hidden the page's next one, and one press could have posted twice); "gone" only after 1.5 s of the finished page. Joint fix a70018a taken in.
-- [x] README. [x] joined with round 23 (HANDOFF, bridge.js: `own` by its bare address plus `ownChat`, HelperService, TikTokBridge.apiCall). [ ] release.
+- [x] README. [x] joined with round 23 (HANDOFF, bridge.js: `own` by its bare address plus `ownChat`, HelperService, TikTokBridge.apiCall).
+- [x] RELEASED: v1.0.61 (tag on 0f07ee7, Actions run 51674982521); it holds rounds 23 and 24.
 Tests: Round24Test (plain), Round24ScreenTest (Robolectric, a stand-in phone). A quick local check without the Android SDK: javac against
 Robolectric's android-all.jar and small stand-ins for media3/webkit, then JUnit for the tests without Robolectric (about 6 s); the rest runs on GitHub.
 **NOTHING WAS TRIED ON A DEVICE OR AGAINST TIKTOK in this round.** That the old rule typed into the frame is certain from the code and from public
@@ -43,9 +44,9 @@ Device check for Tj (update BOTH devices): 1. Send one chat message on a live. 2
 Follow on a favorite (empty http 200, then a check, @carafoxygirl 15:01:56): not touched; TikTok probably wanted the check for it, so solve it, then Follow again.
 Where the two rounds meet (round 23's thread): after a check solved on the tablet the background search goes on at once, at its slower step
 (PlayerActivity.checkClosed -> searchAgain; HelperService.sweepRests: no extra 3 minutes after a check, the pause itself holds it).
-NEXT: release (fetch `main` first, merge it if it moved), then Tj's device check. Nothing else is open.
+NEXT: Tj updates BOTH devices and does the device check, and sends the logs if something fails. Nothing else is open.
 
-## ROUND 23 (many more lives of women in Browse: background searches, 2026-12-24, BUILT, being released) - resume here
+## ROUND 23 (many more lives of women in Browse: background searches, 2026-12-24, RELEASED as v1.0.61 together with round 24)
 Order: Tj, 2026-12-24 (Claude Duet): "find more ways to make it like the real tiktok live and use my account as much as possible because it still
 doesn't find many live streams ... a search for the browse section which runs in the background automatically when I go to the browse tab which
 searches for female names like Kayla, Lauren, etc. And female type topics like beautiful, fit check, etc. ... search female names and topics really
