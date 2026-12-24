@@ -3700,7 +3700,9 @@ public final class PlayerActivity extends Activity {
             return;
         }
         toast(posted ? "The check is gone. Look at the chat first: TikTok may send your message by itself now." : "The check is gone. TikLive goes on.");
-        if (browseOpen && browse != null && browse.isEmpty() && !browseLoading) loadBrowse(true);
+        if (!browseOpen || browse == null) return;
+        if (browse.isEmpty() && !browseLoading) loadBrowse(true);
+        else searchAgain();                          // the phone's background search, which the check had stopped
     }
 
     private void playShared(Room r) {
