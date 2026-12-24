@@ -28,7 +28,6 @@ final class TikTokWeb {
     private TikTokWeb() {}
 
     static final String WEB = "https://www.tiktok.com";
-    static final String WEBCAST = "https://webcast.tiktok.com/webcast";
 
     // ---------------------------------------------------------------- what the phone hands the tablet
 
@@ -410,9 +409,23 @@ final class TikTokWeb {
                 "from_pre", "0", "type", "1", "user_id", userId, "sec_user_id", secUid);
     }
 
-    /** A chat message, as TikTok-Live-Connector v1 sent it: POST webcast/room/chat/ with room_id and content. */
-    static String chatUrl(Map<String, String> common, String roomId, String text) {
-        return build(WEBCAST + "/room/chat/", common, "room_id", roomId, "content", text);
+    /**
+     * A chat message as TikTok's own live page asks for it (round 24; public projects that watched the page, December 2026):
+     * POST webcast/room/chat/ on {@code host} (the webcast host the page itself uses: webcast.us.tiktok.com for a US account),
+     * the message in the address and again in a JSON body ({@link #chatBody}). {@code now}: System.currentTimeMillis().
+     */
+    static String chatUrl(String host, Map<String, String> common, String roomId, String text, long now) {
+        String h = host == null || host.isEmpty() ? "https://webcast.tiktok.com" : host;
+        return build(h + "/webcast/room/chat/", common, "room_id", roomId, "content", text, "emotes_with_index", "", "input_type", "0",
+                "client_start_timestamp_millisecond", Long.toString(now));
+    }
+
+    /** The JSON body that goes with {@link #chatUrl}. */
+    static String chatBody(String roomId, String text, long now) {
+        try {
+            return new JSONObject().put("room_id", roomId).put("content", text).put("emotes_with_index", "").put("input_type", 0)
+                    .put("client_start_timestamp_millisecond", now).toString();
+        } catch (Exception e) { return "{}"; }
     }
 
     // ---------------------------------------------------------------- reading what TikTok said
@@ -462,25 +475,79 @@ final class TikTokWeb {
     }
 
     /**
-     * Whether a chat answer proves the request never reached TikTok's chat (an empty answer, an HTML or error page, a
-     * refusal below 500), so the page's own chat box may be tried next without posting the message twice. A status that
-     * is not 0 is TikTok refusing the message itself (muted, slow mode, followers only...): the chat box would be
-     * refused too, so that is reported, not tried again. "unknown" (no answer, a 5xx, an answer with no status) never
-     * counts: it may have been posted. Pure.
+     * Whether a chat result means the message may be in the live now (then the same text is never sent again at once). Round
+     * 24: also "went" (the page's box emptied, TikTok's answer was not seen), "no-word" (TikTok answered the page's own
+     * request with nothing) and "check-after" (TikTok showed a check once the message was on its way).
      */
-    static boolean chatNotPosted(String result) {
-        if (result == null) return false;
-        if (result.startsWith("http:")) {
-            int c;
-            try { c = Integer.parseInt(result.substring(5).trim()); } catch (NumberFormatException e) { return false; }
-            return c > 0 && c < 500;
-        }
-        return result.equals("empty") || result.equals("bad-answer");
+    static boolean chatMayHavePosted(String result) {
+        return "sent".equals(result) || "unknown".equals(result) || "went".equals(result) || "no-word".equals(result) || "check-after".equals(result);
     }
 
-    /** Whether a chat result means the message may be in the live now (then the same text is never sent again at once). */
-    static boolean chatMayHavePosted(String result) {
-        return "sent".equals(result) || "unknown".equals(result);
+    /**
+     * Round 24: whether the page's chat box positively sent nothing, so the phone may ask TikTok itself, once: there was no box
+     * to type in, or after every way the box still held the words and nothing was seen on its way ("typed"). When TikTok said
+     * something beside the box ("typed:words", for example too fast) that is its answer, and nothing more is tried. Pure.
+     */
+    static boolean boxSentNothing(String result) {
+        return result == null || "typed".equals(result) || "no-box".equals(result) || result.startsWith("box-off");
+    }
+
+    /**
+     * Round 24: the result once the page is known to show TikTok's check ({@code check}): "check" when nothing was posted,
+     * "check-after" when the message was on its way (TikTok's page may send it by itself once the check is passed). A message
+     * TikTok took ("sent"), and a clear refusal of the message itself, stay as they are. Pure, unit-tested.
+     */
+    static String withCheck(String result, boolean check) {
+        if (!check || result == null || "sent".equals(result) || result.startsWith("rejected:") || "not-signed-in".equals(result)) return result;
+        return chatMayHavePosted(result) ? "check-after" : "check";
+    }
+
+    /**
+     * Round 24: the page's own chat request in words for the log: where it went, the names of its address parameters, body
+     * fields and headers (never a value). {@code shape}: bridge.js shapeOf. Pure, unit-tested.
+     */
+    static String chatShape(String url, String shape) {
+        StringBuilder b = new StringBuilder();
+        String u = url == null ? "" : url;
+        int q = u.indexOf('?');
+        b.append(q < 0 ? u : u.substring(0, q));
+        if (q >= 0) {
+            b.append(" address:");
+            String query = u.substring(q + 1);
+            int n = 0;
+            for (String part : query.split("&")) {
+                int e = part.indexOf('=');
+                String k = e < 0 ? part : part.substring(0, e);
+                if (!k.isEmpty() && k.length() <= 50 && n++ < 60) b.append(' ').append(k);
+            }
+        }
+        try {
+            JSONObject o = new JSONObject(shape == null || shape.isEmpty() ? "{}" : shape);
+            b.append("; ").append(o.optString("via")).append(' ').append(o.optString("m")).append(", ").append(o.optString("kind")).append(" body:");
+            JSONArray k = o.optJSONArray("keys"), h = o.optJSONArray("heads");
+            for (int i = 0; k != null && i < k.length(); i++) b.append(' ').append(k.optString(i));
+            if (h != null && h.length() > 0) { b.append("; headers:"); for (int i = 0; i < h.length(); i++) b.append(' ').append(h.optString(i)); }
+        } catch (Exception ignored) { }
+        return b.length() > 1200 ? b.substring(0, 1200) : b.toString();
+    }
+
+    /** Round 24: a chat answer for the log: TikTok's code, its words and the names of what it sent, never a value beside them. */
+    static String chatAnswerText(int http, String body) {
+        String b = body == null ? "" : body.trim();
+        StringBuilder s = new StringBuilder("http ").append(http);
+        if (b.isEmpty()) return s.append(", empty").toString();
+        JSONObject o;
+        try { o = new JSONObject(b); } catch (Exception e) { return s.append(", ").append(b.length()).append(" characters, not JSON").toString(); }
+        int c = statusCode(o);
+        String w = tiktokWords(o);
+        s.append(c == Integer.MIN_VALUE ? ", no status_code" : ", status_code " + c).append(w.isEmpty() ? "" : " (" + w + ")");
+        JSONObject d = o.optJSONObject("data");
+        if (d != null) {
+            s.append(", data:");
+            int n = 0;
+            for (java.util.Iterator<String> it = d.keys(); it.hasNext() && n++ < 20; ) s.append(' ').append(it.next());
+        }
+        return s.toString();
     }
 
     /** A follow request's answer: "following" / "not-following" / "requested" / "not-signed-in" / "rejected:CODE:words" / ... */

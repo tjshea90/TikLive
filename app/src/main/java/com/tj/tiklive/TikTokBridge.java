@@ -388,7 +388,7 @@ public final class TikTokBridge {
             }
         });
         // A real size, so the page lays out its feed as on a desktop screen.
-        web.layout(0, 0, 1280, 900);
+        web.layout(0, 0, PAGE_W, PAGE_H);
         web.onResume();
         web.resumeTimers();
     }
@@ -530,7 +530,15 @@ public final class TikTokBridge {
         ViewGroup old = (ViewGroup) web.getParent();
         if (old != null) old.removeView(web);
         web.getSettings().setBlockNetworkImage(true);    // hidden again: no pictures, as before
-        web.layout(0, 0, 1280, 900);
+        web.layout(0, 0, PAGE_W, PAGE_H);
+    }
+
+    /** The hidden page's size in the phone's own pixels. */
+    static final int PAGE_W = 1280, PAGE_H = 900;
+
+    /** Round 24: another size for the hidden page (never while it is on the phone's screen, which sizes it). */
+    private void layoutPage(int w, int h) {
+        runOnMain(() -> { if (web != null && web.getParent() == null && (web.getWidth() != w || web.getHeight() != h)) web.layout(0, 0, w, h); });
     }
 
     private void load(String kind, String url) {
@@ -1926,6 +1934,7 @@ public final class TikTokBridge {
     // answers and of the requests that started, so a step knows whether one came after it.
     private String chatSendAnswer, followAnswer;
     private int chatSendSeq, chatStartSeq, followSeq, followStartSeq;
+    private int chatSendHttp = 200;                     // round 24: the HTTP status of the page's own chat request's last answer
     private volatile boolean lastSendSeen;
     // Answers to the phone's own asks of bridge.js (B.answer), by each ask's random id. Only asks still waiting are
     // kept (marked PENDING), so an answer to an earlier ask is never read as a later one's (review L6).
@@ -2027,7 +2036,11 @@ public final class TikTokBridge {
                 synchronized (lock) { followStartSeq++; lock.notifyAll(); }
                 return;
             case "chat-start":
-                synchronized (lock) { chatStartSeq++; lock.notifyAll(); }
+                synchronized (lock) { chatStartSeq++; chatSendHttp = 200; lock.notifyAll(); }
+                Diag.log("chat send: the page asks " + TikTokWeb.chatShape(absolute(url), text));      // round 24: names only
+                return;
+            case "chat-http":                             // round 24: comes just before its answer ("chat-send")
+                synchronized (lock) { chatSendHttp = parseInt(text); }
                 return;
             case "chat-send":
                 synchronized (lock) { chatSendAnswer = text.length() > 4000 ? text.substring(0, 4000) : text; chatSendSeq++; lock.notifyAll(); }
@@ -2584,19 +2597,21 @@ public final class TikTokBridge {
 
     /**
      * Sends one chat message to this creator's live (the owner's one press on the tablet; never posted twice). The page
-     * must already be on their live ({@link #liveReady}). First TikTok's own chat request (webcast/room/chat, made in the
-     * page so the page's code signs it; it names the room, so it can only reach this live), whose answer says exactly
-     * why when TikTok refuses. Only when that request provably never reached TikTok's chat is the page's chat box used:
-     * the text is typed there, then a real Enter key, then a real tap on its send button, then the page's own events.
-     * Each next way only while the box positively still holds the text and the message has not shown in the chat, and
-     * every step only while the page is still this creator's live that the send started on (M1).
+     * must already be on their live ({@link #liveReady}). Round 24: the page's own chat box comes first: the text is typed
+     * there, then a real Enter key, then a real tap on its send button, then one click from script. TikTok's own code then
+     * makes the request, on the host and with the fields and the signature TikTok expects, and its answer is read. Each next
+     * way only while the box positively still holds the text and the message has not shown in the chat, and every step only
+     * while the page is still this creator's live that the send started on (M1). Only when the box positively sent nothing
+     * ({@link TikTokWeb#boxSentNothing}) does the phone ask TikTok itself, once, as TikTok's page would.
      * {@code nonce}: the press's id ("" from an older tablet). {@code deadline}: when the tablet stops waiting
      * (elapsedRealtime): steps that cannot finish by then are not started (L5).
-     * Answers "sent", "not-signed-in", "rejected:CODE:words", "typed[:words]", "no-box", "empty" / "bad-answer" /
-     * "http:N" (TikTok refused the request and the box was not tried), "page-moved" (the page moved on before anything
-     * that could send went), "slow" (stopped before the box: nothing went), "busy-sending" (another message is still on
-     * its way), "repeat:RESULT" (the same words a moment ago: not sent again), "unknown" (it may have gone: check the
-     * chat before sending again).
+     * Answers "sent" (only when TikTok said so, or the message came back in the live's chat), "went" (the page took it: its
+     * box emptied, but TikTok's answer was not seen), "no-word" (TikTok answered the page's request with nothing), "unknown"
+     * (it may have gone), "check" / "check-after" (TikTok shows a check: nothing posted / it was on its way), "not-signed-in",
+     * "rejected:CODE:words", "typed[:words]", "no-box", "box-off[:words]" (the box is there but closed for this account),
+     * "empty" / "bad-answer" / "http:N" (TikTok refused the phone's request), "page-moved" (the page moved on before anything
+     * that could send went), "slow" (stopped in time: nothing went), "busy-sending" (another message is still on its way),
+     * "repeat:RESULT" (the same words a moment ago: not sent again).
      */
     public String sendChat(String user, String roomId, String text, String nonce, long deadline) {
         long wait = Math.min(40_000, deadline - SystemClock.elapsedRealtime() - 2000);
@@ -2622,6 +2637,7 @@ public final class TikTokBridge {
     private String sendChatInner(String user, String roomId, String text, long deadline) {
         lastSendSeen = false;
         final int my, seq0;
+        final long t0 = SystemClock.elapsedRealtime();
         String room = roomId;
         synchronized (lock) {
             // The page that liveReady opened, still this creator's live: its owner number is kept, and every step below
@@ -2633,30 +2649,49 @@ public final class TikTokBridge {
         }
         if (!onLiveNow(my, user)) return "page-moved";
         String res = null;
-        if (!room.isEmpty()) {
-            long left = deadline - SystemClock.elapsedRealtime() - 3500;        // 3 s after it to look for it in the chat
-            if (left < 2500) return "slow";
-            String body = "room_id=" + Net.enc(room) + "&content=" + TikTokWeb.enc(text);
-            // Round 12 F8: signed (X-Bogus from TikTok's own signer on the page, when it has one; unsigned as before when
-            // not). Every other request the phone makes through the page is signed; the log's "token/signed" says which.
-            String[] a = apiCall("POST", TikTokWeb.chatUrl(common(true), room, text), body, true, Math.min(9000, left));
-            res = a == null ? "unknown" : TikTokWeb.chatResult(parseInt(a[0]), a[1]);
-            if (a != null && parseInt(a[0]) == 429) noteRefused("http:429", "chat");
-            // Round 14 F29: which webcast host the page itself uses next to the one chat posts to (a US account's page uses
-            // webcast.us.tiktok.com; the chat request goes to webcast.tiktok.com): the log settles whether that matters.
-            Diag.log("chat send (TikTok's chat request): " + res + (a == null ? " (no answer)" : " http " + a[0] + " " + a[2])
-                    + ", page's webcast host " + (webcastBase().isEmpty() ? "unknown" : webcastBase()));
-            if (!TikTokWeb.chatNotPosted(res)) return confirm(res, seq0, text);
-        } else {
-            Diag.log("chat send: no room id known, using the chat box");
-        }
         // The chat box takes up to about 25 s (typing, then up to three ways, each watched for a few seconds).
-        if (deadline - SystemClock.elapsedRealtime() < 15_000) {
-            Diag.log("chat send: no time left for the chat box (the tablet stops waiting)");
-            return res == null ? "slow" : res;
-        }
-        return confirm(sendByBox(user, text, my, seq0, deadline), seq0, text);
+        if (deadline - t0 >= 15_000) {
+            boolean[] wide = {false};
+            try { res = sendByBox(user, text, my, seq0, deadline, wide); }
+            finally { if (wide[0]) layoutPage(PAGE_W, PAGE_H); }
+            Diag.log("chat send (the page's chat box): " + res + " in " + (SystemClock.elapsedRealtime() - t0) + " ms");
+            if (!TikTokWeb.boxSentNothing(res)) return confirm(res, seq0, text, user, t0, deadline);
+            String clear = clearedForRequest(res, user, my);
+            if (clear != null) return confirm(clear, seq0, text, user, t0, deadline);
+        } else Diag.log("chat send: no time for the page's chat box, asking TikTok directly");
+        // Round 24: nothing was sent through the box: the phone's own request, once, as TikTok's page makes it (the page's own
+        // webcast host, a JSON body). It names the room, so it can only reach this live, and its answer says why when refused.
+        if (room == null || room.isEmpty()) { Diag.log("chat send: no room id known, so TikTok was not asked directly"); return res == null ? "slow" : confirm(res, seq0, text, user, t0, deadline); }
+        long left = deadline - SystemClock.elapsedRealtime() - 3500;             // 3 s after it to look for it in the chat
+        if (left < 2500) return res == null ? "slow" : res;
+        if (!onLiveNow(my, user)) return res == null ? "page-moved" : confirm(res, seq0, text, user, t0, deadline);
+        long now = System.currentTimeMillis();
+        String url = TikTokWeb.chatUrl(webcastBase(), common(true), room, text, now);
+        String[] a = apiCall("POST", url, TikTokWeb.chatBody(room, text, now), 2, Math.min(9000, left));
+        String r = a == null ? "unknown" : TikTokWeb.chatResult(parseInt(a[0]), a[1]);
+        if (a != null && parseInt(a[0]) == 429) noteRefused("http:429", "chat");
+        Diag.log("chat send (the phone's own request to " + webcastBase() + "): " + r + (a == null ? " (no answer)"
+                : ", " + TikTokWeb.chatAnswerText(parseInt(a[0]), a[1]) + ", " + a[2]));
+        // TikTok's words beside the box say more than "refused" does: a closed box keeps its own words unless TikTok gave a code.
+        if (res != null && res.startsWith("box-off") && ("empty".equals(r) || "bad-answer".equals(r) || r.startsWith("http:"))) r = res;
+        return confirm(r, seq0, text, user, t0, deadline);
     }
+
+    /**
+     * Round 24: before the phone asks TikTok itself: the words leave the page's box (so the page can never send them later as
+     * well) and no chat request of the page started since. Null when the way is free; else the result to answer.
+     */
+    private String clearedForRequest(String boxResult, String user, int my) {
+        if (!"typed".equals(boxResult)) return null;                              // nothing was typed anywhere
+        int[] before = pageSeqs();
+        JSONObject c = pageAsk("__tlChatClear", 1500, user);
+        if (c == null || c.optInt("n", -1) != 0 || !onLiveNow(my, user)) return "typed";
+        synchronized (lock) {
+            // A request the page made meanwhile after all (it was slow): the message is on its way, so nothing more is sent.
+            return chatStartSeq != before[1] || chatSendSeq != before[0] || chatStartSeq != sendStart0 ? "unknown" : null;
+        }
+    }
+    private int sendStart0;              // the page's chat requests started when the send began (sendTurn, read under lock)
 
     /** The room id of this creator's live, from the lives the phone read (the live page, the feed); "" when unknown. Hold lock. */
     private String roomIdFor(String user) {
@@ -2673,12 +2708,34 @@ public final class TikTokBridge {
         return TikTokWeb.isLiveOf(curUrl, user);
     }
 
-    /** For "sent" and "unknown": up to 3 s for the message to show up in the live's chat (read on the same page). */
-    private String confirm(String res, int seq0, String text) {
-        if (!"sent".equals(res) && !"unknown".equals(res)) return res;
-        lastSendSeen = seenInChat(seq0, text, 3000);
-        Diag.log("chat send: " + res + (lastSendSeen ? ", seen in the live's chat" : ", not seen in the chat yet"));
-        return lastSendSeen ? "sent" : res;
+    /**
+     * The end of a send. When the message may be in the live, up to 4 s for it to come back in the live's chat (read on the
+     * same page): then it is "sent" whatever TikTok's answer was. When it is not, the page is looked at once for TikTok's
+     * check (round 24), which is what often stands behind a refused or unanswered message.
+     */
+    private String confirm(String res, int seq0, String text, String user, long t0, long deadline) {
+        if (TikTokWeb.chatMayHavePosted(res)) {
+            long ms = Math.max(500, Math.min("sent".equals(res) ? 3000 : 4000, deadline - SystemClock.elapsedRealtime() - 1500));
+            lastSendSeen = seenInChat(seq0, text, ms) && seenAsOwn(text, t0);
+            Diag.log("chat send: " + res + (lastSendSeen ? ", seen in the live's chat" : ", not seen in the chat yet"));
+            if (lastSendSeen) return "sent";
+        }
+        if ("sent".equals(res)) return res;
+        String r = TikTokWeb.withCheck(res, lookForCheck(1200));
+        if (!r.equals(res)) Diag.log("chat send: TikTok shows a check now (" + res + " -> " + r + ")");
+        return r;
+    }
+
+    /** Round 24: looks at the open page now for TikTok's check (bridge.js reports a change to {@link Js#state} first). */
+    private boolean lookForCheck(long ms) {
+        JSONObject o = pageAsk("__tlCheckLook", ms);
+        return captcha || (o != null && o.optBoolean("cap"));
+    }
+
+    /** Round 24: the words that came back are not another viewer's (TikTok's socket names who said each line). */
+    private boolean seenAsOwn(String text, long t0) {
+        JSONObject o = pageAsk("__tlChatSeen", 1200, text, accountName(), Long.toString(SystemClock.elapsedRealtime() - t0 + 500));
+        return o == null || !"other".equals(o.optString("seen"));
     }
 
     /** Whether the message shows in the live's chat (a line after number {@code seq0} with these words), within {@code ms}. */
@@ -2698,17 +2755,44 @@ public final class TikTokBridge {
     /** Whether the last message sent showed up in the live's chat afterwards. */
     public boolean lastSendSeen() { return lastSendSeen; }
 
-    private String sendByBox(String user, String text, int my, int seq0, long deadline) {
-        if (!onLiveNow(my, user)) return "page-moved";
-        JSONObject prep = pageAsk("__tlChatPrep", 3000, text, user);
-        if (prep == null) return "unknown-page";               // no answer: nothing was sent (at most typed)
-        if (!prep.optBoolean("page")) return "page-moved";      // not this creator's live: nothing was typed
-        if (!prep.optBoolean("box")) return prep.optBoolean("login") ? "not-signed-in" : "no-box";
+    private String sendByBox(String user, String text, int my, int seq0, long deadline, boolean[] wide) {
+        synchronized (lock) { sendStart0 = chatStartSeq; }
+        JSONObject prep;
+        long boxBy = SystemClock.elapsedRealtime() + 6000;
+        while (true) {
+            if (!onLiveNow(my, user)) return "page-moved";
+            prep = pageAsk("__tlChatPrep", 3000, text, user);
+            if (prep == null) return "unknown-page";               // no answer: nothing was sent (at most typed)
+            if (!prep.optBoolean("page")) return "page-moved";      // not this creator's live: nothing was typed
+            if (prep.optBoolean("hidden") && !wide[0]) {
+                // Round 24: the page has its box but leaves it out at this page size (a narrow window): a desktop's width.
+                wide[0] = true;
+                float d = app.getResources().getDisplayMetrics().density;
+                Diag.log("chat send: the page hides its chat box at " + prep.optInt("vw") + "x" + prep.optInt("vh") + ", laid out wider");
+                layoutPage(Math.round(1280 * d), Math.round(900 * d));
+                sleepWait(700);
+                continue;
+            }
+            if (prep.optBoolean("box") && !prep.optBoolean("hidden")) break;
+            // Round 24: the page draws its chat a moment after it has loaded: asked again for a few seconds (nothing was typed).
+            if (SystemClock.elapsedRealtime() > boxBy) break;
+            sleepWait(700);
+        }
+        Diag.log("chat send: page " + prep.optInt("vw") + "x" + prep.optInt("vh") + ", box " + (prep.optBoolean("box") ? prep.optString("name")
+                + (prep.optBoolean("hidden") ? " (not shown)" : "") : prep.optBoolean("off") ? "closed" : "none") + ", typed " + prep.optInt("typed", 0) + " of " + text.length()
+                + ", send button " + (prep.has("send") ? prep.optString("sendName") : "none") + (prep.has("error") ? ", " + prep.optString("error") : ""));
+        if (!prep.optBoolean("box")) {
+            if (prep.optBoolean("off")) { String says = prep.optString("says").replace(':', ' ').trim(); return says.isEmpty() ? "box-off" : "box-off:" + says; }
+            return prep.optBoolean("login") ? "not-signed-in" : "no-box";
+        }
         if (prep.optInt("typed", 0) == 0) return "no-box";
         String[] toast = {""};
+        sleepWait(250);                                         // the page takes the words in (its send button wakes up)
         // 1. A real Enter key into the focused box, only while this is still the creator's live (checked on the main
         // thread in the same moment the key goes).
-        int[] seqs = pageSeqs();
+        // Round 24: every way is judged against the counters from before the first one, so a request of the page that starts late
+        // (after the look that found nothing) is always seen before the next way goes.
+        final int[] seqs = pageSeqs();
         boolean went = runOnMainIf(() -> onLiveNow(my, user), () -> {
             web.requestFocus();
             long t = SystemClock.uptimeMillis();
@@ -2722,23 +2806,25 @@ public final class TikTokBridge {
         if (deadline - SystemClock.elapsedRealtime() < 9000) return typed(toast);
         JSONObject send = pageAsk("__tlChatSend", 1500, user);
         int n = send == null ? Integer.MIN_VALUE : send.optInt("n", Integer.MIN_VALUE);
-        if (n == 0) { Diag.log("chat send route: enter (the box emptied late)"); return "sent"; }
+        if (n == 0) { Diag.log("chat send route: enter (the box emptied late)"); return "went"; }
         if (n < 0) return "unknown";                            // the box or the page went after Enter: it may have gone
+        if (captcha) return typed(toast);                       // round 24: a check covers the page: nothing is tapped on it
         JSONObject at = send.optJSONObject("send");
         if (at != null) {
-            seqs = pageSeqs();
-            if (tapAt(at, () -> onLiveNow(my, user))) {
+            if (tapAt(at, () -> onLiveNow(my, user) && !startedSince(seqs))) {
                 r = boxOutcome(seqs, seq0, text, user, "tap", toast);
                 if (r != null) return r;
+            } else if (startedSince(seqs)) {
+                r = pageOutcome(seqs, 2500, "enter (late)");
+                return r != null ? r : "unknown";
             } else if (!onLiveNow(my, user)) {
-                return "unknown";                               // the page moved on after Enter: Enter's outcome is not known
+                return captcha ? typed(toast) : "unknown";      // the page moved on after Enter: Enter's outcome is not known
             }
         }
-        // 3. The page's own events from script (what earlier versions did).
+        // 3. One event from script: a click on the send button (Enter when it has none).
         if (deadline - SystemClock.elapsedRealtime() < 7000) return typed(toast);
-        seqs = pageSeqs();
-        JSONObject synth = pageAsk("__tlChatSynth", 1500, user);
-        if (synth != null && !synth.optBoolean("did") && !onLiveNow(my, user)) return "unknown";
+        JSONObject synth = pageAsk("__tlChatSynth", 1500, user, Integer.toString(prep.optInt("starts")));
+        if (synth != null && !synth.optBoolean("did") && !onLiveNow(my, user)) return captcha ? typed(toast) : "unknown";
         r = boxOutcome(seqs, seq0, text, user, "script", toast);
         return r != null ? r : typed(toast);
     }
@@ -2748,12 +2834,15 @@ public final class TikTokBridge {
         return w.isEmpty() ? "typed" : "typed:" + w.replace(':', ' ');
     }
 
+    /** Whether the page has started a chat request since {@code seqs}. */
+    private boolean startedSince(int[] seqs) { synchronized (lock) { return chatStartSeq != seqs[1]; } }
+
     /** The page's own chat request counters now: {answers, started}. */
     private int[] pageSeqs() { synchronized (lock) { return new int[]{chatSendSeq, chatStartSeq}; } }
 
     /**
-     * After one real way of sending went: the page's own chat request's answer when it made one; "sent" when the box
-     * emptied or the message shows in the live's chat; "unknown" when its request got no answer in time, or the box
+     * After one real way of sending went: the page's own chat request's answer when it made one; "went" when the box
+     * emptied, "sent" when the message shows in the live's chat; "unknown" when its request got no answer in time, or the box
      * could not be read (the page moved on, the box went); null only when the box positively still holds the text,
      * nothing was seen on its way and the message is not in the chat 2 s later (the next way may be tried: L7).
      */
@@ -2763,7 +2852,8 @@ public final class TikTokBridge {
         JSONObject left = pageAsk("__tlChatLeft", 1500, user);
         int n = left == null ? Integer.MIN_VALUE : left.optInt("n", Integer.MIN_VALUE);
         if (left != null) toast[0] = left.optString("toast", "");
-        if (n == 0) { Diag.log("chat send route: " + how + " (the box emptied)"); return "sent"; }
+        // Round 24: an emptied box says that the page took the message, not that TikTok did.
+        if (n == 0) { Diag.log("chat send route: " + how + " (the box emptied)"); String late = pageOutcome(seqs, 1500, how); return late != null ? late : "went"; }
         if (n < 0) { Diag.log("chat send route: " + how + ", the box could not be read after it (" + (n == Integer.MIN_VALUE ? "no answer" : n) + ")"); return "unknown"; }
         // The box still holds the text. TikTok may keep it until its server answers, or send it a way the page's
         // requests do not show: the live's chat is watched 2 s more before any next way.
@@ -2772,7 +2862,7 @@ public final class TikTokBridge {
     }
 
     /**
-     * The page's own chat request since {@code seqs}: its answer ("empty" / "bad-answer" read as "unknown": it was handed
+     * The page's own chat request since {@code seqs}: its answer ("empty" / "bad-answer" read as "no-word": it was handed
      * to TikTok once); waits {@code ms} for one, and 8 s more (once) when one started; "unknown" when one started but no
      * answer came; null when the page made none.
      */
@@ -2787,9 +2877,9 @@ public final class TikTokBridge {
                 try { lock.wait(Math.min(500, left)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return "unknown"; }
             }
             if (chatSendSeq != seqs[0]) {
-                String r = TikTokWeb.chatResult(200, chatSendAnswer);
-                Diag.log("chat send route: " + how + ", the page's request: " + r);
-                return "empty".equals(r) || "bad-answer".equals(r) ? "unknown" : r;
+                String r = TikTokWeb.chatResult(chatSendHttp, chatSendAnswer);
+                Diag.log("chat send route: " + how + ", the page's request: " + r + ", " + TikTokWeb.chatAnswerText(chatSendHttp, chatSendAnswer));
+                return "empty".equals(r) || "bad-answer".equals(r) ? "no-word" : r;
             }
             if (chatStartSeq != seqs[1]) {
                 Diag.log("chat send route: " + how + ", the page's request got no answer in time");
@@ -2908,7 +2998,10 @@ public final class TikTokBridge {
      * One request made by the phone's TikTok page (bridge.js __tlApi), answered {http, text, how}; null when the page
      * gave no answer within {@code ms} (no page, or the page moved on).
      */
-    private String[] apiCall(String method, String url, String body, boolean sign, long ms) {
+    private String[] apiCall(String method, String url, String body, boolean sign, long ms) { return apiCall(method, url, body, sign ? 1 : 0, ms); }
+
+    /** {@code sign}: 0 no, 1 with TikTok's signer on the page, 2 (round 24, chat) the same unless the page's own fetch signs it. */
+    private String[] apiCall(String method, String url, String body, int sign, long ms) {
         String id = "a" + ids.incrementAndGet();
         synchronized (lock) { apiPending.add(id); }       // round 12 F16: only a waited-for answer is kept
         js("window.__tlApi && window.__tlApi(" + JSONObject.quote(id) + "," + JSONObject.quote(method) + "," + JSONObject.quote(url)

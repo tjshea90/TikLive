@@ -190,11 +190,31 @@
 
   // The page starts sending a chat message or a follow: said at once (its answer may take a while), so the phone never
   // tries another way (a second tap) while this one is on its way.
-  function started(u) {
+  var chatStarts = 0;                      // round 24: chat requests the page itself has started
+  function started(u, via, method, body, headers) {
     var dk = dataKind(u);
-    if (dk === 'chat-send') { try { B.data('chat-start', String(u), '{}'); } catch (e) {} }
+    if (dk === 'chat-send') { chatStarts++; try { B.data('chat-start', String(u), JSON.stringify(shapeOf(via, method, body, headers))); } catch (e) {} }
     else if (dk === 'follow') { try { B.data('follow-start', String(u), '{}'); } catch (e) {} }
   }
+  // Round 24 (C1): what the page's own chat request looks like: the NAMES of its body fields and headers, never a value (for
+  // the phone's log, so a refused message can be compared with how TikTok's page asks).
+  function shapeOf(via, method, body, headers) {
+    var o = { via: String(via || ''), m: String(method || ''), kind: typeof body, keys: [], heads: [] };
+    try {
+      if (typeof body === 'string') {
+        if (body.charAt(0) === '{') { o.kind = 'json'; o.keys = Object.keys(JSON.parse(body)); }
+        else { o.kind = 'form'; o.keys = body.split('&').map(function (x) { return x.split('=')[0]; }); }
+      } else if (window.URLSearchParams && body instanceof URLSearchParams) { o.kind = 'form'; body.forEach(function (v, k) { o.keys.push(k); }); }
+      else if (body && typeof body === 'object') o.kind = Object.prototype.toString.call(body).slice(8, -1);
+      if (headers && typeof headers.forEach === 'function' && !Array.isArray(headers)) headers.forEach(function (v, k) { o.heads.push(k); });
+      else if (headers && typeof headers === 'object') o.heads = Array.isArray(headers) ? headers.map(function (h) { return h && h[0]; }) : Object.keys(headers);
+    } catch (e) {}
+    function names(l) { return l.slice(0, 20).map(function (x) { return String(x).slice(0, 40); }); }
+    o.keys = names(o.keys); o.heads = names(o.heads);
+    return o;
+  }
+  // The page's own chat request was answered (its HTTP status, before its text) or failed on the way (0).
+  function chatHttp(u, status) { if (!own[u] && dataKind(u) === 'chat-send') { try { B.data('chat-http', String(u), String(status | 0)); } catch (e) {} } }
   // TikTok answered one of the requests TikLive reads with "forbidden" or "too many": the phone pauses its own asks.
   function refusedCheck(u, status) {
     if (status !== 403 && status !== 429) return;
@@ -202,12 +222,12 @@
     if (dk) { try { B.refused(dk, status); } catch (e) {} }
   }
 
-  var origFetch = window.fetch;
+  var origFetch = window.fetch, ourFetch = origFetch;
   if (origFetch) {
-    window.fetch = function (input, init) {
-      var url = (typeof input === 'string') ? input : (input && input.url) || '';
+    window.fetch = ourFetch = function (input, init) {
+      var url = (typeof input === 'string') ? input : (input && (input.url || input.href)) || '';      // round 24: a URL object too
       var mine = !!own[url];                              // one of the phone's own requests (__tlApi)
-      if (!mine) started(url);
+      if (!mine) started(url, 'fetch', (init && init.method) || (input && input.method), init && init.body, init && init.headers);
       var p = origFetch.apply(this, arguments);
       if (interesting(url)) {
         p.then(function (r) {
@@ -215,27 +235,30 @@
             if (!mine) B.seen(String(url));                // review L2: never a model for the page's own requests
             if (!mine) refusedCheck(url, r.status);       // the phone's own requests: Java reads their status
             var dk = dataKind(url);
+            if (!mine && dk === 'chat-send') chatHttp(url, r.status);
             // Round 13b: the phone's own lookups (a live's details) answer the phone only: their rooms do not go into the
             // list of the page that happens to be open (a topic, the LIVE feed).
             r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); if (!mine) harvest(t, url, r.status); else if (own[url] && !dk) delete own[url]; }, function () {});
           } catch (e) {}
-        }, function () {});
+        }, function () { if (!mine && dataKind(url) === 'chat-send') { chatHttp(url, 0); sendData('chat-send', url, ''); } });
       }
       return p;
     };
   }
 
   var XO = XMLHttpRequest.prototype.open, XS = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function (m, u) { this.__tlu = u; return XO.apply(this, arguments); };
-  XMLHttpRequest.prototype.send = function () {
+  XMLHttpRequest.prototype.open = function (m, u) { this.__tlu = u; this.__tlm = m; return XO.apply(this, arguments); };
+  XMLHttpRequest.prototype.send = function (body) {
     var x = this;
-    started(x.__tlu);
+    started(x.__tlu, 'xhr', x.__tlm, body, null);
+    if (dataKind(x.__tlu) === 'chat-send') x.addEventListener('error', function () { chatHttp(x.__tlu, 0); sendData('chat-send', x.__tlu, ''); });
     if (interesting(x.__tlu)) {
       x.addEventListener('load', function () {
         try {
           B.seen(String(x.__tlu));
           if (!x.__tlMine) refusedCheck(x.__tlu, x.status);   // second review (phone M2): the phone's own replays: Java reads their status
           var dk = dataKind(x.__tlu);
+          if (dk === 'chat-send') chatHttp(x.__tlu, x.status);
           if (x.responseType === '' || x.responseType === 'text') { if (dk) sendData(dk, x.__tlu, x.responseText); harvest(x.responseText, x.__tlu, x.status); }
           else if (x.responseType === 'json' && x.response) {
             if (dk) { try { sendData(dk, x.__tlu, JSON.stringify(x.response)); } catch (e) {} }
@@ -292,6 +315,7 @@
   var utf8 = window.TextDecoder ? new TextDecoder('utf-8') : null;
   function str(b) { try { return utf8 ? utf8.decode(b) : ''; } catch (e) { return ''; } }
 
+  var wsLast = [];
   function wsChat(body) {
     var f = pb(body), nick = '', uid = '', text = '';
     for (var i = 0; i < f.length; i++) {
@@ -308,6 +332,8 @@
     if (!text) return;
     ws.chat++;
     ws.last = Date.now();
+    wsLast.push([ws.last, uid, text]);                   // round 24: who said it, for __tlChatSeen (the newest 60)
+    if (wsLast.length > 60) wsLast.shift();
     wsSaid(text);
     domRest();                             // the socket gives the chat: the page's own list is not read meanwhile (round 11)
     try { B.chat(nick || uid, text); } catch (e) {}
@@ -620,6 +646,52 @@
     if (c !== lastCap) { lastCap = c; try { B.state(c ? 'captcha' : 'ok', String(location.href)); } catch (e) {} }
   }
 
+  // Round 24: a look for TikTok's check now, answered to the asker ({cap}); a change goes to B.state first, as always.
+  window.__tlCheckLook = function (id) {
+    try { checkCap(); } catch (e) {}
+    answer(id, { cap: !!lastCap });
+  };
+
+  // Round 24 (K1): where TikTok's check is on the page, for the picture the tablet shows: {cap, x, y, w, h, vw, vh} in CSS
+  // pixels of the visible page. The box is the check's own card: what is drawn inside its container (its pictures, buttons
+  // and words), so a container that covers the whole page does not bring the page along. {secret}: the page asks for a
+  // password or a sign-in now, so no picture of it is made at all (Java checks the address too).
+  window.__tlCheckBox = function (id) {
+    var out = { cap: false };
+    try {
+      checkCap();
+      out.cap = !!lastCap;
+      out.secret = secretShown();
+      var vv = window.visualViewport, ox = vv ? vv.offsetLeft : 0, oy = vv ? vv.offsetTop : 0;
+      out.vw = vv ? vv.width : window.innerWidth; out.vh = vv ? vv.height : window.innerHeight;
+      if (out.cap) {
+        var r = null, els = document.querySelectorAll(CAP_SEL);
+        for (var i = 0; i < els.length && !r; i++) if (shown(els[i])) r = cardOf(els[i], out.vw, out.vh);
+        if (r) { out.x = r[0] - ox; out.y = r[1] - oy; out.w = r[2] - r[0]; out.h = r[3] - r[1]; }
+      }
+    } catch (e) { out.error = String(e).slice(0, 80); }
+    answer(id, out);
+  };
+  function cardOf(el, vw, vh) {
+    var own = el.getBoundingClientRect(), l = 1e9, t = 1e9, r = -1e9, b = -1e9;
+    var k = el.querySelectorAll('img, canvas, iframe, button, svg, input, span, p');
+    for (var i = 0; i < k.length && i < 200; i++) {
+      var q = k[i].getBoundingClientRect();
+      if (q.width < 4 || q.height < 4 || (q.width > vw * 0.98 && q.height > vh * 0.98)) continue;
+      l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
+    }
+    if (r - l < 80 || b - t < 80) return own.width > 0 && own.height > 0 ? [own.left, own.top, own.right, own.bottom] : null;
+    l -= 20; t -= 20; r += 20; b += 20;
+    if (own.width > 0 && own.height > 0) { l = Math.max(l, own.left); t = Math.max(t, own.top); r = Math.min(r, own.right); b = Math.min(b, own.bottom); }
+    return [l, t, r, b];
+  }
+  function secretShown() {
+    if (/^\/(login|signup|passport)/i.test(location.pathname)) return true;
+    var k = document.querySelectorAll('input[type="password"], input[autocomplete="one-time-code"], [data-e2e="login-modal"], #loginContainer');
+    for (var i = 0; i < k.length; i++) { var q = k[i].getBoundingClientRect(); if (q.width > 0 && q.height > 0) return true; }
+    return false;
+  }
+
   // ---- round 10: profiles, signed requests, chat sending with real input, follow ----
 
   // The profile page's own data: webapp.user-detail.userInfo in __UNIVERSAL_DATA_FOR_REHYDRATION__ (or the older
@@ -667,7 +739,11 @@
         var t = cookie('msToken');
         if (t) { url += (url.indexOf('?') < 0 ? '?' : '&') + 'msToken=' + t; how.push('token'); }
       }
-      if (sign && url.indexOf('X-Bogus=') < 0 && window.byted_acrawler && typeof window.byted_acrawler.frontierSign === 'function') {
+      // Round 24 (sign 2, the chat request): when TikTok's own code has wrapped the page's fetch, it signs the request itself,
+      // body and all, as it does for the page's own; the phone's own signature is added only when it has not.
+      var wrapped = window.fetch !== ourFetch;
+      if (sign === 2) how.push(wrapped ? 'page-signed' : 'not-wrapped');
+      if (sign && !(sign === 2 && wrapped) && url.indexOf('X-Bogus=') < 0 && window.byted_acrawler && typeof window.byted_acrawler.frontierSign === 'function') {
         try {
           var sg = window.byted_acrawler.frontierSign(url);
           var xb = sg && (sg['X-Bogus'] || sg.x_bogus);
@@ -678,7 +754,8 @@
       own[url] = 1;
       var init = { method: method, credentials: 'include' };
       if (method === 'POST') {
-        init.headers = { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+        // Round 24: a JSON body is said as one (TikTok's page sends chat as JSON).
+        init.headers = { 'Content-Type': (body || '').charAt(0) === '{' ? 'application/json; charset=UTF-8' : 'application/x-www-form-urlencoded; charset=UTF-8' };
         init.body = body || '';
         // tiktok.com's own POSTs carry the tt_csrf_token cookie as a header. Same site only: on webcast.tiktok.com an
         // extra header would need a CORS check the chat request does not get.
@@ -703,17 +780,72 @@
       w: r.width, h: r.height, vw: vv ? vv.width : window.innerWidth, vh: vv ? vv.height : window.innerHeight };
   }
 
-  var BOX_SEL = '[data-e2e="comment-input"] [contenteditable], [data-e2e*="chat-input"] [contenteditable], [data-e2e*="chat-input"], '
-    + '[data-e2e*="comment-input"], div[contenteditable="true"], textarea';
-  function chatBox() { return document.querySelector(BOX_SEL); }
-  function boxText(box) { return (box.isContentEditable ? (box.textContent || '') : (box.value || '')).trim(); }
-  function sendBtn(box) {
-    var btn = null, up = box;
-    for (var k = 0; k < 6 && up && !btn; k++) {
-      up = up.parentElement;
-      if (up) btn = up.querySelector('[data-e2e*="post"], [data-e2e*="send"], button[type="submit"], [aria-label*="send" i], [class*="SendButton"], [class*="PostButton"]');
+  // Round 24 (C1): the box one types in on TikTok's live page. As of December 2026 (several public projects, not seen from here):
+  //   <div data-e2e="live-chat-input-container"> <div data-e2e="room-chat-input-field" contenteditable="plaintext-only"> ...
+  //   <... data-e2e="room-chat-send-btn">
+  // The old rule took the first match in the page, which was the frame around the box: the words went into a frame, so
+  // nothing could be sent. Now only something one can really type in counts, the named box first, one that is laid out first.
+  var FIELDS = ['[data-e2e="room-chat-input-field"]', '[data-e2e*="chat-input"]', '[data-e2e="comment-input"]', '[data-e2e*="comment-input"]'];
+  function canType(el) {
+    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text)?$/i.test(el.type || ''))) return !el.disabled && !el.readOnly;
+    var ce = el.getAttribute('contenteditable');
+    return ce !== null && ce.toLowerCase() !== 'false';
+  }
+  function laidOut(el) { var r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+  function chatBox() {
+    var first = null, i, j, k;
+    for (i = 0; i < FIELDS.length; i++) {
+      var els = document.querySelectorAll(FIELDS[i]);
+      for (j = 0; j < els.length; j++) {
+        var in_ = canType(els[j]) ? [els[j]] : els[j].querySelectorAll('[contenteditable], textarea, input');
+        for (k = 0; k < in_.length; k++) {
+          if (!canType(in_[k])) continue;
+          if (laidOut(in_[k])) return in_[k];
+          if (!first) first = in_[k];
+        }
+      }
     }
-    return btn;
+    if (first) return first;
+    // None of the known names: whatever the page lets one type in, but never its search or a private message.
+    var any = document.querySelectorAll('[contenteditable], textarea');
+    for (i = 0; i < any.length; i++) {
+      if (canType(any[i]) && laidOut(any[i]) && !any[i].closest('[data-e2e*="search"], form[action*="search"], [data-e2e*="message-input"]')) return any[i];
+    }
+    return null;
+  }
+  // The box is there by name but one cannot type in it (signed out, chat closed for this account): what it says.
+  function closedBox() {
+    var f = document.querySelector(FIELDS[0]);
+    if (!f) return null;
+    var p = f.getAttribute('placeholder') || f.getAttribute('data-placeholder') || f.getAttribute('aria-label') || f.textContent || '';
+    return p.replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+  function boxText(box) { return (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT' ? box.value || '' : box.textContent || '').replace(/\u00a0/g, ' ').trim(); }
+  // The send button that belongs to the box: TikTok's own name first; else one near the box that says send. Never a gift button.
+  function sendBtn(box) {
+    var b = document.querySelectorAll('[data-e2e="room-chat-send-btn"]');
+    for (var i = 0; i < b.length; i++) if (laidOut(b[i])) return b[i];
+    for (var k = 0, up = box.parentElement; k < 6 && up; k++, up = up.parentElement) {
+      var c = up.querySelectorAll('[data-e2e*="post"], [data-e2e*="send"], button[type="submit"], [aria-label*="send" i], [class*="SendButton"], [class*="PostButton"]');
+      for (var j = 0; j < c.length; j++) {
+        var t = (c[j].getAttribute('data-e2e') || '') + ' ' + (c[j].getAttribute('aria-label') || '') + ' ' + (typeof c[j].className === 'string' ? c[j].className : '');
+        if (!/gift|coin|recharge|share|rose/i.test(t) && laidOut(c[j])) return c[j];
+      }
+    }
+    return null;
+  }
+  function typeInto(box, text) {
+    box.focus();
+    if (box.tagName !== 'TEXTAREA' && box.tagName !== 'INPUT') {
+      // Only while the box really has the focus: "select all" would otherwise mean the whole page.
+      if (document.activeElement !== box && !(document.activeElement && box.contains(document.activeElement))) return;
+      document.execCommand('selectAll', false, null);
+      if (text) document.execCommand('insertText', false, text); else document.execCommand('delete', false, null);
+    } else {
+      var set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value');
+      if (set && set.set) set.set.call(box, text); else box.value = text;
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   }
   // A short message TikTok shows after a send ("You're sending messages too fast"...): its words, cut to 100.
   function toastText() {
@@ -740,22 +872,31 @@
 
   // Types the message into this creator's live chat box (execCommand: the page sees real input events) and says where
   // the box and its send button are, so Java can press Enter or tap Send with real (trusted) input.
+  // Round 24: also what it typed into (names and sizes, for the log), whether all of it went in, and "hidden" (nothing typed)
+  // when the page has the box but does not lay it out at this page size.
   window.__tlChatPrep = function (id, text, u) {
     var out = { box: false, page: onLiveOf(u) };
     try {
       if (!out.page) { answer(id, out); return; }         // not this creator's live: nothing is typed
+      var vv = window.visualViewport;
+      out.starts = chatStarts;
+      out.vw = Math.round(vv ? vv.width : window.innerWidth); out.vh = Math.round(vv ? vv.height : window.innerHeight);
       var box = chatBox();
       if (!box) {
+        var off = closedBox();
+        if (off !== null) { out.off = true; out.says = off; }
         out.login = !!document.querySelector('[data-e2e="top-login-button"], [data-e2e*="login-button"], a[href*="/login"]');
       } else {
         out.box = true;
-        box.focus();
-        if (box.isContentEditable) { document.execCommand('selectAll', false, null); document.execCommand('insertText', false, text); }
-        else { var set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), 'value'); if (set && set.set) set.set.call(box, text); else box.value = text; box.dispatchEvent(new Event('input', { bubbles: true })); }
-        out.typed = boxText(box).length;
+        out.name = (box.getAttribute('data-e2e') || box.tagName).slice(0, 40) + ' ' + (box.getAttribute('contenteditable') || '');
+        if (!laidOut(box)) { out.hidden = true; answer(id, out); return; }
+        typeInto(box, text);
+        var got = boxText(box);
+        out.typed = got.length;
+        out.same = got.replace(/\s+/g, ' ') === String(text).replace(/\s+/g, ' ').trim();
         out.at = where(box);
         var b = sendBtn(box);
-        if (b) out.send = where(b);
+        if (b) { out.send = where(b); out.sendName = (b.getAttribute('data-e2e') || b.tagName).slice(0, 40); }
         try { box.focus(); } catch (e) {}
       }
     } catch (e) { out.error = String(e).slice(0, 80); }
@@ -763,9 +904,10 @@
   };
 
   // How much text is left in the chat box (0 = it went, -1 no box, -2 not this creator's live) and any message TikTok
-  // showed.
+  // showed. Round 24: a check that came up meanwhile is seen here (and told to Java first), so no next way touches it.
   window.__tlChatLeft = function (id, u) {
     if (!onLiveOf(u)) { answer(id, { n: -2 }); return; }
+    try { checkCap(); } catch (e) {}
     var box = chatBox();
     answer(id, { n: box ? boxText(box).length : -1, toast: toastText() });
   };
@@ -773,25 +915,54 @@
   // Where the send button is right now (for a real tap), only while the box on this creator's live still holds text.
   window.__tlChatSend = function (id, u) {
     if (!onLiveOf(u)) { answer(id, { n: -2 }); return; }
+    try { checkCap(); } catch (e) {}
     var box = chatBox(), out = { n: box ? boxText(box).length : -1 };
     if (box && out.n > 0) { var b = sendBtn(box); if (b) out.send = where(b); }
     answer(id, out);
   };
 
-  // The last way: the page's own events from script (TikTok's page may ignore these: they are not real input). Says
-  // whether it did anything (nothing on another page, or with an empty box).
-  window.__tlChatSynth = function (id, u) {
+  // Round 24: takes the words out of the box again (before the phone asks TikTok itself, so the page can never send them
+  // later as well). Answers how much text is left (0 = empty).
+  window.__tlChatClear = function (id, u) {
+    if (!onLiveOf(u)) { answer(id, { n: -2 }); return; }
+    var box = chatBox();
+    try { if (box) typeInto(box, ''); } catch (e) {}
+    answer(id, { n: box ? boxText(box).length : 0 });
+  };
+
+  // Round 24: whether these words came over the live's chat socket in the last ms: "own" when TikTok says they are this
+  // account's (its handle), "other" when every such line names somebody else, "words" when a line does not say who.
+  window.__tlChatSeen = function (id, text, me, ms) {
+    var t = String(text).trim(), h = handle(me), from = Date.now() - (Number(ms) || 0), r = 'no';
+    for (var i = 0; i < wsLast.length; i++) {
+      if (wsLast[i][0] < from || wsLast[i][2].trim() !== t) continue;
+      var who = handle(wsLast[i][1]);
+      if (h && who === h) { r = 'own'; break; }
+      if (!who || !h) r = 'words'; else if (r === 'no') r = 'other';
+    }
+    answer(id, { seen: r });
+  };
+
+  // The last way: one event from script (TikTok's page may ignore it: it is not real input): a click on the send button, or
+  // the Enter key when there is none. Only ever one of the two (round 24): a page that takes the key keeps the words in its
+  // box until TikTok answers, and a click right after it would have posted them a second time. Says whether it did anything
+  // (nothing on another page, with an empty box, while a check shows, or once the page has started a chat request since
+  // {@code starts}, the count __tlChatPrep gave).
+  window.__tlChatSynth = function (id, u, starts) {
     var did = false;
     try {
-      var box = onLiveOf(u) ? chatBox() : null;
+      var box = onLiveOf(u) && !capNow() && Number(starts) === chatStarts ? chatBox() : null;
       if (box && boxText(box) !== '') {
         did = true;
-        box.focus();
-        var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
-        box.dispatchEvent(new KeyboardEvent('keydown', ev));
-        box.dispatchEvent(new KeyboardEvent('keypress', ev));
-        box.dispatchEvent(new KeyboardEvent('keyup', ev));
-        if (boxText(box) !== '') { var b = sendBtn(box); if (b) b.click(); }
+        var b = sendBtn(box);
+        if (b) b.click();
+        else {
+          box.focus();
+          var ev = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
+          box.dispatchEvent(new KeyboardEvent('keydown', ev));
+          box.dispatchEvent(new KeyboardEvent('keypress', ev));
+          box.dispatchEvent(new KeyboardEvent('keyup', ev));
+        }
       }
     } catch (e) {}
     answer(id, { did: did });
