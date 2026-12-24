@@ -50,7 +50,7 @@ function chat(){
   else f+='<a href="/login" data-e2e="top-login-button">Log in to comment</a>';
   r.innerHTML=f+'</div></div>'; document.body.appendChild(r);
   var b=box();
-  if(b){ b.addEventListener('keydown',function(e){ if(e.key!=='Enter')return; L.keys.push(e.isTrusted); e.preventDefault(); if(has('enter')&&e.isTrusted&&b.textContent.trim()) post(b.textContent.trim()); }); }
+  if(b){ b.addEventListener('keydown',function(e){ if(e.key!=='Enter')return; L.keys.push(e.isTrusted); e.preventDefault(); if(has('checkonkey')) setTimeout(check,200); if(has('enter')&&e.isTrusted&&b.textContent.trim()) post(b.textContent.trim()); }); }
   var s=document.querySelector('[data-e2e="room-chat-send-btn"]');
   if(s) s.addEventListener('click',function(e){ L.clicks.push(e.isTrusted); if((has('button')&&e.isTrusted||has('script'))&&b.textContent.trim()) post(b.textContent.trim()); });
 }

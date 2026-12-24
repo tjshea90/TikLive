@@ -69,6 +69,7 @@ def chat():
     one('nobox,ok', 'tenth', 'not-signed-in', 0)
     one('enter,ok,silent', 'eleventh', 'sent', 1, lambda r, l, p: not r['seen'])
     one('enter,checkonsend', 'twelfth', 'check-after', 1, lambda r, l, p: l['wanted'] != 0)
+    one('dead,ok,checkonkey', 'twelfth and a half', 'check', 0, lambda r, l, p: l['wanted'] != 0)
     opened('enter,ok,check'); time.sleep(2); r = say('thirteenth'); l = lab()
     ok('chat with a check on the page', r.get('result') == 'check' and not l['posts'], '%s %s posts %d' % (r, l['wanted'], len(l['posts'])))
     opened('enter,ok'); n = str(uuid.uuid4()); a = say('same press', n); b = say('same press', n); l = lab()
