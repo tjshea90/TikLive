@@ -22,10 +22,13 @@ Plan ([x] = built and pushed):
       TikTokBridge.checkBegin/checkShot/checkTouch/checkPassed/checkEnd; bridge.js `__tlCheckBox`. The page is kept while it is open (load() refuses).
 - [x] K2 tablet: PlayerActivity.showCheckBar/openCheck/checkClosed, CheckScreen (own socket, one picture in flight), PhoneLink.openCheck.
 - [ ] L1 emulator lab: branch `claude/tiklive-r24-lab` (NEVER merged), `.github/workflows/r24-lab.yml` + `lab/r24.py`, made-up pages in LabPages.java, no network.
-- [ ] R1 independent review. [ ] merge with round 23 (conflicts: HANDOFF, bridge.js, HelperService, TikTokBridge), all tests, README, release.
+- [x] R1 independent review: no way to post twice, no false "sent"; its findings are fixed: a page that was once on the phone's screen is made anew
+      (`webShown` / `freshWeb`: Android's browser draws nothing new in it once it is hidden again), "gone" only once the check's page is all there, never
+      the page around a check, hidden or old toasts are not read as TikTok's answer, names only in the log.
+- [x] README. [ ] release. Round 23 is not on `main` yet: whoever is second merges (conflicts: HANDOFF, bridge.js, HelperService, TikTokBridge).
 Tests: Round24Test (plain), Round24ScreenTest (Robolectric, a stand-in phone). A quick local check without the Android SDK: javac against
 Robolectric's android-all.jar and small stand-ins for media3/webkit, then JUnit for the tests without Robolectric (about 6 s); the rest runs on GitHub.
-NEXT: read the lab's result (Actions, "r24-lab"), fix, review, merge round 23.
+NEXT: read the lab's result (Actions, "r24-lab"), fix what it finds, then release (fetch `main` first; merge it if it moved).
 
 ## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - resume here
 Order: AI Hub work order (approved in advance by Tj): build the wishes and the fix list, test, release.

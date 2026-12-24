@@ -4507,6 +4507,8 @@ public final class TikTokBridge {
             if (!trusted()) return;
             boolean cap = "captcha".equals(s);
             boolean was = captcha;
+            // Round 24: the check the tablet knows of already (its page still answers while the next one loads, or shows it again).
+            boolean known = cap && !was && checkUrl.equals(url) && checkWanted() != 0;
             if (cap != was) Diag.log(cap ? "TikTok is showing a check on " + shortUrl(url) : "page ok: " + shortUrl(url));
             captcha = cap;
             // A check: TikLive's own asks pause (so the account is not flagged). Round 12 F2: once per check (each scan of
@@ -4515,7 +4517,7 @@ public final class TikTokBridge {
             // Round 24: while the tablet shows the check, the next puzzle of the same check begins no new pause; that view says
             // itself when the check is gone (checkPassed).
             if (cap && LoginGuard.trustedHost(url) && !LoginGuard.isLoginPage(url)) checkUrl = url;
-            if (armCheck(was, cap)) { if (checkPhase != 2) { checkNo++; noteRefused("check", "a page"); } }
+            if (armCheck(was, cap)) { if (checkPhase != 2) { if (!known) checkNo++; noteRefused("check", "a page"); } }
             else if (!cap && ownerPassed(onScreen, SystemClock.elapsedRealtime() - ownerSawAt, ownerSawUrl, url)) liftCheck();
             synchronized (lock) {
                 if (state.startsWith("loading")) state = cap ? "check" : "ready";

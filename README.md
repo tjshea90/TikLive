@@ -54,7 +54,13 @@ type its address in the tablet's ⚙ Settings.
   names in colour; a grey line says what the phone is doing (opening, waiting, no chat on this live, busy). Tap the
   chat for 15 lines instead of 8, hold it to hide it for this live. Sending (💬, off by default) needs you signed in to TikTok **on the phone**
   and the helper locked to the tablet; the 💬 box says what is missing and has **On the phone** (the TikTok app opens the live there).
-- **TikTok's check (captcha):** when the phone shows one, pass it there (Show TikTok page) and press **I passed the check: go on now**.
+  A message goes through TikTok's own chat box on the phone's page, once; the tablet says "sent" only when TikTok took it or the
+  words showed up in the live's chat.
+- **TikTok's check (captcha):** when TikTok shows the phone one, the tablet says so in Browse and on a live: tap
+  **Solve it here** and do the check with your finger. The phone's page gets exactly your touches; TikLive solves nothing.
+  It closes when TikTok is satisfied, and TikLive goes on. **Later** puts the notice away until TikTok's next check. It needs
+  the helper locked to the tablet, and both devices on the same
+  version. The phone's way works too: **Show TikTok page**, then **I passed the check: go on now**.
 - **Hold** the video for **Open in the TikTok app on the phone**, to chat there with your own account.
 - **Search** finds lives by words; `@name` opens that person's live directly.
 - **☆** (Save; or double-tap the video) adds the person to Favorites. Favorites can be swiped through; ones that
@@ -83,8 +89,8 @@ type its address in the tablet's ⚙ Settings.
   Android asks to allow TikLive to install apps. The tablet (Android 10) always shows its own install screen; a recent
   phone may update without one. When the phone has a newer version, the tablet offers to update once.
 
-If TikTok shows the helper a check ("verify you're human"), the phone's notification says so: open TikLive on the
-phone, tap **Show TikTok page** and do the check there.
+If TikTok shows the helper a check ("verify you're human"), the tablet shows a notice: tap **Solve it here**. The
+phone's notification says so too: open TikLive on the phone, tap **Show TikTok page** and do the check there.
 
 ## Limits
 
