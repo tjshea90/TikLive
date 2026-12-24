@@ -22,12 +22,16 @@ Plan ([x] = built and pushed):
       TikTokBridge.checkBegin/checkShot/checkTouch/checkPassed/checkEnd; bridge.js `__tlCheckBox`. The page is kept while it is open (load() refuses).
 - [x] K2 tablet: PlayerActivity.showCheckBar/openCheck/checkClosed, CheckScreen (own socket, one picture in flight), PhoneLink.openCheck.
 - [x] L1 emulator lab: branch `claude/tiklive-r24-lab` (NEVER merged), `.github/workflows/r24-lab.yml` + `lab/r24.py`, made-up pages in LabPages.java, no
-      network. Android 15 and 16 (Actions run 51670975538): every chat case; checks with pointer and touch events, on a scrolled page, with the screen off,
+      network. Joined code, Android 15 and 16 (Actions run 51674028673, all green): every chat case; checks with pointer and touch events, on a scrolled page, with the screen off,
       two puzzles in a row, a page opened again (slow too), an emptied box left behind, a password beside the check (never pictured); the tablet's own
       notice and screen; the phone's own way; a page that was on the phone's screen before. About 19 pictures during a drag of 1.2 s, 7-17 KB each.
+      Android 10 as the tablet: notice, screen, and every point of the finger reached the phone's side in order. (As the PHONE, Android 10's page engine of
+      2019 loses a drag in a hidden page: not Tj's setup, his phone has Android 17; the phone's own way stays for that.)
 - [x] R1 independent review: no way to post twice, no false "sent"; its findings are fixed: a page that was once on the phone's screen is made anew
       (`webShown` / `freshWeb`: Android's browser draws nothing new in it once it is hidden again), "gone" only once the check's page is all there, never
       the page around a check, hidden or old toasts are not read as TikTok's answer, names only in the log.
+- [x] R2 second review (the fixes and the join): two fixes: `ownChat` gives up after 10 s (a request of the phone's own that is never answered would have
+      hidden the page's next one, and one press could have posted twice); "gone" only after 1.5 s of the finished page. Joint fix a70018a taken in.
 - [x] README. [x] joined with round 23 (HANDOFF, bridge.js: `own` by its bare address plus `ownChat`, HelperService, TikTokBridge.apiCall). [ ] release.
 Tests: Round24Test (plain), Round24ScreenTest (Robolectric, a stand-in phone). A quick local check without the Android SDK: javac against
 Robolectric's android-all.jar and small stand-ins for media3/webkit, then JUnit for the tests without Robolectric (about 6 s); the rest runs on GitHub.
