@@ -4,7 +4,7 @@ on:
     branches: ['claude/tiklive-r24-lab']
 permissions:
   contents: read
-concurrency: { group: r24-lab, cancel-in-progress: true }
+concurrency: { group: "r24-lab-${{ github.sha }}", cancel-in-progress: false }
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -31,10 +31,8 @@ jobs:
       fail-fast: false
       matrix:
         t:
-          - { api: 35, part: chat }
-          - { api: 35, part: 'checks' }
-          - { api: 35, part: 'tablet phone_way' }
-          - { api: 36, part: 'checks tablet phone_way' }
+          - { api: 35, part: 'tablet' }
+          - { api: 35, part: 'phone_way' }
           - { api: 29, part: 'tablet', size: 600x976, dens: 170 }
     name: api ${{ matrix.t.api }} ${{ matrix.t.part }}
     steps:

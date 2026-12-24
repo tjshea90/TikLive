@@ -1,6 +1,6 @@
 """Round 24 lab: the phone helper on an emulator with made-up pages (no network at all); this script plays the tablet."""
 import json, os, re, socket, struct, subprocess, sys, time, urllib.parse, urllib.request, uuid
-PKG, KEY, PORT = 'com.tj.tiklive', 'LABKEY', 8833
+PKG, KEY, PORT = 'com.tj.tiklive', '1ab' * 10 + '1a', 8833
 os.makedirs('shots', exist_ok=True)
 bad = []
 def sh(*a, t=60):
