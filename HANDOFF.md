@@ -1,5 +1,24 @@
 # TikLive handoff (read this first)
 
+## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, IN PROGRESS) - own block, resume here for these two jobs
+Order: Tj, 2026-12-24 (Claude Duet), "Yes, do both" to: (1) make chat sent from the tablet reach the live's chat; (2) when TikTok shows a check on the
+phone's page, show it on the tablet so Tj solves it there by hand.
+Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round24-chat-checks-57wzvu`. Round 23 (Browse, feeds, searches) is built by another
+session on its own branch: this round owns chat sending, check handling and the tablet's check screen. Whoever releases second merges `main` first
+and runs all tests on the merged code. Release: fast-forward `main` and push; CI tags v1.0.<run>.
+A branch build without a release: `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
+Limits: Tj solves every check by hand (no solving, no made-up movements, nothing that hides the helper; the pauses stay). The picture goes only to the
+locked tablet, only while a check shows, never for a sign-in, password or code page; no picture on disk or in a log. One press never posts twice.
+Found: the old box selector's first match on TikTok's page is the frame (`live-chat-input-container`), not the box (`room-chat-input-field`, itself
+contenteditable="plaintext-only"), so the typing way could never send. The phone's own request goes to webcast.tiktok.com with a form body; TikTok's
+page (US) uses webcast.us.tiktok.com with a JSON body. TikTok's answer to a send was never seen in a log.
+Plan ([x] = built and pushed):
+- [ ] C1 bridge.js: the real box and send button; what the page's own chat request looks like (names only) and TikTok's answer, for the log.
+- [ ] C2 TikTokBridge/TikTokWeb: the page's box first, then the phone's own request as the page makes it; true words; own line seen = proof.
+- [ ] K1 phone: the check's number on /wait; `/check` (needs the lock): pictures out, touches in, only while the check shows.
+- [ ] K2 tablet: notice in Browse and on a live, the check screen, closes when the check is gone.
+- [ ] L1 emulator lab on GitHub Actions with made-up pages (never TikTok). [ ] R1 independent review. [ ] merge with round 23, release, README.
+
 ## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - resume here
 Order: AI Hub work order (approved in advance by Tj): build the wishes and the fix list, test, release.
 Started from `claude/integration-20261222` 490a179 (= v1.0.51 + HANDOFF commit = `main`). Work branch: `claude/tikhub-aihub-review-0ssgd9`.
