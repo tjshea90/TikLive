@@ -2664,6 +2664,8 @@ public final class TikTokBridge {
             finally { if (wide[0]) layoutPage(PAGE_W, PAGE_H); }
             Diag.log("chat send (the page's chat box): " + res + " in " + (SystemClock.elapsedRealtime() - t0) + " ms");
             if (!TikTokWeb.boxSentNothing(res)) return confirm(res, seq0, text, user, t0, deadline);
+            // A check that came up instead (the page asks for it before it sends): the phone's own request would only meet it too.
+            if (captcha || lookForCheck(1200)) return confirm(res, seq0, text, user, t0, deadline);
             String clear = clearedForRequest(res, user, my);
             if (clear != null) return confirm(clear, seq0, text, user, t0, deadline);
         } else Diag.log("chat send: no time for the page's chat box, asking TikTok directly");
