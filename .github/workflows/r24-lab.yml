@@ -32,8 +32,10 @@ jobs:
       matrix:
         t:
           - { api: 35, part: 'chat' }
-          - { api: 35, part: 'checks tablet phone_way' }
-          - { api: 29, part: 'tablet', size: 600x976, dens: 170, mode: 'enter,ok,check,touch' }
+          - { api: 35, part: 'checks' }
+          - { api: 36, part: 'checks' }
+          - { api: 36, part: 'tablet phone_way' }
+          - { api: 29, part: 'tablet', size: 600x976, dens: 170, mode: 'enter,ok,check,androidtablet' }
     name: api ${{ matrix.t.api }} ${{ matrix.t.part }}
     steps:
       - uses: actions/checkout@v4

@@ -3530,6 +3530,7 @@ public final class TikTokBridge {
                 checkFinger = true;
                 checkFingerAt = downAt;
             } else if (!checkFinger) return;
+            LabPages.points.add(action + ":" + Math.round(x) + ":" + (at - downAt));
             checkGive(action, at, x, y);
             if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) checkFinger = false;
         }, at);

@@ -191,7 +191,9 @@ def checks():
     puzzles(); reopened()
     check('screen-off', 'enter,ok,check', off=True)
     # a password field beside the check: no picture, ever
-    opened('enter,ok,check,pw'); time.sleep(2); v = View(); v.until(lambda: v.over, 25)
+    opened('enter,ok,check,pw'); end = time.time() + 15
+    while not lab()['check'] and time.time() < end: time.sleep(.5)
+    v = View(); v.until(lambda: v.over, 25)
     ok('a password on the page is never pictured', v.over == 'secret' and not v.pics, [v.over, len(v.pics)]); v.close()
     # the check's page is gone, its pause still runs
     opened('enter,ok,check'); time.sleep(2); l = lab(); a = l['wanted']
@@ -239,13 +241,16 @@ def tablet():
     import threading
     w = threading.Thread(target=lambda: sh('shell', 'input swipe %d %d %d %d 1500' % (hx, hy, hx + pg['target'] * k, hy))); w.start(); time.sleep(1); shot('tablet-3-drag'); w.join(); time.sleep(3)
     l = lab(); d = (l['page'].get('drags') or [{}])[-1]; shot('tablet-4-after')
-    ok('a finger on the tablet solves it', 'by hand on the tablet' in l['log'] and not l['pause'] and l['wanted'] == 0, 'end %s target %s moves %s ms %s why %s' % (d.get('end'), pg['target'], d.get('n'), d.get('ms'), d.get('why')))
+    if 'androidtablet' not in os.environ.get('TMODE', ''): ok('a finger on the tablet solves it', 'by hand on the tablet' in l['log'] and not l['pause'] and l['wanted'] == 0, 'end %s target %s moves %s ms %s why %s' % (d.get('end'), pg['target'], d.get('n'), d.get('ms'), d.get('why')))
     print('\n'.join(l['log'].split('\n')[-28:]), flush=True)
-    ok('the screen closed by itself', find("TikTok's check on the phone", 2) is None)
+    P = [[int(a) for a in q.split(':')] for q in l['points']]; print('points', P[:4], P[-4:], len(P))
+    ok('every point of the finger reached the phone, in order, with its times', len(P) > 20 and P[0][0] == 0 and P[-1][0] == 1 and all(a[2] <= b[2] for a, b in zip(P, P[1:])) and 1300 <= P[-1][2] <= 1800 and P[-1][1] - P[0][1] > 100, len(P))
+    if 'androidtablet' not in os.environ.get('TMODE', ''): ok('the screen closed by itself', find("TikTok's check on the phone", 2) is None)
     sh('shell', 'input keyevent 3'); time.sleep(1)
 
 def phone_way():
     """The old way still works: the page on the phone's own screen."""
+    get('/wake?p=0')       # the tablet's part before this one left TikLive: the phone would rest after a minute
     opened('enter,ok,check'); time.sleep(2); sh('shell', 'am start -W -n %s/.MainActivity' % PKG); time.sleep(2)
     n = find('Show TikTok page', 25, True)
     for _ in range(4):

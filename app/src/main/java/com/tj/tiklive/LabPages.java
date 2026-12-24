@@ -24,6 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 final class LabPages {
     static volatile String mode = "enter,ok";
     static final List<String> posts = new CopyOnWriteArrayList<>(), loads = new CopyOnWriteArrayList<>();
+    static final List<String> points = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
 
     static WebResourceResponse answer(Context app, WebResourceRequest req) {
         Uri u = req.getUrl();
@@ -78,14 +79,14 @@ final class LabPages {
 
     /** /lab?mode=... sets how the next page behaves; /lab alone says what happened. */
     static String command(TikTokBridge b, Uri u) throws Exception {
-        if (u.getQueryParameter("mode") != null) { mode = u.getQueryParameter("mode"); posts.clear(); loads.clear(); b.labReset(); }
+        if (u.getQueryParameter("mode") != null) { mode = u.getQueryParameter("mode"); posts.clear(); loads.clear(); points.clear(); b.labReset(); }
         JSONObject o = new JSONObject().put("ok", true).put("mode", mode).put("posts", new JSONArray(posts)).put("loads", new JSONArray(loads));
         if (u.getQueryParameter("mode") == null) {
             String s = b.labEval("window.__labState ? window.__labState() : null");
             if (s != null && s.startsWith("{")) o.put("page", new JSONObject(s));
             String x = b.labEval("window.__tlCheckBox ? window.__tlCheckBox() : null");
             if (x != null && x.startsWith("{")) o.put("box", new JSONObject(x));
-            o.put("check", b.captcha()).put("wanted", b.checkWanted()).put("pause", b.pauseActive()).put("state", b.state());
+            o.put("check", b.captcha()).put("wanted", b.checkWanted()).put("pause", b.pauseActive()).put("state", b.state()).put("points", new JSONArray(points));
             String d = Diag.dump(); o.put("log", d.substring(Math.max(0, d.length() - 5000)));
         }
         return o.toString();
