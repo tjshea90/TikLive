@@ -52,7 +52,8 @@ public class Round23Test {
     @Test public void aLiveThatSaysItsHostIsUnder18IsSeen() {
         for (String t : new String[]{"im 16 ask me stuff", "15 y/o", "17f bored", "8th grade vibes", "high school senior", "teen mom", "just turned 17"})
             assertTrue(t, Sweep.minorHint(t));
-        for (String t : new String[]{"", "Kayla 26", "24/7 live", "sale 10% off", "PK 5v5", "over 30 club", "1.6k goal", "day 16 of 30", "18+ only"})
+        for (String t : new String[]{"", "Kayla 26", "24/7 live", "sale 10% off", "PK 5v5", "over 30 club", "1.6k goal", "day 16 of 30", "18+ only",
+                "18+ only, no minors", "no underage", "im 12 weeks pregnant", "I'm 10 years sober"})
             assertFalse(t, Sweep.minorHint(t));
         assertFalse(Sweep.minorHint(null));
     }
@@ -198,6 +199,13 @@ public class Round23Test {
         assertEquals(Women.NONE, Women.sign(room("willpower", "I will win", "chase the grant"), Prefs.NONE));
         for (String n : Sweep.NAMES) assertFalse(n + " is on the men's list", Women.textSign(n, "", "") == Women.MAN);
         assertEquals("inside a word it is no name", Women.NONE, Women.textSign("johnsonville", "tompkins", ""));
+        assertEquals("a last name or a place", Women.NONE, Women.textSign("Olivia Martin", "zoe_jackson", ""));
+        assertEquals(Women.WEAK, Women.textSign("San Diego Beauty", "sdb", "lashes and nails"));
+        assertEquals("as the first word it is his", Women.MAN, Women.textSign("Martin", "x", ""));
+        assertEquals(Women.MAN, Women.textSign("x", "martin.live", ""));
+        assertEquals("Julian is not Julia", 1, Sweep.hintOf("julia", "Julian", "julian_x"));
+        assertEquals(1, Sweep.hintOf("diana", "Indiana Mike", "x"));
+        assertEquals(Women.MAN, Women.sign(room("ncdave", "North Carolina Dave", ""), Prefs.NONE));
     }
 
     @Test public void theWomenFilterKeepsFollowedCreatorsAndTopicsTjChose() {

@@ -44,9 +44,18 @@ final class Women {
     static int textSign(String nick, String user, String title) {
         String n = (nick == null ? "" : nick) + " " + (user == null ? "" : user);
         for (String e : MAN_EMOJI) if (n.contains(e)) return MAN;
-        Matcher m = LETTERS.matcher(n.toLowerCase(Locale.ROOT));
-        while (m.find()) if (MEN.contains(m.group())) return MAN;
+        if (man(nick) || man(user)) return MAN;
         return title != null && !title.isEmpty() && TITLE.matcher(title).find() ? WEAK : NONE;
+    }
+
+    private static boolean man(String name) {
+        if (name == null || name.isEmpty()) return false;
+        Matcher m = LETTERS.matcher(name.toLowerCase(Locale.ROOT));
+        for (boolean first = true; m.find(); first = false) {
+            String w = m.group();
+            if (MEN.contains(w) || first && MEN_FIRST.contains(w)) return true;
+        }
+        return false;
     }
 
     private static final String[] MAN_EMOJI = {"👨", "🤴", "🧔", "🙋‍♂", "💁‍♂", "♂"};
@@ -63,31 +72,39 @@ final class Women {
      * Chris, Sam, Alex, Jamie, Charlie, Angel, Terry...) and plain words (will, chase, grant) are left out.
      */
     private static final Set<String> MEN = new HashSet<>(Arrays.asList(
-            "mr", "mister", "sir", "king", "kingz", "prince", "bro", "bruh", "dude", "guy", "dad", "daddy", "dada", "papa", "papi", "husband", "hubby",
+            "mr", "mister", "sir", "kingz", "bro", "bruh", "dude", "guy", "dad", "daddy", "dada", "papa", "papi", "husband", "hubby",
             "uncle", "tio", "padre", "señor", "senor", "hombre", "grandpa", "gentleman", "bossman", "cowboy", "handyman",
-            "james", "john", "johnny", "robert", "bob", "michael", "mike", "mikey", "william", "bill", "billy", "david", "dave", "richard",
-            "rick", "ricky", "joseph", "joe", "joey", "thomas", "tom", "tommy", "charles", "chuck", "christopher", "daniel", "dan", "danny",
-            "matthew", "matt", "anthony", "tony", "mark", "marcus", "donald", "steven", "stephen", "steve", "paul", "andrew", "andy",
-            "joshua", "josh", "kenneth", "ken", "kenny", "kevin", "kev", "brian", "bryan", "george", "timothy", "tim", "timmy", "ronald", "ron",
+            "john", "johnny", "robert", "bob", "michael", "mike", "mikey", "william", "bill", "billy", "david", "dave", "richard",
+            "rick", "ricky", "joe", "joey", "tom", "tommy", "chuck", "christopher", "daniel", "dan", "danny",
+            "matthew", "matt", "anthony", "tony", "mark", "marcus", "donald", "steven", "stephen", "steve", "andrew",
+            "joshua", "josh", "kenneth", "ken", "kenny", "kevin", "kev", "brian", "bryan", "timothy", "tim", "timmy", "ronald", "ron",
             "edward", "eddie", "jason", "jeffrey", "jeff", "geoff", "ryan", "jacob", "jake", "gary", "nicholas", "nick", "eric", "erik", "jonathan",
-            "jon", "larry", "justin", "scott", "scotty", "brandon", "benjamin", "ben", "benny", "samuel", "gregory", "greg", "frank",
-            "raymond", "patrick", "jack", "dennis", "jerry", "tyler", "aaron", "jose", "adam", "nathan", "nate", "henry", "zachary", "zach", "zack",
-            "douglas", "doug", "peter", "pete", "kyle", "noah", "ethan", "jeremy", "walter", "walt", "keith", "austin", "roger", "sean",
-            "shaun", "shawn", "gerald", "carl", "harold", "dylan", "arthur", "lawrence", "jesse", "juan", "bruce", "willie", "alan", "allen",
-            "ralph", "roy", "eugene", "randy", "louis", "russell", "russ", "vincent", "vince", "vinny", "philip", "phillip", "phil", "bradley", "brad",
-            "carlos", "luis", "miguel", "jorge", "pedro", "manuel", "manny", "antonio", "francisco", "alejandro", "ricardo", "fernando", "roberto", "javier",
-            "eduardo", "sergio", "hector", "raul", "oscar", "ruben", "diego", "pablo", "rafael", "enrique", "alberto", "mario", "marco", "marcos", "cesar",
-            "victor", "ernesto", "ivan", "omar", "andres", "julio", "armando", "gustavo", "gerardo", "salvador", "alfredo", "arturo", "ramon",
+            "jon", "larry", "justin", "scotty", "brandon", "benjamin", "ben", "benny", "samuel", "gregory", "greg", "frank",
+            "raymond", "jack", "dennis", "jerry", "aaron", "adam", "nathan", "nate", "zachary", "zach", "zack",
+            "doug", "peter", "pete", "kyle", "noah", "ethan", "jeremy", "walter", "walt", "keith", "roger", "sean",
+            "shaun", "shawn", "gerald", "carl", "dylan", "jesse", "bruce", "willie", "alan",
+            "ralph", "roy", "eugene", "randy", "russ", "vince", "vinny", "philip", "phillip", "phil", "bradley", "brad",
+            "miguel", "jorge", "pedro", "manuel", "manny", "alejandro", "ricardo", "fernando", "roberto", "javier",
+            "eduardo", "sergio", "hector", "raul", "oscar", "ruben", "pablo", "rafael", "enrique", "alberto", "mario", "marco", "cesar",
+            "ernesto", "ivan", "omar", "andres", "julio", "armando", "gustavo", "gerardo", "salvador", "alfredo", "arturo", "ramon",
             "jamal", "tyrone", "darnell", "terrell", "deshawn", "malik", "marquis", "tyrell", "lamar", "darius", "reggie", "reginald", "jermaine", "andre",
-            "trevor", "travis", "derek", "derrick", "dustin", "cody", "chad", "corey", "craig", "todd", "troy", "wayne", "dwayne", "duane", "earl",
-            "ernest", "ernie", "floyd", "fred", "freddy", "glenn", "howard", "ian", "isaac", "jared", "joel", "keegan", "kurt", "lance",
-            "leonard", "leon", "liam", "lucas", "luke", "martin", "marty", "mason", "maurice", "mitch", "mitchell", "neil", "norman", "nolan", "oliver",
-            "preston", "quentin", "quinton", "rob", "rodney", "ross", "seth", "spencer", "stanley", "ted", "teddy", "theodore", "trent", "tristan",
-            "tucker", "wade", "warren", "wesley", "wyatt", "xavier", "zane", "gabriel", "caleb", "connor", "conner", "owen", "brett",
-            "brent", "bryce", "calvin", "clayton", "clint", "clinton", "colin", "collin", "cole", "colton", "cooper", "curtis", "damon",
-            "damian", "darren", "darryl", "daryl", "devin", "dominic", "donnie", "donny", "elijah", "eli", "emmanuel", "evan", "felix", "garrett",
-            "gavin", "gilbert", "harry", "herman", "hugo", "irving", "isaiah", "jackson", "jeremiah", "jerome", "jimmy", "jim", "kirk", "lonnie",
-            "ahmed", "mohamed", "mohammed", "muhammad", "ibrahim", "hassan", "hussein", "mustafa", "abdul", "abdullah", "yusuf", "raj", "ravi"));
+            "trevor", "derek", "derrick", "dustin", "cody", "chad", "corey", "dwayne", "duane", "earl",
+            "ernest", "ernie", "fred", "freddy", "ian", "isaac", "jared", "joel", "keegan", "kurt",
+            "leon", "liam", "lucas", "luke", "marty", "mitch",
+            "quentin", "quinton", "rob", "rodney", "seth", "ted", "teddy", "theodore", "trent", "tristan",
+            "wyatt", "xavier", "zane", "caleb", "connor", "conner", "brett",
+            "brent", "bryce", "calvin", "clint", "colin", "collin", "cole", "colton", "damon",
+            "damian", "darren", "darryl", "daryl", "dominic", "donnie", "donny", "elijah", "eli", "emmanuel", "evan", "felix", "garrett",
+            "gavin", "harry", "herman", "hugo", "irving", "jeremiah", "jimmy", "jim", "kirk", "lonnie",
+            "julian", "juliano", "brendan", "laurence", "laurent", "mariano", "ahmed", "mohamed", "mohammed", "muhammad", "ibrahim", "hassan", "hussein", "mustafa", "abdul", "abdullah", "yusuf", "raj", "ravi"));
+
+    /** Men's names that are as often a last name or a place ("Olivia Martin", "San Jose"): only as the first word. */
+    private static final Set<String> MEN_FIRST = new HashSet<>(Arrays.asList(
+            "martin", "jackson", "thomas", "allen", "scott", "mitchell", "cooper", "james", "lawrence", "mason", "owen", "curtis", "howard",
+            "warren", "wade", "spencer", "tucker", "henry", "ross", "russell", "gilbert", "clayton", "clinton", "stanley", "preston", "wesley", "tyler",
+            "gabriel", "oliver", "craig", "todd", "arthur", "george", "patrick", "vincent", "victor", "neil", "joseph", "charles", "nolan", "norman",
+            "travis", "douglas", "diego", "jose", "francisco", "antonio", "marcos", "louis", "paul", "carlos", "troy", "king", "prince", "isaiah",
+            "jerome", "maurice", "leonard", "harold", "floyd", "wayne", "lance", "glenn", "luis", "juan"));
 
     private Women() { }
 }

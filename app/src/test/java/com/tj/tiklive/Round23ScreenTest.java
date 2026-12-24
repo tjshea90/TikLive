@@ -191,8 +191,9 @@ public class Round23ScreenTest {
     }
 
     @Test public void aGridThatRestsAtItsTopIsSortedAnewOnceWhenThePhoneIsDone() throws Exception {
+        women = 40;                                                       // more than a screenful: nothing is asked for its end
         openGrid();
-        women = 30;
+        women = 90;
         looking = sweeping = false;
         ShadowLooper.idleMainLooper(20, TimeUnit.SECONDS);
         until("the kept list", () -> count("kept=1") == 1 && !flag("browseLoading"));
@@ -201,6 +202,45 @@ public class Round23ScreenTest {
         ShadowLooper.idleMainLooper();
         assertEquals(1, count("kept=1"));
         assertFalse(flag("phoneSweeping"));
+    }
+
+    @Test public void aFingerOnTheGridKeepsItAsItIsWhenThePhoneIsDone() throws Exception {
+        women = 40;
+        openGrid();
+        women = 90;
+        looking = sweeping = false;
+        Field f = BrowseView.class.getDeclaredField("touchedAt");
+        f.setAccessible(true);
+        f.set(grid(), Long.MAX_VALUE / 2);                                // Tj is touching it
+        List<String> before = users();
+        ShadowLooper.idleMainLooper(20, TimeUnit.SECONDS);
+        until("the last poll", () -> count("/feedinfo?go=1") > 0 && !flag("phoneSweeping"));
+        assertEquals(0, count("kept=1"));
+        assertEquals(before, users());
+    }
+
+    @Test public void aLaterPageNeverReordersTheCardsBeforeIt() throws Exception {
+        new Prefs(app).setBrowseFilter(Prefs.FILTER_WOMEN);
+        BrowseView v = new BrowseView(app, new Prefs(app), new BrowseView.Listener() {
+            @Override public void onPick(List<Room> shown, int index) { }
+            @Override public void onRefresh() { }
+            @Override public void onMore() { }
+            @Override public void onClose() { }
+            @Override public void onSettings() { }
+            @Override public void onHold(Room r) { }
+        });
+        List<Room> first = new ArrayList<>(), later = new ArrayList<>();
+        for (int i = 0; i < 6; i++) { first.add(live("kayla" + i, "Kayla", 10 + i)); later.add(live("lauren" + i, "Lauren", 100 + i)); }
+        v.replaceAll(first);
+        List<String> before = names(v.shownRooms());
+        assertTrue(v.addAll(later));
+        assertEquals(before, names(v.shownRooms()).subList(0, 6));
+        assertTrue(names(v.shownRooms()).subList(6, 12).stream().allMatch(x -> x.startsWith("lauren")));
+        List<Room> again = new ArrayList<>();
+        again.add(live("kayla3", "Kayla", 999));                          // seen again with more viewers: it keeps its page
+        v.addAll(again);
+        assertEquals(12, v.shownCount());
+        assertTrue(names(v.shownRooms()).subList(0, 6).contains("kayla3"));
     }
 
     // ---------------------------------------------------------------- the phone's lists

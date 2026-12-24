@@ -102,9 +102,9 @@ final class Sweep {
 
     /** A live that says its host is under 18 or is about school: "15 y/o", "im 16", "17f", "high school", "8th grade", "teen". */
     private static final Pattern MINOR_HINT = Pattern.compile(
-            "\\b(?:teen|teens|teenage\\w*|tween\\w*|preteen\\w*|under ?age\\w*|minors|middle ?school\\w*|high ?school\\w*|elementary school|"
+            "\\b(?:teen|teens|teenage\\w*|tween\\w*|preteen\\w*|(?<!\\bno )under ?age\\w*|(?<!\\bno )(?<!\\bnot for )minors|middle ?school\\w*|high ?school\\w*|elementary school|"
                     + "(?:[6-9]|1[0-2])th grade\\w*|freshman|sophomore|"
-                    + "(?:i'?m|i am|age|aged|turning|just turned) ?1[0-7](?![/0-9])|1[0-7]f|1[0-7] ?(?:yo|y/o)|1[0-7] ?(?:yrs?|years?) ?olds?)\\b",
+                    + "(?:i'?m|i am|age|aged|turning|just turned) ?1[0-7](?![/0-9]| ?(?:w(?:ee)?ks?|months?|days?|min(?:ute)?s?|hours?|hrs|years? sober|years? clean|lbs|k\\b|%))|1[0-7]f|1[0-7] ?(?:yo|y/o)|1[0-7] ?(?:yrs?|years?) ?olds?)\\b",
             Pattern.CASE_INSENSITIVE);
 
     /** Whether a live's own words say it is a minor's: such a live is left out of what the background search adds. */
@@ -120,18 +120,19 @@ final class Sweep {
             "penny", "robin", "toni", "leslie", "dominique", "ariel", "jackie", "jessie", "dana", "tracy", "stacy", "stacey", "shannon", "sasha", "virginia",
             "carmen", "mercedes", "dawn", "holly", "ebony", "shelby", "courtney", "guadalupe", "rosa", "ana", "kelly", "marina", "marie", "kendra", "andrea",
             "simone", "imani", "mary", "ramona", "regina", "victoria", "selena", "kim", "melody", "iris", "blanca", "celeste", "deja", "karen", "sandra",
-            "lena", "lucia", "kara", "tara", "asia"));
+            "lena", "lucia", "kara", "tara", "asia", "carolina", "chelsea"));
 
     /** Whether a creator's shown name or @name has, as a word of its own, a first name that is almost only women's. */
     static boolean womansName(String nick, String user) { return hasName(nick) || hasName(user); }
 
     /**
      * Whether a live found by searching the woman's name {@code word} is by someone who carries it: as a word of their names,
-     * or, for names of five letters and more, inside them (@kaylarose22). Names that are also words or men's never count.
+     * or, for names of five letters and more, inside them (@kaylarose22). Names that are also words or men's never count, nor
+     * does a creator whose names say a man ("Julian" holds "julia", "Brendan" "brenda").
      */
     static boolean nameHint(String word, String nick, String user) {
         if (word == null || !NAME_SET.contains(word) || NOT_A_SIGN.contains(word)) return false;
-        return carries(word, nick) || carries(word, user);
+        return (carries(word, nick) || carries(word, user)) && Women.textSign(nick, user, "") != Women.MAN;
     }
 
     /**

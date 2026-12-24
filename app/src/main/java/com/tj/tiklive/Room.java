@@ -110,6 +110,13 @@ public final class Room {
         return GUESS_WORDS.matcher(l).find() || Sweep.womansName(nick, user);
     }
 
+    private transient int minorCache = -1;
+    /** Round 23: {@link Sweep#minorHint} of its title and names, worked out once (the women's list looks at every live often). */
+    boolean saysMinor() {
+        if (minorCache < 0) minorCache = Sweep.minorHint(title + " " + nick + " " + user) ? 1 : 0;
+        return minorCache == 1;
+    }
+
     /** Title and names, normalised for {@link Topics#matchesNorm} (cached). */
     String normText() {
         if (normCache == null) normCache = Topics.normText(title + " " + nick + " " + user);

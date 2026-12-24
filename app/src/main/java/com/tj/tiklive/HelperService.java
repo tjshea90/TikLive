@@ -405,6 +405,7 @@ public final class HelperService extends Service {
                     if (busyPage) { body = err(busyText); break; }
                     int q = num(u, "quality", -1);
                     List<Room> fr = null;
+                    final int sg = sweepGen;            // round 23: a live opened meanwhile ends the search: not begun again behind it
                     boolean keep = "1".equals(u.getQueryParameter("keep")), fresh = true;
                     int sort = num(u, "sort", TikTokBridge.SORT_NONE);
                     // Round 23: w=1: only women's lives (the tablet's "Women" filter), so its pages and counts are theirs.
@@ -432,7 +433,7 @@ public final class HelperService extends Service {
                         else fr = bridge.feed(from(u), count(u), 20000);
                     }
                     if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
-                    if (keep && !ram) { sweepWomen = women; sweepHas = at[0] + fr.size(); sweep(true); }          // round 23: and search meanwhile
+                    if (keep && !ram && sg == sweepGen) { sweepWomen = women; sweepHas = at[0] + fr.size(); sweep(true); }          // round 23: and search meanwhile
                     JSONObject fo = roomsJson(fr, !fr.isEmpty() ? "" : look ? bridge.lookWhy() : bridge.whyEmpty(null, 0), "", q);
                     if (look) fo.put("at", at[0]);
                     if (keep) {
@@ -783,14 +784,16 @@ public final class HelperService extends Service {
                 String st;
                 busyStart();
                 try { st = b.sweepStep(sweepSince.get(), waits); }
-                finally { busyEnd(!asleep); }
+                finally { busyEnd(!asleep); }            // with the short linger: else the phone may doze off between two searches
                 if ("wait".equals(st)) {
                     if (++waits > SWEEP_WAITS) { why = "no TikTok page was ready"; rest = true; break; }
                     Thread.sleep(1000);
                     continue;
                 }
+                if (gen != sweepGen) break;              // stopped from outside: its reason counts, and no rest
                 waits = 0;
-                if (!"ok".equals(st)) { why = st; rest = true; break; }
+                // Round 23: enough searches for one visit is no fault: Tj's next scroll starts it again at once.
+                if (!"ok".equals(st)) { why = st; rest = sweepSince.get() < Sweep.PER_INTEREST; break; }
                 calls++;
                 sweepSince.incrementAndGet();
                 long gap = b.sweepGap(sweepHas, sweepWomen);
@@ -804,12 +807,14 @@ public final class HelperService extends Service {
             rest = true;
         } finally {
             if (why.isEmpty()) why = sweepStopWhy.isEmpty() ? "the helper rests" : sweepStopWhy;
+            boolean last;
             synchronized (this) {
-                if (sweepThread == Thread.currentThread()) { sweeping = false; sweepThread = null; }
+                last = sweepThread == Thread.currentThread();
+                if (last) { sweeping = false; sweepThread = null; }
                 if (rest) sweepRestUntil = SystemClock.elapsedRealtime() + SWEEP_REST_MS;
             }
             Thread.interrupted();                    // the file below is written whole
-            try { b.sweepEnd(why, calls, ran); } catch (Throwable e) { Diag.log("background search: " + e); }
+            try { b.sweepEnd(why, calls, ran, last); } catch (Throwable e) { Diag.log("background search: " + e); }
         }
     }
 
@@ -1118,6 +1123,8 @@ public final class HelperService extends Service {
             List<Room> fr = bridge.browseAll(from(u), count(u), 26000, num(u, "sort", TikTokBridge.SORT_NONE));
             return rooms(fr, fr.isEmpty() ? bridge.whyEmpty(null, 0) : "", "", q);
         }
+        // Round 23: the topic's own searches go first (they took turns with the background search and came up to 45% later).
+        if (!Topics.WOMEN.equals(t) && !Reco.isPicks(t)) stopSweep("another topic was opened on the tablet");
         List<String> sources = Topics.sources(t);
         int from = from(u), n = count(u);
         int sort = num(u, "sort", TikTokBridge.SORT_NONE);

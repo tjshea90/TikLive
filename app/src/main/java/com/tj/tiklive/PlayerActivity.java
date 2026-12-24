@@ -1926,8 +1926,11 @@ public final class PlayerActivity extends Activity {
         pollSoon(500);
     }
 
+    private boolean browseFresh;                        // the load in flight is a fresh first page
+
     /** The first page again at once, whatever load is on its way ({@code how}: see loadBrowse). */
     private void browseAnew(String how) {
+        if (browseLoading && browseFresh && "kept".equals(how)) how = "quick";      // that fresh list is still wanted: it follows in 8 s
         browseGen++;
         PhoneLink.cancel(browseCall);
         browseLoading = false;
@@ -1974,7 +1977,7 @@ public final class PlayerActivity extends Activity {
                 boolean grew = total > phoneTotal;
                 phoneTotal = total;
                 phoneLooking = busy && Topics.ALL.equals(prefs.browseTopic());
-                phoneSweeping = f.optBoolean("sweep");
+                phoneSweeping = swept && f.optBoolean("sweep");
                 phoneFypCalls = f.optBoolean("fc");
                 browse.setPhoneTotal(total);                // round 18 (F3): the count line says how many the phone holds
                 browse.setLooking(phoneLooking);
@@ -2003,7 +2006,7 @@ public final class PlayerActivity extends Activity {
                 if (keptReloadDone || browseLoading) return;
                 keptReloadDone = true;
                 // Round 23: only when the grid rests at its top: it never changes under Tj's finger.
-                if (browse.restsAtTop()) loadBrowse(true, 0, "kept");
+                if (browse.restsAtTop()) loadBrowse(true, 0, "rest");
                 else browse.setNote("The phone found " + total + " lives: ⟳ shows them in order.");
             });
         });
@@ -2124,7 +2127,10 @@ public final class PlayerActivity extends Activity {
      * lives it kept, then the fresh list is asked 8 s later; "kept" is the list again from what the phone found while
      * it kept looking (no page load on the phone).
      */
-    private void loadBrowse(boolean fresh, int attempt, String how) {
+    private void loadBrowse(boolean fresh, int attempt, String how0) {
+        // Round 23: "rest" is "kept" asked by itself: put on the screen only if the grid still rests at its top when it comes.
+        final boolean rests = "rest".equals(how0);
+        final String how = rests ? "kept" : how0;
         if (browseLoading || destroyed || browse == null) return;
         // Round 14 F22, round 22 F2: "look": a fresh look at the end of a dry list. Its lives are ADDED on both devices (the
         // long list Tj scrolled through stays, and the phone's places in it), not put in place of it.
@@ -2133,17 +2139,18 @@ public final class PlayerActivity extends Activity {
         // takes it from the profile. closeProfile reloads a stale grid.
         if (profileOpen()) { gridWaits = true; return; }
         browseLoading = true;
+        browseFresh = fresh && !"kept".equals(how);
         if (fresh && !"kept".equals(how)) keptReloadDone = false;
         if (!Topics.ALL.equals(prefs.browseTopic()) && phoneLooking) {     // "still looking" is about All only
             phoneLooking = false;
             browse.setLooking(false);
         }
-        if (phoneSweeping && !sweptTopic()) { phoneSweeping = false; browse.setSearching(""); }          // round 23
+        if (!sweptTopic()) { sweepOpen = false; if (phoneSweeping) { phoneSweeping = false; browse.setSearching(""); } }          // round 23
         final int gen = ++browseGen;
         final int from = fresh ? 0 : browseFetched;
         final String topic = prefs.browseTopic();
         final boolean all = Topics.ALL.equals(topic);
-        browse.setLoading(true, fresh ? "Finding lives…" : look ? "Looking again for fresh lives…" : "Finding more lives…");
+        browse.setLoading(true, fresh ? "Finding lives…" : look ? "Looking again for fresh lives…" : browse.isEmpty() ? "Finding more lives…" : "");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
         // The phone's reason for an empty list, where a topic's lives came from, then (All) its count, still looking, kept.
         final String[] meta = newMeta();
@@ -2209,6 +2216,11 @@ public final class PlayerActivity extends Activity {
                     return;
                 }
                 browseLinkDown = false;
+                if (rests && !browse.restsAtTop()) {
+                    browse.setLoading(false, "");
+                    browse.setNote("The phone found " + phoneTotal + " lives: ⟳ shows them in order.");
+                    return;
+                }
                 if (all) {
                     phoneLooking = !meta[3].isEmpty();
                     if (!meta[2].isEmpty()) phoneTotal = Integer.parseInt(meta[2]);
@@ -4402,6 +4414,7 @@ public final class PlayerActivity extends Activity {
                 gridWaits = false;
                 if (started && (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000)) loadBrowse(true);
             }
+            if (started && !browseLoading) searchAgain();          // round 23: the profile ended the phone's search
             lookAgainSoon();               // round 22 (F2): none ran under the profile
             return;
         }

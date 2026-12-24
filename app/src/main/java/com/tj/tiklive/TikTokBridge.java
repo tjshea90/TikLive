@@ -220,7 +220,7 @@ public final class TikTokBridge {
     /** Round 15: a chain for a channel (made when new). Hold {@code lock}. */
     private Discover.Chain chain(String ch, boolean ours) {
         Discover.Chain c = chains.get(ch);
-        if (c == null) { c = new Discover.Chain(ch, ours); chains.put(ch, c); }
+        if (c == null) { c = new Discover.Chain(ch, ours); c.signedOff = signedFeedNever; chains.put(ch, c); }
         return c;
     }
 
@@ -903,7 +903,7 @@ public final class TikTokBridge {
 
     /** {@link Women#shown} with the marks the tablet sent; lives whose own words say under 18 never. */
     private static boolean womanShown(Room r) {
-        return Women.shown(r, phoneMarkOf(r.user)) && !Sweep.minorHint(r.title + " " + r.nick + " " + r.user);
+        return Women.shown(r, phoneMarkOf(r.user)) && !r.saysMinor();
     }
 
     /** The list handed out page by page, with what came in since; begun anew when the tablet's filter changed. Hold {@code lock}. */
@@ -1013,6 +1013,7 @@ public final class TikTokBridge {
         while (sweepOn && SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
             sleepWait(700);
             synchronized (lock) {
+                if (snapWomen != women) return new ArrayList<>();          // the tablet's filter changed: nobody waits for this
                 extendFeedSnap(sort, women);
                 if (from < snap.size()) return sub(snap, from, n);
             }
@@ -1416,13 +1417,20 @@ public final class TikTokBridge {
             Discover.Chain c = chains.get(ch);
             if (c != null && c.signedOff && c.replayOff) return;
             if (c != null && !c.signedOff) {
-                if (signedFeedBusy) { c.lastSent = ""; return; }          // not sent: the same page may be asked next time
+                if (signedFeedBusy) { signedNext = new String[]{url, ch}; return; }          // the other channel's ask: right after this one
                 signedFeedBusy = true;
                 final int load = loads;
                 new Thread(() -> {
-                    try { signedFeed(c, url, load); }
-                    catch (Throwable e) { Diag.log("signed feed ask: " + e); }          // never the helper's process
-                    finally { synchronized (lock) { signedFeedBusy = false; } }
+                    Discover.Chain k = c; String at = url;
+                    while (true) {
+                        try { if (k != null) signedFeed(k, at, load); }
+                        catch (Throwable e) { Diag.log("signed feed ask: " + e); }          // never the helper's process
+                        synchronized (lock) {
+                            String[] p = signedNext; signedNext = null;
+                            if (p == null || load != loads || backoff.active(SystemClock.elapsedRealtime())) { signedFeedBusy = false; break; }
+                            k = chains.get(p[1]); at = p[0];
+                        }
+                    }
                 }, "signed-feed").start();
                 return;
             }
@@ -1434,7 +1442,9 @@ public final class TikTokBridge {
         js("window.__tlGet && window.__tlGet(" + JSONObject.quote(id) + "," + JSONObject.quote(url) + ")");
     }
 
+    private String[] signedNext;                     // the feed ask that waits for the one on its way: {address, channel}; hold lock
     private boolean signedFeedBusy;                  // hold lock
+    private boolean signedFeedNever;                 // TikTok answered 403 to a signed feed ask; hold lock
     private int feedGain;                            // round 23: new lives TikTok's LIVE feed itself brought; hold lock
 
     /** Round 23: new lives from the LIVE feed since the helper started (the harvest's own yield: the search adds lives too). */
@@ -1442,16 +1452,18 @@ public final class TikTokBridge {
 
     /**
      * Round 23: one page of a LIVE feed channel, asked as a signed call in the open page (as the search and the lookups are);
-     * its lives join the feed and its paging the chain, as the page's own answers do. Only "too many" (429) pauses everything:
-     * the signing is TikLive's own doing, so a 403 ends this chain only. Worker thread.
+     * its lives join the feed and its paging the chain, as the page's own answers do. Worker thread.
      */
     private void signedFeed(Discover.Chain c, String url, int load) {
         if (!paceSigned()) return;
         String[] a = apiCall("GET", url, "", true, 9000, load);
-        synchronized (lock) { if (load != loads || chains.get(c.ch) != c) return; }       // the page moved on: this says nothing
         int http = a == null ? 0 : parseInt(a[0]);
         String text = a == null ? "" : a[1];
-        if (http == 429) refusedBy(http, "a signed feed ask");
+        // As a plain repeat's: "too many" and a 403 on the main channel pause everything. A 403 also ends the signed asks for as
+        // long as the helper runs (the signing may be what TikTok does not take): it must not bring on a pause again and again.
+        if (http == 429 || http == 403 && c.main) refusedBy(http, "a signed feed ask");
+        if (http == 403) synchronized (lock) { signedFeedNever = true; for (Discover.Chain k : chains.values()) k.signedOff = true; }
+        synchronized (lock) { if (load != loads || chains.get(c.ch) != c) return; }       // the page moved on: this says nothing
         List<Room> rs = http == 200 ? Discover.roomsOf(text, 80) : new ArrayList<>();
         LinkedHashMap<String, String> paging = http == 200 ? Discover.paging(text) : new LinkedHashMap<>();
         boolean readable = http == 200 && (!rs.isEmpty() || paging.containsKey("has_more"));
@@ -1461,7 +1473,8 @@ public final class TikTokBridge {
         synchronized (lock) {
             long now = SystemClock.elapsedRealtime();
             c.signedAnswer(readable);
-            if (http == 403) { c.signedOff = true; c.replayOff = true; c.stop("http 403"); }
+            if (!readable) c.lastSent = "";                    // the same page may be asked again
+            if (http == 403 && !c.main) c.stop("http 403");
             if (c.signedOff) off = http == 403 ? "http 403" : c.signedBad + " with nothing readable (http " + http + ")";
             if (readable) {
                 for (Room r : rs) {
@@ -3373,7 +3386,7 @@ public final class TikTokBridge {
     private int fypCalls(LinkedHashMap<String, String> cand, long until) {
         int items = 0, http = 0;
         if (!fypByCalls() || !ensurePage(6000)) return 0;
-        for (int i = 0; i < FYP_CALLS && cand.size() < FYP_MAX && until - SystemClock.elapsedRealtime() > 3000; i++) {
+        for (int i = 0; i < FYP_CALLS && fypByCalls() && cand.size() < FYP_MAX && until - SystemClock.elapsedRealtime() > 3000; i++) {
             if (!paceSigned()) break;
             final int load;
             synchronized (lock) { load = loads; lastUse = SystemClock.elapsedRealtime(); }
@@ -3382,14 +3395,15 @@ public final class TikTokBridge {
             synchronized (lock) { moved = load != loads; }
             if (a == null) { if (moved) return items; break; }
             http = parseInt(a[0]);
-            refusedBy(http == 403 ? 0 : http, "the For You list");      // a guessed address: 403 ends these calls, not everything
+            refusedBy(http, "the For You list");               // 403 and 429 pause everything, as the page's own answers to it do
             int n = http == 200 ? Reco.fypLives(a[1], cand) : 0;
             if (n == 0) break;
             items += n;
         }
         if (items == 0) {
-            synchronized (lock) { fypCallsDeadUntil = SystemClock.elapsedRealtime() + FYP_CALLS_DEAD_MS; }
-            Diag.log("for you list by calls: nothing (http " + http + "); the For You page is opened instead, when the phone has time");
+            // After a 403 never again while the helper runs: the page's own reading is left.
+            synchronized (lock) { fypCallsDeadUntil = http == 403 ? Long.MAX_VALUE : SystemClock.elapsedRealtime() + FYP_CALLS_DEAD_MS; }
+            Diag.log("for you list by calls: nothing (http " + http + "); it is read from the For You page instead, when the phone has time");
         } else Diag.log("for you list by calls: " + items + " videos, " + cand.size() + " creators live");
         return items;
     }
@@ -3421,6 +3435,11 @@ public final class TikTokBridge {
         LinkedHashMap<String, String> byCalls = new LinkedHashMap<>();
         int called = fypCalls(byCalls, t0 + Math.max(4000, Math.min(waitMs, 30_000) - 10_000));
         if (called == 0 && callsOnly) { fypWhy = "the phone is still looking for lives in its page"; return new ArrayList<>(); }
+        // Round 23: a check, a pause or a live Tj opened meanwhile: the For You page is not opened after the calls.
+        if (called == 0 && (captcha || backoffActive() || manualBusy() || liveAskAt > t0)) {
+            fypWhy = "the phone's page was needed, or TikTok asked for a pause";
+            synchronized (lock) { return new ArrayList<>(fypRooms); }
+        }
         if (called > 0) {
             cand = byCalls;
             carried = new ArrayList<>();
@@ -3908,7 +3927,7 @@ public final class TikTokBridge {
             // and the picks mark theirs).
             List<Room> copies = new ArrayList<>(got.size());
             for (Room r : got) copies.add(Room.fromJson(r.toJson()));
-            synchronized (lock) { long now = SystemClock.elapsedRealtime(); for (Room r : copies) if (!Sweep.minorHint(r.title + " " + r.nick + " " + r.user)) intoFeed(r, now); }
+            synchronized (lock) { long now = SystemClock.elapsedRealtime(); for (Room r : copies) if (!r.saysMinor()) intoFeed(r, now); }
         }
         String sum = "search calls (" + kind + "): " + asked.get() + " words, " + got.size() + " lives in " + (SystemClock.elapsedRealtime() - t0) + " ms";
         synchronized (detail) { if (detail.length() > 0) sum += " [" + detail + "]"; }
@@ -3923,6 +3942,7 @@ public final class TikTokBridge {
     private final Sweep.Tally sweepTally = new Sweep.Tally();         // since the helper started; hold lock
     private final List<String> sweepNone = new ArrayList<>();         // words whose answers were empty, until a later one is not
     private final StringBuilder sweepLine = new StringBuilder();      // the log line being gathered (the search's thread only)
+    private int sweepAnswers;                        // answers in this run, bad ones too (the search's thread only)
     private int sweepRun, sweepSilent, sweepLineN, sweepLineNew;      // the search's thread only
     private long sweepLastAt = -1;                                    // elapsedRealtime of its last search
     private volatile String sweepWord = "";                           // the word searched last, for the tablet's line
@@ -3957,6 +3977,7 @@ public final class TikTokBridge {
         long now = SystemClock.elapsedRealtime();
         if (sweepLastAt < 0 || now - sweepLastAt > SWEEP_SAME_RUN_MS) { sweepRun = 0; sweep.newRun(); }
         sweepSilent = 0;
+        sweepAnswers = 0;
         sweepNone.clear();
     }
 
@@ -3998,13 +4019,14 @@ public final class TikTokBridge {
         String[] a = apiCall("GET", url, "", true, 9000, load);
         if (Thread.currentThread().isInterrupted()) return "stopped";
         long now = SystemClock.elapsedRealtime();
-        if (a == null) {
+        if (a == null || parseInt(a[0]) <= 0) {
             boolean moved;
             synchronized (lock) { moved = load != loads; sweepTally.unanswered++; }
             if (moved) return "wait";                                  // another page opened: that word comes round again
             return ++sweepSilent >= SWEEP_SILENT_STOP ? "TikTok's page did not answer " + SWEEP_SILENT_STOP + " searches in a row" : "wait";
         }
         sweepSilent = 0;
+        sweepAnswers++;
         sweepRun++;
         sweepLastAt = now;
         int http = parseInt(a[0]);
@@ -4056,7 +4078,7 @@ public final class TikTokBridge {
         List<Room> live = new ArrayList<>();
         for (Room r : rooms) {
             liveBySearch(r);
-            if (!r.isLive() || r.user.isEmpty() || Sweep.minorHint(r.title + " " + r.nick + " " + r.user)) continue;
+            if (!r.isLive() || r.user.isEmpty() || r.saysMinor()) continue;
             r.womanHint = Sweep.hintOf(word, r.nick, r.user);
             live.add(r);
         }
@@ -4090,12 +4112,12 @@ public final class TikTokBridge {
     }
 
     /** The search's thread ends ({@code ranMs}: how long it searched; {@code why}): what it learned goes to disk. */
-    void sweepEnd(String why, int calls, long ranMs) {
-        sweepOn = false;
+    void sweepEnd(String why, int calls, long ranMs, boolean last) {
+        if (last) sweepOn = false;
         long wall = System.currentTimeMillis();
         synchronized (lock) { sweepTally.busyMs += ranMs; }
         // TikTok's check or "slow down" came while it searched: whoever brought it on, the next searches are slower.
-        if (calls > 0 && (captcha || backoffActive())) sweep.refused(wall);
+        if (sweepAnswers > 0 && (captcha || backoffActive())) sweep.refused(wall);
         sweepSaid = why;
         sweepLogNow();
         Discover.STATS.set("background search", sweepText());

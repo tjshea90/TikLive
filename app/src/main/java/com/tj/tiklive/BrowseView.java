@@ -311,6 +311,8 @@ final class BrowseView extends LinearLayout {
                 .setItems(items, (d, w) -> {
                     if (w == prefs.browseOrder()) return;
                     prefs.setBrowseOrder(w);
+                    for (Room r : all.values()) r.batch = 0;          // round 23: a new order sorts the whole list
+                    batch = 0;
                     rebuild();
                     listener.onSort();
                 })
@@ -803,6 +805,7 @@ final class BrowseView extends LinearLayout {
         if (id.equals(prefs.browseTopic())) return;
         prefs.setBrowseTopic(id);
         phoneTotal = 0;                                // round 18 (F3): the next All list says it again
+        infoLines(false);
         if (!Topics.ALL.equals(id)) prefs.setTopicUse(bumpUse(prefs.topicUse(), id, 1));     // round 14 F27
         note = "";
         all.clear();
@@ -816,6 +819,8 @@ final class BrowseView extends LinearLayout {
 
     /** A reload: the new first page replaces the old list, and the card at the top of the screen stays there if it is still live. */
     void replaceAll(List<Room> rooms) {
+        sortedTotal = phoneTotal;
+        infoLines(false);
         all.clear();
         batch = 0;
         end = false;
@@ -843,9 +848,11 @@ final class BrowseView extends LinearLayout {
         int before = shown.size();
         boolean fresh = false;
         batch++;                                      // round 23: this page's lives go below the ones before
+        final boolean pickShown = prefs.browseOrder() == Prefs.ORDER_FORYOU && Topics.ALL.equals(prefs.browseTopic());
         for (Room r : rooms) {                        // a newer copy replaces the older (fresh stream addresses), in its page
             Room old = all.put(PlayerActivity.keyOf(r), r);
-            r.batch = old == null ? batch : old.batch;
+            // One already on the grid as a pick stays where it is.
+            r.batch = old != null ? old.batch : pickShown && picks.containsKey(PlayerActivity.keyOf(r)) ? 0 : batch;
             if (old == null) fresh = true;
         }
         // Round 14 F22: an endless list stays bounded on the 2 GB tablet: past MAX_KEPT the oldest kept lives go first
@@ -950,7 +957,7 @@ final class BrowseView extends LinearLayout {
         genderM = gm;
         liveCount = rooms.size();
         int order = prefs.browseOrder();
-        sortFor(shown, order);
+        if (f == 3) sortFor(shown, order);
         sortFor(favTop, order);
         guessOn = prefs.guessFemale();
         guessAgree = guessMarked = 0;
@@ -975,16 +982,25 @@ final class BrowseView extends LinearLayout {
             shown.addAll(guessed);
             shown.addAll(rest);
         } else {
-            if (f == Prefs.FILTER_WOMEN) {                   // round 23: the surer ones first (a mark, a name), then the rest
-                List<Room> sure = new ArrayList<>(), rest = new ArrayList<>();
-                for (Room r : shown) (r.follow > 0 || Women.sign(r, markFor(r)) == Women.STRONG ? sure : rest).add(r);
-                shown.clear();
-                shown.addAll(sure);
-                shown.addAll(rest);
-            }
             // Round 23: lives found later come after the ones Tj has seen (they sorted in among them, mostly above the screen, so
-            // scrolling on looked as if nothing new came). ⟳ or a tap on the count line sorts the whole list anew.
+            // scrolling on looked as if nothing new came). Each page is sorted by itself, so a later one never reorders the cards
+            // before it. ⟳ or a tap on the count line sorts the whole list anew.
             byBatch(shown);
+            List<Room> in = new ArrayList<>(shown);
+            shown.clear();
+            for (int i = 0, j; i < in.size(); i = j) {
+                for (j = i; j < in.size() && in.get(j).batch == in.get(i).batch; ) j++;
+                List<Room> part = new ArrayList<>(in.subList(i, j));
+                sortFor(part, order);
+                // The surer women first (a mark, a name), then the rest; an order by viewers stays one.
+                if (f == Prefs.FILTER_WOMEN && order == Prefs.ORDER_FORYOU && (Topics.ALL.equals(topicNow) || Topics.WOMEN.equals(topicNow))) {
+                    List<Room> sure = new ArrayList<>(), rest = new ArrayList<>();
+                    for (Room r : part) (r.follow > 0 || Women.sign(r, markFor(r)) == Women.STRONG ? sure : rest).add(r);
+                    part = sure;
+                    part.addAll(rest);
+                }
+                shown.addAll(part);
+            }
         }
         shown.addAll(0, favTop);
         favLive = favTop.size();
@@ -1077,10 +1093,21 @@ final class BrowseView extends LinearLayout {
      * hides, and that the order is over those seen, not over all of TikTok.
      */
     private void updateInfo() {
+        infoLines(true);
         if (!message.isEmpty()) { info.setText(message); return; }
         String src = Topics.ALL.equals(prefs.browseTopic()) && !sourceLine.isEmpty() ? sourceLine + tunedNote() + "\n" : "";
         int phoneN = Topics.ALL.equals(prefs.browseTopic()) ? phoneTotal : 0;
         info.setText(src + infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive, phoneN, searching, canMix()));
+    }
+
+    private int infoMin;
+    /**
+     * Round 23: the line's height only grows within a list ({@code keep}; false: it starts afresh). The searched word changes
+     * every few seconds, and a line more or less moved the whole grid under the finger.
+     */
+    private void infoLines(boolean keep) {
+        if (!keep) { infoMin = 0; info.setMinHeight(0); return; }
+        if (!shown.isEmpty() && info.getHeight() > infoMin) { infoMin = info.getHeight(); info.setMinHeight(infoMin); }
     }
 
     /** Round 23: the word the phone's background search asks TikTok now ("" when it does not run). */
@@ -1094,7 +1121,8 @@ final class BrowseView extends LinearLayout {
     private String searching = "";
 
     /** Round 23: the phone holds a good many lives past the grid: a tap on the count line sorts them in with the others. */
-    private boolean canMix() { return Topics.ALL.equals(prefs.browseTopic()) && !all.isEmpty() && phoneTotal - all.size() >= MIX_MIN; }
+    private boolean canMix() { return Topics.ALL.equals(prefs.browseTopic()) && !all.isEmpty() && phoneTotal - Math.max(all.size(), sortedTotal) >= MIX_MIN; }
+    private int sortedTotal;                          // how many the phone held when this list was handed out
     static final int MIX_MIN = 20;
     private void mixIn() {
         if (loading || !canMix()) return;
