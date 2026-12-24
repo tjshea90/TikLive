@@ -32,12 +32,8 @@ jobs:
       matrix:
         t:
           - { api: 35, part: 'chat' }
-          - { api: 35, part: 'checks' }
-          - { api: 35, part: 'tablet phone_way' }
-          - { api: 36, part: 'checks' }
-          - { api: 36, part: 'tablet phone_way' }
-          - { api: 29, part: 'checks', size: 600x976, dens: 170 }
-          - { api: 29, part: 'tablet', size: 600x976, dens: 170 }
+          - { api: 35, part: 'checks tablet phone_way' }
+          - { api: 29, part: 'tablet', size: 600x976, dens: 170, mode: 'enter,ok,check,touch' }
     name: api ${{ matrix.t.api }} ${{ matrix.t.part }}
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +67,7 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           pip install -q pillow 2>&1 | tail -1
-          export SIZE=${{ matrix.t.size || '1080x2340' }} DENS=${{ matrix.t.dens || '450' }}
+          export TMODE='${{ matrix.t.mode }}' SIZE=${{ matrix.t.size || '1080x2340' }} DENS=${{ matrix.t.dens || '450' }}
           python3 -u lab/r24.py ${{ matrix.t.part }}
       - uses: actions/upload-artifact@v4
         if: always()

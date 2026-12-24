@@ -225,7 +225,7 @@ def tap(b): sh('shell', 'input tap %d %d' % ((b[0] + b[2]) // 2, (b[1] + b[3]) /
 
 def tablet():
     """TikLive's own screen on the same emulator, asking its own helper: the notice, the check's screen, a finger on the screen."""
-    opened('enter,ok,check'); time.sleep(2)
+    opened(os.environ.get('TMODE') or 'enter,ok,check'); time.sleep(2)
     print(sh('shell', 'am start -W -n %s/.PlayerActivity' % PKG).strip().split('\n')[-1]); time.sleep(4)
     n = find('Solve it here'); shot('tablet-1-notice'); ok('the notice shows in Browse', n is not None)
     if not n: print(nodes()[:20]); return
