@@ -55,10 +55,13 @@ public final class Room {
     public String tag = "";
 
     /**
-     * Round 23: found by searching a woman's first name that this creator's names carry ("kayla" and @kaylarose22): counts as
-     * the "♀?" guess ({@link #femaleGuess}); it orders, it never hides or marks anyone. Sent to the tablet ("wh").
+     * Round 23: how the phone's searches found this live: 2 by a woman's first name that the creator's names carry ("kayla" and
+     * @kaylarose22: counts as the "♀?" guess, {@link #femaleGuess}), 1 by any other search for women (a name, "makeup"), 0 not
+     * by one. Read by {@link Women}; it never marks anyone. Sent to the tablet ("wh").
      */
-    public boolean womanHint;
+    public int womanHint;
+    /** Round 23: {@link Women}'s reading of the names and title, worked out once (it depends on nothing else). */
+    transient int womanCache = Integer.MIN_VALUE;
 
     /** Round 15 audit: the model's features of this live, kept with it (see Model.featuresCached). Not saved or sent. */
     transient volatile Feats feats;
@@ -86,7 +89,7 @@ public final class Room {
      * as a dim "♀?": it is often wrong, so it never hides anyone and never marks anyone.
      */
     public boolean femaleGuess() {
-        if (womanHint) return true;
+        if (womanHint >= 2) return true;
         if (guessCache < 0) guessCache = guessFemale(nick, user) ? 1 : 0;
         return guessCache == 1;
     }
@@ -540,7 +543,7 @@ public final class Room {
             if (follow > 0) o.put("fs", follow);
             if (pick > 0) o.put("pk", pick);
             if (!tag.isEmpty()) o.put("tag", tag);
-            if (womanHint) o.put("wh", 1);
+            if (womanHint > 0) o.put("wh", womanHint);
             JSONArray a = new JSONArray();
             List<Stream> send = streams;
             if (forQuality >= 0 && streams.size() > LIST_STREAMS) {
@@ -616,7 +619,7 @@ public final class Room {
         if (r.pick < 0 || r.pick > PICK_MAX) r.pick = 0;
         r.tag = o.optString("tag", "");
         if (r.tag.length() > 40) r.tag = "";
-        r.womanHint = o.optInt("wh", 0) == 1;                 // round 23
+        r.womanHint = Math.max(0, Math.min(2, o.optInt("wh", 0)));      // round 23
         r.fq = o.optInt("fq", -1);
         r.tf = o.optString("tf", "");                         // round 18 (F6)
         if (r.tf.length() > 1500 || !r.tf.startsWith("http")) r.tf = "";

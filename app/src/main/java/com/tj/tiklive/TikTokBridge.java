@@ -230,7 +230,8 @@ public final class TikTokBridge {
      */
     private boolean anyMore() {
         Discover.Chain m = mainCh.isEmpty() ? null : chains.get(mainCh);
-        if (m == null || m.hasMore) return true;
+        // Round 23: a main channel TikLive never asks says nothing about more, once the others were started beside it.
+        if (m == null || m.hasMore && !(extrasMade && Discover.unwanted(m.ch))) return true;
         for (Discover.Chain c : chains.values()) if (c != m && c.productive()) return true;
         return false;
     }
@@ -887,7 +888,32 @@ public final class TikTokBridge {
      * {@code warm}: false skips the "Top now" warm-up (round 11: the tablet's grid is empty and nothing was kept, so the
      * first lives go as soon as the page has them; the harvest keeps finding more).
      */
-    public List<Room> browseAll(int from, int n, long waitMs, int sort, boolean warm) {
+    public List<Room> browseAll(int from, int n, long waitMs, int sort, boolean warm) { return browseAll(from, n, waitMs, sort, warm, false); }
+
+    // Round 23 (Tj: "I just want women"): {@link #snap} holds only the lives Women.shown lets through (the tablet asked w=1), so
+    // its pages, places and counts are theirs. Hold lock.
+    private boolean snapWomen;
+
+    /** The live rooms of Browse "All"'s list, only the women's when {@code women}. Hold {@code lock}. */
+    private List<Room> feedLive(boolean women) {
+        List<Room> out = new ArrayList<>();
+        for (Room r : feed.values()) if (r.isLive() && (!women || womanShown(r))) out.add(r);
+        return out;
+    }
+
+    /** {@link Women#shown} with the marks the tablet sent; lives whose own words say under 18 never. */
+    private static boolean womanShown(Room r) {
+        return Women.shown(r, phoneMarkOf(r.user)) && !Sweep.minorHint(r.title + " " + r.nick + " " + r.user);
+    }
+
+    /** The list handed out page by page, with what came in since; begun anew when the tablet's filter changed. Hold {@code lock}. */
+    private void extendFeedSnap(int sort, boolean women) {
+        if (snapWomen != women) { snap = null; snapWomen = women; }
+        snap = extendSnap(snap, feedLive(women), sort);
+    }
+
+    /** {@code women} (round 23): only women's lives (Women.shown), in the list, its places and its count. */
+    public List<Room> browseAll(int from, int n, long waitMs, int sort, boolean warm, boolean women) {
         enter();
         try {
             long t0 = SystemClock.elapsedRealtime();
@@ -898,10 +924,11 @@ public final class TikTokBridge {
                     // from what the phone holds (it used to reload the LIVE page and wait 20-26 s only to re-order them).
                     if (resortOnly(firstSort, firstAt, sort, t0)) {
                         prune(feed, t0);
-                        List<Room> l = liveOnly(feed.values());
+                        List<Room> l = feedLive(women);
                         if (l.size() >= n) {
                             sortRooms(l, sort);
                             snap = l;
+                            snapWomen = women;
                             firstSort = sort;               // firstAt stays: switching back and forth never makes it newer
                             resorted = sub(snap, 0, n);
                         }
@@ -926,7 +953,8 @@ public final class TikTokBridge {
                     }
                 }
                 synchronized (lock) {
-                    snap = liveOnly(feed.values());
+                    snap = feedLive(women);
+                    snapWomen = women;
                     sortRooms(snap, sort);
                     // Round 13 (review M5): TikTok's own order is the order of the FRESH page (its algorithm's for the account);
                     // lives only kept from earlier looks follow it (they kept their old places in the map).
@@ -947,14 +975,17 @@ public final class TikTokBridge {
                 synchronized (lock) {
                     // Round 11: the lives the phone found meanwhile (the harvest) join the list first, in the same order
                     // rule; the page is asked for more only when they are not enough (that took 6-26 s every time).
-                    snap = extendSnap(snap, feed.values(), sort);
+                    extendFeedSnap(sort, women);
                     // Round 14 F13: what the phone already holds past {@code from} goes at once, even short of n (a page that
                     // needed 40 waited up to 26 s for growth while 25 unseen lives sat here). Only past the end is the
                     // page asked for more.
                     if (from < snap.size()) return sub(snap, from, n);
                 }
-                feedInner(feedSize(), n, waitMs, true, false);
-                synchronized (lock) { snap = extendSnap(snap, feed.values(), sort); }
+                // Round 23: the background search is finding lives now: its next ones, with no work for the page.
+                List<Room> found = waitSweep(from, n, sort, women, t0 + Math.min(waitMs, SWEEP_WAIT_MS));
+                if (found != null) return found;
+                feedInner(feedSize(), n, Math.max(4000, waitMs - (SystemClock.elapsedRealtime() - t0)), true, false);
+                synchronized (lock) { extendFeedSnap(sort, women); }
             }
             synchronized (lock) { return sub(snap, from, n); }
         } finally { leave(); }
@@ -964,12 +995,29 @@ public final class TikTokBridge {
      * Round 14 F23: the next lives of Browse "All" from what the phone holds (the harvest's finds join in the same order
      * rule): no page load, no waiting, nothing taken from chat. Empty when nothing more is held.
      */
-    public List<Room> browseAllRam(int from, int n, int sort) {
+    public List<Room> browseAllRam(int from, int n, int sort) { return browseAllRam(from, n, sort, false); }
+
+    public List<Room> browseAllRam(int from, int n, int sort, boolean women) {
         synchronized (lock) {
             if (snap == null) return new ArrayList<>();
-            snap = extendSnap(snap, feed.values(), sort);
+            extendFeedSnap(sort, women);
             return sub(snap, from, n);
         }
+    }
+
+    /** Round 23: how long a page past the end waits for what the background search finds before the LIVE page is asked. */
+    static final long SWEEP_WAIT_MS = 9000;
+
+    /** Lives past {@code from} as soon as the running background search has found some; null when none came by {@code end}. */
+    private List<Room> waitSweep(int from, int n, int sort, boolean women, long end) {
+        while (sweepOn && SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
+            sleepWait(700);
+            synchronized (lock) {
+                extendFeedSnap(sort, women);
+                if (from < snap.size()) return sub(snap, from, n);
+            }
+        }
+        return null;
     }
 
     /**
@@ -985,17 +1033,25 @@ public final class TikTokBridge {
      * re-sorts them). Lives the phone holds past {@code from} go at once, with no page load. {@code at[0]} gets the index of
      * the first live of the answer: smaller than {@code from} when the phone rested meanwhile and forgot its list.
      */
-    public List<Room> browseLook(int from, int n, long waitMs, int sort, int[] at) {
+    public List<Room> browseLook(int from, int n, long waitMs, int sort, int[] at) { return browseLook(from, n, waitMs, sort, at, false); }
+
+    public List<Room> browseLook(int from, int n, long waitMs, int sort, int[] at, boolean women) {
         enter();
         try {
             why.set("");
             boolean signIn = manualBusy();
             int start, before;
+            long t0 = SystemClock.elapsedRealtime();
             synchronized (lock) {
-                snap = extendSnap(snap, feed.values(), sort);
+                extendFeedSnap(sort, women);
                 start = Math.min(from, snap.size());
                 at[0] = start;
                 if (start < snap.size()) return sub(snap, start, n);
+            }
+            List<Room> found = waitSweep(start, n, sort, women, t0 + SWEEP_WAIT_MS);        // round 23
+            if (found != null) return found;
+            waitMs -= SystemClock.elapsedRealtime() - t0;
+            synchronized (lock) {
                 if (!lookAllowed(captcha, signIn, backoff.active(SystemClock.elapsedRealtime()), Math.max(feed.size(), snap.size()))) return new ArrayList<>();
                 newLookLocked();                  // no prune: the tablet compares the phone's total with what it fetched
                 before = feed.size();
@@ -1003,7 +1059,7 @@ public final class TikTokBridge {
             Diag.log("fresh look from " + start + ": the LIVE page opens again");
             feedInner(before, n, waitMs, true, false);          // counts only lives not held yet
             synchronized (lock) {
-                snap = extendSnap(snap, feed.values(), sort);
+                extendFeedSnap(sort, women);
                 return sub(snap, start, n);
             }
         } finally { leave(); }
@@ -1035,10 +1091,13 @@ public final class TikTokBridge {
     }
 
     /** Lives in the LIVE feed's kept list that are live now (the tablet's "N found" while the phone keeps looking). */
-    public int liveCount() {
+    public int liveCount() { return liveCount(false); }
+
+    /** {@code women} (round 23): only those the "Women" filter shows. */
+    public int liveCount(boolean women) {
         synchronized (lock) {
             int k = 0;
-            for (Room r : feed.values()) if (r.isLive()) k++;
+            for (Room r : feed.values()) if (r.isLive() && (!women || womanShown(r))) k++;
             return k;
         }
     }
@@ -1047,13 +1106,16 @@ public final class TikTokBridge {
      * Browse "All" from what is kept, with no page load: a quick first page while the real one loads, or the list
      * again after the phone kept looking. Null when fewer than {@code min} lives are kept.
      */
-    public List<Room> keptAll(int from, int n, int sort, int min) {
+    public List<Room> keptAll(int from, int n, int sort, int min) { return keptAll(from, n, sort, min, false); }
+
+    public List<Room> keptAll(int from, int n, int sort, int min, boolean women) {
         synchronized (lock) {
             prune(feed, SystemClock.elapsedRealtime());
-            List<Room> l = liveOnly(feed.values());
+            List<Room> l = feedLive(women);
             if (l.size() < min) return null;
             sortRooms(l, sort);
             snap = l;
+            snapWomen = women;
             return sub(snap, from, n);
         }
     }
@@ -1298,17 +1360,20 @@ public final class TikTokBridge {
                 if (!nx.equals(m.lastSent)) { next = nx; nextCh = m.ch; m.lastSent = nx; m.sentAt = now; m.asks++; m.lastAskAt = now; }
                 else inFlight = now - m.sentAt < REPLAY_IN_FLIGHT_MS;
             }
-            // Round 15 (supplement N2): beside the page's own channel, the other LIVE channels (recommended, following,
-            // gaming, suggested: UNPROVEN numbers), started from the page's own address with only channel_id changed.
+            // Round 15 (supplement N2): beside the page's own channel, the other LIVE channels (recommended, suggested; round 23:
+            // no longer following and gaming), started from the page's own address with only channel_id changed.
             // One of them per ask, each at most every 6 s; one that keeps answering empty, stale or refused stops.
             if (!backoff.active(now) && m != null && !m.template.isEmpty()) {
-                if (!extrasMade) {
+                // Round 23: from any of the page's addresses that names a channel (its first one may name none).
+                String from = "";
+                if (!extrasMade) for (Discover.Chain c : chains.values()) if (Discover.chainStart(c.template, "87") != null) { from = c.template; break; }
+                if (!from.isEmpty()) {
                     extrasMade = true;
                     int ours = 0;
                     for (Discover.Chain c : chains.values()) if (c.ours) ours++;
                     for (String ch : Discover.extraChannels(chains.keySet(), ours)) {
-                        String st = Discover.chainStart(m.template, ch);
-                        if (st == null) break;                       // the page's address names no channel: nothing to change
+                        String st = Discover.chainStart(from, ch);
+                        if (st == null) break;
                         Discover.Chain c = chain(ch, true);
                         c.template = st;
                         if (started == null) started = new ArrayList<>();
@@ -1335,21 +1400,22 @@ public final class TikTokBridge {
         }
         if (started != null) Diag.log("feed chains started beside the page's channel " + mainCh + ": " + started);
         // Round 15 audit: an extra chain's replay counts as a replay too (the hidden live is not switched while replays work).
-        js("window.__tlMore && window.__tlMore(" + (moreSwitches(next != null || extra != null, grew, inFlight) ? "1" : "0") + ")");
+        // Round 23: nor while the background search finds lives (each switch loads another live in the hidden page).
+        js("window.__tlMore && window.__tlMore(" + (!sweepOn && moreSwitches(next != null || extra != null, grew, inFlight) ? "1" : "0") + ")");
         if (next != null) replay(next, nextCh);
         if (extra != null) replay(extra, extraCh);
     }
 
     /**
      * One feed replay through the page's own XMLHttpRequest (the page adds what it adds); its answer comes back as page data.
-     * Round 23: a chain whose plain replays never got an answer is asked with a signed call instead.
+     * Round 23: first as a call the page signs; the plain repeat is for a chain those gave nothing readable.
      */
     private void replay(String url, String ch) {
         String id = Integer.toString(ids.incrementAndGet());
         synchronized (lock) {
             Discover.Chain c = chains.get(ch);
-            if (c != null && c.replayOff) {
-                if (c.signedOff) return;
+            if (c != null && c.signedOff && c.replayOff) return;
+            if (c != null && !c.signedOff) {
                 if (signedFeedBusy) { c.lastSent = ""; return; }          // not sent: the same page may be asked next time
                 signedFeedBusy = true;
                 final int load = loads;
@@ -1369,6 +1435,10 @@ public final class TikTokBridge {
     }
 
     private boolean signedFeedBusy;                  // hold lock
+    private int feedGain;                            // round 23: new lives TikTok's LIVE feed itself brought; hold lock
+
+    /** Round 23: new lives from the LIVE feed since the helper started (the harvest's own yield: the search adds lives too). */
+    int feedGain() { synchronized (lock) { return feedGain; } }
 
     /**
      * Round 23: one page of a LIVE feed channel, asked as a signed call in the open page (as the search and the lookups are);
@@ -1391,7 +1461,7 @@ public final class TikTokBridge {
         synchronized (lock) {
             long now = SystemClock.elapsedRealtime();
             c.signedAnswer(readable);
-            if (http == 403) { c.signedOff = true; c.stop("http 403"); }
+            if (http == 403) { c.signedOff = true; c.replayOff = true; c.stop("http 403"); }
             if (c.signedOff) off = http == 403 ? "http 403" : c.signedBad + " with nothing readable (http " + http + ")";
             if (readable) {
                 for (Room r : rs) {
@@ -1400,6 +1470,7 @@ public final class TikTokBridge {
                     if (intoFeed(r, now)) added++;
                     live.add(r);
                 }
+                feedGain += added;
                 c.answered(rs.size());
                 c.fresh(added, rs.size());
                 c.hasMore = Discover.hasMore(paging);
@@ -1414,7 +1485,7 @@ public final class TikTokBridge {
             if (!live.isEmpty()) catalogSee(live);
         }
         Diag.log("signed feed ask (channel " + c.ch + "): http " + http + ", " + rs.size() + " lives, +" + added
-                + (a == null || a[2].isEmpty() ? "" : " (" + a[2] + ")") + (off == null ? "" : "; no more signed asks: " + off));
+                + (a == null || a[2].isEmpty() ? "" : " (" + a[2] + ")") + (off == null ? "" : "; plain repeats from now on: " + off));
     }
 
     /**
@@ -1435,7 +1506,7 @@ public final class TikTokBridge {
             if (r.viewers >= 0) old.viewers = r.viewers;
             if (old.cover.isEmpty()) old.cover = r.cover;
             if (r.follow > 0) old.follow = r.follow;
-            old.womanHint |= r.womanHint;
+            old.womanHint = Math.max(old.womanHint, r.womanHint);
         }
         if (r.follow > 0) {
             Room f = feed.get(r.key());
@@ -1597,7 +1668,7 @@ public final class TikTokBridge {
             // Round 23: the ♀ Women topic also takes the women among the lives the phone holds already (the LIVE feed and the
             // background search): they are there at once, and scrolling on needs no search page while they last.
             if (Topics.WOMEN.equals(id)) {
-                for (Room r : matchFeed(id)) if (!pool.rooms.containsKey(r.key()) && pool.rooms.size() < MAX_LIST) pool.rooms.put(r.key(), r);
+                for (Room r : feedLive(true)) if (!pool.rooms.containsKey(r.key()) && pool.rooms.size() < MAX_LIST) pool.rooms.put(r.key(), r);
             }
             if (from == 0) {
                 prune(pool.rooms, SystemClock.elapsedRealtime());
@@ -3777,7 +3848,7 @@ public final class TikTokBridge {
                         int http = a == null ? 0 : parseInt(a[0]);
                         String text = a == null ? "" : a[1];
                         List<Room> rs = Discover.roomsOf(text, 80);
-                        for (Room r : rs) { liveBySearch(r); r.seenAt = SystemClock.elapsedRealtime(); }
+                        for (Room r : rs) { liveBySearch(r); r.seenAt = SystemClock.elapsedRealtime(); r.womanHint = Sweep.hintOf(w, r.nick, r.user); }
                         int live = 0;
                         for (Room r : rs) if (r.isLive()) { out.add(r); live++; }
                         int sc = noAnswerSc(a, text);          // Round 16 (F8 c): parsed once for the check and the log
@@ -3868,8 +3939,11 @@ public final class TikTokBridge {
 
     private File sweepFile() { return new File(app.getFilesDir(), Sweep.FILE); }
 
+    private volatile boolean sweepOn;                // the background search runs now
+
     /** The search's thread starts: its words' memory is read once, and a new visit begins with the words that found most. */
     void sweepStart() {
+        sweepOn = true;
         synchronized (sweep) {
             if (!sweepRead) {
                 sweepRead = true;
@@ -3983,7 +4057,7 @@ public final class TikTokBridge {
         for (Room r : rooms) {
             liveBySearch(r);
             if (!r.isLive() || r.user.isEmpty() || Sweep.minorHint(r.title + " " + r.nick + " " + r.user)) continue;
-            r.womanHint = Sweep.nameHint(word, r.nick, r.user);
+            r.womanHint = Sweep.hintOf(word, r.nick, r.user);
             live.add(r);
         }
         int fresh = 0;
@@ -4017,6 +4091,7 @@ public final class TikTokBridge {
 
     /** The search's thread ends ({@code ranMs}: how long it searched; {@code why}): what it learned goes to disk. */
     void sweepEnd(String why, int calls, long ranMs) {
+        sweepOn = false;
         long wall = System.currentTimeMillis();
         synchronized (lock) { sweepTally.busyMs += ranMs; }
         // TikTok's check or "slow down" came while it searched: whoever brought it on, the next searches are slower.
@@ -4036,16 +4111,13 @@ public final class TikTokBridge {
     }
 
     /** The gap before the next search: {@code tabletHas} lives of the list are on the tablet already. */
-    long sweepGap(int tabletHas) {
-        return Sweep.gap(sweepRun, sweep.level(System.currentTimeMillis()), feedSize() - tabletHas > Sweep.AHEAD);
+    long sweepGap(int tabletHas, boolean women) {
+        return Sweep.gap(sweepRun, sweep.level(System.currentTimeMillis()), liveCount(women) - tabletHas > Sweep.AHEAD);
     }
 
     /** The word searched last and how many searches there were since the helper started (the tablet's line). */
     String sweepWord() { return sweepWord; }
     int sweepCalls() { synchronized (lock) { return sweepTally.calls; } }
-
-    /** Round 23: how many of the lives held the ♀ Women topic would take (the tablet asks on when its grid is at the end). */
-    int womenCount() { return matchFeed(Topics.WOMEN).size(); }
 
     /** For /diag. */
     String sweepText() {
@@ -4284,10 +4356,13 @@ public final class TikTokBridge {
                     // Round 15 (study R4): on a creator's live page (chat, /watch, a live lookup) the lives TikTok shows beside
                     // that creator are its own "more like this" picks for the signed-in account: kept apart (related), marked ◈.
                     String pageUser = page.startsWith("user:") ? page.substring(5) : null;
+                    // Round 23 (Tj: "I don't want the tiktok gaming feed"): the page asks that channel by itself; its lives are left
+                    // out, except of creators he follows.
+                    final boolean games = toFeed && src != null && Discover.GAMING.equals(Discover.channelOf(absolute(src)));
                     List<Long> order = toFeed ? new ArrayList<>() : null;    // second review (logic M2): answer order
                     for (int i = 0; i < a.length(); i++) {
                         Room r = Room.parseAny(a.optJSONObject(i));
-                        if (r == null) continue;
+                        if (r == null || games && r.follow == 0) continue;
                         LinkedHashMap<String, Room> tg = target;
                         if (pageUser != null && target == found && !r.user.isEmpty() && !r.user.equalsIgnoreCase(pageUser)) tg = related;
                         int cap = tg == feed ? MAX_FEED : tg == related ? MAX_RELATED : MAX_LIST;
@@ -4336,6 +4411,7 @@ public final class TikTokBridge {
                         }
                     }
                     if (pool != null && added > 0) pool.lastAdd = now;
+                    if (toFeed) feedGain += added;
                     if (src != null && FEED_SRC.matcher(src).find()) {
                         int fol = 0;
                         for (int i = 0; i < a.length(); i++) {
@@ -4705,7 +4781,7 @@ public final class TikTokBridge {
         if (fresh.follow == 0) fresh.follow = old.follow;
         if (fresh.pick == 0) fresh.pick = old.pick;
         if (fresh.tag.isEmpty()) fresh.tag = old.tag;
-        fresh.womanHint |= old.womanHint;
+        fresh.womanHint = Math.max(fresh.womanHint, old.womanHint);
         if (!fresh.hasStreams()) fresh.streams.addAll(old.streams);
         return fresh;
     }

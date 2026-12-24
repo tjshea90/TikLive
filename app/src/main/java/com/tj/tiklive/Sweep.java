@@ -14,10 +14,10 @@ import java.util.regex.Pattern;
 /**
  * Round 23 (Tj, 2026-12-24: "a search for the browse section which runs in the background automatically ... female names like
  * Kayla, Lauren, etc. And female type topics like beautiful, fit check, etc. ... hundreds of searches to continually add more
- * live streams"), phone: which words the background search asks TikTok's LIVE search next, and how fast.
+ * live streams", then "I just want women"), phone: which words the background search asks TikTok's LIVE search next, and how fast.
  *
- * The words are first names of women who are adults now (names given mostly 1965-2000), topics adults go live about, and a few
- * of Tj's own interests. Each word's results are remembered on the phone (a small file), so every visit goes on where the last
+ * The words are first names of women who are adults now (names given mostly 1965-2000) and topics women go live about. Each
+ * word's results are remembered on the phone (a small file), so every visit goes on where the last
  * one stopped: words that found lives come first, the rest take turns, words that found nothing rest for days.
  *
  * The pace: one search at a time, {@link #FAST_GAP_MS} apart for the first {@link #FAST_CALLS} of a run, then
@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
 final class Sweep {
     static final String FILE = "sweep.tsv";
 
-    static final int NAME = 0, TOPIC = 1, INTEREST = 2;
+    static final int NAME = 0, TOPIC = 1;
 
     // ---------------------------------------------------------------- the words
 
@@ -70,25 +70,21 @@ final class Sweep {
             "vivian", "xiomara", "araceli", "blanca", "celeste", "graciela", "iris", "magdalena", "mireya", "silvia",
     };
 
-    /** What adults (women above all) go live about: Tj's own examples first. */
+    /**
+     * What women go live about, Tj's own examples first ("beautiful, fit check"). Only topics whose lives are mostly women's:
+     * general ones (music, games, running, just chatting) are left out since Tj wants "just women" (2026-12-24).
+     */
     static final String[] TOPICS = {
-            "beautiful", "fit check", "just chatting", "outfit check", "women", "get ready with me", "grwm", "makeup", "come chat", "single mom",
-            "ladies", "ootd", "talk to me", "can't sleep", "late night chat", "hair and makeup", "nurse life", "mom life", "keep me company", "ladies night",
-            "makeup tutorial", "nails", "nail tech", "hairstylist", "braiding hair", "lash tech", "skincare routine", "beauty tips", "gorgeous", "queen",
-            "chatting", "ask me anything", "get to know me", "new friends", "bored come talk", "after work", "day off", "night shift", "work from home", "office life",
-            "storytime", "dating advice", "relationship advice", "divorced", "first date", "wine night", "coffee and chat", "morning coffee", "good morning",
-            "good night", "sunday reset", "clean with me", "cleaning motivation", "laundry day", "cook with me", "whats for dinner", "baking", "mukbang", "stay at home mom",
-            "wife life", "boss lady", "small business owner", "packing orders", "live sale", "thrift haul", "jewelry", "crochet", "candle making", "painting",
-            "tarot reading", "tarot", "astrology", "psychic", "crystals", "singing", "singer", "karaoke", "country music", "piano",
-            "violin", "salsa", "bachata", "line dancing", "yoga", "pilates", "workout", "gym motivation",
-            "weight loss journey", "running", "hiking", "beach day", "road trip", "vacation", "fashion", "fashion haul", "plus size fashion", "curvy fashion",
-            "modeling", "photoshoot", "gamer woman", "tattoo artist", "tattoos", "bartender", "waitress", "flight attendant", "esthetician",
-            "realtor", "farm life", "horses", "gardening", "plants", "book club", "reading", "asmr", "whisper", "relaxing",
-            "meditation", "motivation", "self care", "natural hair", "wig install", "curly hair", "blonde", "redhead", "brunette", "spanish chat",
+            "beautiful", "fit check", "women", "outfit check", "get ready with me", "grwm", "makeup", "ladies", "single mom", "ootd",
+            "hair and makeup", "mom life", "gorgeous", "queen", "nails", "women chatting", "makeup tutorial", "nurse life", "ladies night", "nail tech",
+            "single woman", "hairstylist", "lash tech", "ladies chat", "skincare routine", "women over 30", "braiding hair", "wife life", "beauty tips", "mom chat",
+            "stay at home mom", "boss lady", "natural hair", "women over 40", "wig install", "curly hair", "esthetician", "plus size fashion", "fashion haul", "get unready with me",
+            "blonde", "brunette", "redhead", "dress haul", "makeup artist", "acrylic nails", "press on nails", "lashes", "hair tutorial", "silk press",
+            "knotless braids", "makeup and chat", "moms of tiktok", "tired mom", "divorced mom", "working mom", "women in business", "boutique live sale", "jewelry live sale", "thrift haul",
+            "perfume collection", "self care", "wine night", "spa day", "waitress life", "flight attendant", "country woman", "farm wife", "trucker woman", "gamer woman",
+            "tarot reading", "crystals", "crochet", "pilates", "yoga", "curvy fashion", "modeling", "photoshoot", "glam", "date night makeup",
+            "new mom", "military wife", "lipstick", "eyebrows", "hair color", "hair stylist live", "women empowerment", "beautiful women", "woman to woman", "late night with the ladies",
     };
-
-    /** Tj's own interests (Browse topics he uses): asked in turn with the rest. */
-    static final String[] INTERESTS = {"gta 6", "cats", "gta rp", "kittens", "gta 6 online", "cat live", "gta 6 gameplay", "rescue cats", "cat lady", "gta"};
 
     /** Words that must never be searched (brief: adults only; nothing that points at minors or at school). */
     private static final Pattern NOT_ADULT = Pattern.compile(
@@ -117,6 +113,8 @@ final class Sweep {
     }
 
     private static final Set<String> NAME_SET = new HashSet<>(Arrays.asList(NAMES));
+    private static final Set<String> TOPIC_SET = new HashSet<>(Arrays.asList(TOPICS));
+    static { TOPIC_SET.addAll(Topics.words(Topics.WOMEN)); TOPIC_SET.addAll(Arrays.asList(Reco.WOMEN_WORDS)); }
     /** Searched, but not taken as a sign that a creator is a woman (words, places and names men have too). */
     private static final Set<String> NOT_A_SIGN = new HashSet<>(Arrays.asList("april", "raven", "crystal", "diamond", "destiny", "sierra", "ginger", "misty",
             "penny", "robin", "toni", "leslie", "dominique", "ariel", "jackie", "jessie", "dana", "tracy", "stacy", "stacey", "shannon", "sasha", "virginia",
@@ -134,6 +132,17 @@ final class Sweep {
     static boolean nameHint(String word, String nick, String user) {
         if (word == null || !NAME_SET.contains(word) || NOT_A_SIGN.contains(word)) return false;
         return carries(word, nick) || carries(word, user);
+    }
+
+    /**
+     * What a search for {@code word} says of a live it found ({@link Room#womanHint}): 2 when the creator's names carry the
+     * woman's name searched, 1 for any other word of the lists here, 0 for a word that says nothing about women.
+     */
+    static int hintOf(String word, String nick, String user) {
+        if (word == null) return 0;
+        String w = word.trim().toLowerCase(Locale.ROOT);
+        if (nameHint(w, nick, user)) return 2;
+        return NAME_SET.contains(w) || TOPIC_SET.contains(w) ? 1 : 0;
     }
 
     private static boolean carries(String name, String text) {
@@ -189,13 +198,11 @@ final class Sweep {
     private boolean dirty;
 
     Sweep() {
-        // One name, one topic, in turn; an interest after every twelfth: every part of the lists is reached early.
-        int n = 0, t = 0, k = 0, o = 0;
-        while (n < NAMES.length || t < TOPICS.length || k < INTERESTS.length) {
+        // Two names for each topic, in turn: both lists are reached early, and the names find the most different lives.
+        int n = 0, t = 0, o = 0;
+        while (n < NAMES.length || t < TOPICS.length) {
             if (t < TOPICS.length) o = put(TOPICS[t++], TOPIC, o);
-            if (n < NAMES.length) o = put(NAMES[n++], NAME, o);
-            if (o % 12 < 2 && k < INTERESTS.length) o = put(INTERESTS[k++], INTEREST, o);
-            else if (n >= NAMES.length && t >= TOPICS.length && k < INTERESTS.length) o = put(INTERESTS[k++], INTEREST, o);
+            for (int i = 0; i < 2 && n < NAMES.length; i++) o = put(NAMES[n++], NAME, o);
         }
     }
 
@@ -275,8 +282,8 @@ final class Sweep {
 
     // ---------------------------------------------------------------- the pace
 
-    static final long FAST_GAP_MS = 1500, GAP_MS = 2500, AHEAD_GAP_MS = 10_000, MAX_GAP_MS = 20_000;
-    static final int FAST_CALLS = 30;
+    static final long FAST_GAP_MS = 1500, GAP_MS = 3000, AHEAD_GAP_MS = 10_000, MAX_GAP_MS = 24_000;
+    static final int FAST_CALLS = 20;
     /** TikTok's stops so far, 0-4: each doubles the gap. */
     static final int MAX_LEVEL = 4;
     static final long LEVEL_DOWN_MS = 24 * 3_600_000L;
@@ -305,7 +312,7 @@ final class Sweep {
     }
 
     /** Lives the phone holds beyond what the tablet has: past this the search slows down (no use hurrying). */
-    static final int AHEAD = 800;
+    static final int AHEAD = 1000;
     /** The search stops while the phone holds this many lives (the list's limit is 4000). */
     static final int FULL = 3500;
     /** Searches after the tablet's last sign of interest (Browse opened, a page asked, ⟳) before it rests. */

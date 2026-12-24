@@ -407,29 +407,32 @@ public final class HelperService extends Service {
                     List<Room> fr = null;
                     boolean keep = "1".equals(u.getQueryParameter("keep")), fresh = true;
                     int sort = num(u, "sort", TikTokBridge.SORT_NONE);
+                    // Round 23: w=1: only women's lives (the tablet's "Women" filter), so its pages and counts are theirs.
+                    final boolean women = keep && "1".equals(u.getQueryParameter("w"));
+                    if (keep && from(u) == 0) { sweepWomen = women; sweepHas = 0; sweep(true); }      // searching starts with the page
                     if (keep && from(u) == 0 && ("1".equals(u.getQueryParameter("kept")) || "1".equals(u.getQueryParameter("quick")))) {
                         // kept=1: the list again from what the phone found meanwhile (no page load). quick=1: the
                         // kept lives at once when there are 40, and the tablet asks again for the fresh list.
-                        fr = bridge.keptAll(0, count(u), sort, "1".equals(u.getQueryParameter("kept")) ? 1 : 40);
+                        fr = bridge.keptAll(0, count(u), sort, "1".equals(u.getQueryParameter("kept")) ? 1 : 40, women);
                         fresh = fr == null;
                     }
                     // Round 14 F23: ram=1 (swiping on past a Browse pick): only what the phone holds, no page load, no harvest.
                     boolean ram = keep && from(u) > 0 && "1".equals(u.getQueryParameter("ram"));
-                    if (ram) { fr = bridge.browseAllRam(from(u), count(u), sort); fresh = false; }
+                    if (ram) { fr = bridge.browseAllRam(from(u), count(u), sort, women); fresh = false; }
                     // Round 22 (F1): look=1 at the end of the tablet's list: a fresh look that only adds ("at": where its lives start).
                     boolean look = !ram && from(u) > 0 && "1".equals(u.getQueryParameter("look"));
                     int[] at = {from(u)};
-                    if (look) fr = keep ? bridge.browseLook(from(u), count(u), 26000, sort, at) : bridge.feedLook(from(u), count(u), 20000, at);
+                    if (look) fr = keep ? bridge.browseLook(from(u), count(u), 26000, sort, at, women) : bridge.feedLook(from(u), count(u), 20000, at);
                     if (fr == null) {
                         // Round 11: a quick ask that found too few kept lives means the tablet's grid is empty: the first
                         // page goes as soon as it is ready, without the "Top now" warm-up (about 20 s more); the harvest
                         // below keeps finding lives, and scrolling, ⟳ or the tablet's later reload show them in order.
                         boolean warm = !(keep && "1".equals(u.getQueryParameter("quick")));
-                        if (keep) fr = bridge.browseAll(from(u), count(u), 26000, sort, warm);
+                        if (keep) fr = bridge.browseAll(from(u), count(u), 26000, sort, warm, women);
                         else fr = bridge.feed(from(u), count(u), 20000);
                     }
                     if (keep && fresh) harvest();       // Browse is open: keep finding lives for a minute
-                    if (keep && !ram) { sweepHas = from(u) + fr.size(); sweep(true); }          // round 23: and search meanwhile
+                    if (keep && !ram) { sweepWomen = women; sweepHas = at[0] + fr.size(); sweep(true); }          // round 23: and search meanwhile
                     JSONObject fo = roomsJson(fr, !fr.isEmpty() ? "" : look ? bridge.lookWhy() : bridge.whyEmpty(null, 0), "", q);
                     if (look) fo.put("at", at[0]);
                     if (keep) {
@@ -438,7 +441,7 @@ public final class HelperService extends Service {
                         // Round 13: on a fresh first page, who is signed in (TikTok asked at most every 15 minutes, a few
                         // seconds at most; the LIVE page is open then, so no page load), so Browse can say whose feed this is.
                         if (signed && fresh && from(u) == 0) bridge.checkAccount(4000);
-                        fo.put("total", bridge.liveCount()).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed)
+                        fo.put("total", bridge.liveCount(women)).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed)
                                 .put("acct", bridge.accountState()).put("account", bridge.accountName()).put("check", bridge.captcha())
                                 .put("sweep", sweeping).put("fc", bridge.fypByCalls());           // round 23
                         // Round 15 (S1 R2, N3): how well TikTok personalises this feed (the tablet's mode decides on it).
@@ -463,16 +466,17 @@ public final class HelperService extends Service {
                     // Round 23: go=1 (a tablet that knows the background search, its Browse in front): the search goes on, or starts
                     // again after a live was watched; at: how many of the phone's lives the tablet has. An older tablet only
                     // keeps a running one going.
+                    final boolean iw = "1".equals(u.getQueryParameter("w"));
                     if ("1".equals(u.getQueryParameter("go")) && !stopped() && !busyPage) {
+                        sweepWomen = iw;
                         sweepHas = num(u, "at", sweepHas);
                         sweep("1".equals(u.getQueryParameter("open")));
                     } else if (sweeping) sweepUntil = SystemClock.elapsedRealtime() + SWEEP_ASK_MS;
                     // Cheap: what the phone has found for Browse "All" and whether it is still looking (no page work).
                     // Round 12 F30: "more" says whether TikTok's feed still has more for this look (false: only ⟳ finds new ones).
-                    JSONObject fi = new JSONObject().put("ok", true).put("total", bridge.liveCount()).put("busy", harvesting)
+                    JSONObject fi = new JSONObject().put("ok", true).put("total", bridge.liveCount(iw)).put("busy", harvesting)
                             .put("more", bridge.feedHasMore()).put("sweep", sweeping).put("searches", bridge.sweepCalls())
                             .put("word", sweeping ? bridge.sweepWord() : "").put("fc", bridge.fypByCalls());
-                    if (Topics.WOMEN.equals(u.getQueryParameter("t"))) fi.put("women", bridge.womenCount());
                     body = fi.toString();
                     break;
                 }
@@ -629,7 +633,8 @@ public final class HelperService extends Service {
     private volatile int harvestGen;
     private Thread harvestThread;                    // the running harvest (hold this)
     private int harvestThreadGen;                    // the number it runs for (hold this)
-    static final long HARVEST_ASK_MS = 60_000, HARVEST_MAX_MS = 10 * 60_000, HARVEST_STEP_MS = 4000, HARVEST_STEP_MAX_MS = 30_000;
+    static final long HARVEST_ASK_MS = 60_000, HARVEST_MAX_MS = 10 * 60_000, HARVEST_STEP_MS = 4000, HARVEST_STEP_MAX_MS = 30_000,
+            HARVEST_SWEEP_MS = 16_000;
     /** The CPU is held awake only across each ask and this long after it (the page reads TikTok's answer meanwhile). */
     static final long HARVEST_HOLD_MS = 3000;
     /** Asks in a row that added no live before the phone stops looking (TikTok has nothing new for now). */
@@ -669,7 +674,7 @@ public final class HelperService extends Service {
 
     private void harvestLoop(TikTokBridge b, int gen) {
         long start = SystemClock.elapsedRealtime();
-        int asks = 0, before = b.liveCount(), empty = 0, lastCount = before;
+        int asks = 0, before = b.feedGain(), empty = 0, lastCount = before;       // round 23: what the feed itself brought
         boolean pageBusy = false;   // round 18 (F2): the last pass found the page busy ("wait")
         String why = "the tablet stopped asking";
         try {
@@ -677,7 +682,8 @@ public final class HelperService extends Service {
                 // The pause itself holds nothing (review L8: the phone may sleep through it); the wake lock covers
                 // only the ask and the few seconds the page takes to read TikTok's answer. It stops with the
                 // tablet's interest, after 4 asks that brought nothing, or after 10 minutes.
-                long gap = harvestGap(empty), hold = Math.min(gap, HARVEST_HOLD_MS);
+                // Round 23: while the background search finds lives, the feed is asked four times less often.
+                long gap = sweeping ? Math.max(HARVEST_SWEEP_MS, harvestGap(empty)) : harvestGap(empty), hold = Math.min(gap, HARVEST_HOLD_MS);
                 // Round 18 (F2): after a "wait" (a tablet list or a page load holds the page) the whole gap passes before
                 // the next look, held by nothing, instead of re-taking the wake lock every second until the page frees.
                 Thread.sleep(pageBusy ? gap : gap - hold);
@@ -695,7 +701,7 @@ public final class HelperService extends Service {
                     if (!"ok".equals(st)) { why = st; break; }
                     asks++;
                     Thread.sleep(hold);                  // the page takes in this ask's lives
-                    int c = b.liveCount();
+                    int c = b.feedGain();
                     empty = c > lastCount ? 0 : empty + 1;
                     lastCount = c;
                     if (empty >= HARVEST_EMPTY_STOP) { why = "TikTok had nothing new " + HARVEST_EMPTY_STOP + " times"; break; }
@@ -707,7 +713,7 @@ public final class HelperService extends Service {
             synchronized (this) {
                 if (harvestThread == Thread.currentThread()) { harvesting = false; harvestThread = null; }
             }
-            Diag.log("kept looking for lives: " + asks + " asks, " + (b.liveCount() - before) + " more (stopped: " + why + ")");
+            Diag.log("kept looking for lives: " + asks + " asks, " + (b.feedGain() - before) + " more (stopped: " + why + ")");
         }
     }
 
@@ -722,6 +728,7 @@ public final class HelperService extends Service {
     private volatile long sweepUntil;
     private volatile boolean sweeping;
     private volatile int sweepGen, sweepHas;         // sweepHas: how many of the phone's lives the tablet has
+    private volatile boolean sweepWomen;             // ... counted among the women's lives only (its "Women" filter)
     private volatile String sweepStopWhy = "";
     private final AtomicInteger sweepSince = new AtomicInteger();     // searches since Browse was last used
     private Thread sweepThread;                      // the running search (hold this)
@@ -786,7 +793,7 @@ public final class HelperService extends Service {
                 if (!"ok".equals(st)) { why = st; rest = true; break; }
                 calls++;
                 sweepSince.incrementAndGet();
-                long gap = b.sweepGap(sweepHas);
+                long gap = b.sweepGap(sweepHas, sweepWomen);
                 Thread.sleep(Math.max(300, gap - (SystemClock.elapsedRealtime() - t0)));
                 ran += SystemClock.elapsedRealtime() - t0;
             }
@@ -1147,7 +1154,7 @@ public final class HelperService extends Service {
             for (Room x : r) { Room c = Room.fromJson(x.toJson()); c.pick = Room.PICK_BACKUP; c.seenAt = x.seenAt; marked.add(c); }
             r = marked;
         }
-        if (Topics.WOMEN.equals(t) && !stopped()) { sweepHas = Math.max(sweepHas, from + r.size()); sweep(true); }     // round 23
+        if (Topics.WOMEN.equals(t) && !stopped()) { sweepWomen = true; sweepHas = from + r.size(); sweep(true); }     // round 23
         String why = "";
         if (r.isEmpty()) {
             why = "live".equals(via) && !bridge.captcha() && !bridge.manualBusy() && !"taken".equals(bridge.lastWhy())
