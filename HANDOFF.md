@@ -1,6 +1,27 @@
 # TikLive handoff (read this first)
 
-## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - resume here
+## ROUND 23 (many more lives in Browse: background searches, 2026-12-24, IN PROGRESS) - resume here
+Order: Tj, 2026-12-24 (Claude Duet): "find more ways to make it like the real tiktok live and use my account as much as possible because it still
+doesn't find many live streams ... a search for the browse section which runs in the background automatically when I go to the browse tab which
+searches for female names like Kayla, Lauren, etc. And female type topics like beautiful, fit check, etc. ... search female names and topics really
+fast to add to the browse live streams section, like hundreds of searches to continually add more live streams". Without breaking or slowing anything.
+Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round23-more-lives-dd88hb`. Release: fast-forward `main` and push; CI tags v1.0.<run>.
+A branch build without a release: `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
+What limits Browse in v1.0.52: (1) in the phone log of 2026-12-21 every repeat of TikTok's LIVE feed answered status 0, so "more" switched itself
+off and the phone's search ended after about a minute; (2) no search result ever goes into "All"; searches only run for a topic's first page and the
+picks; (3) the caps (4000 phone, 2000 tablet) are far away. 
+Limits kept: a check, 403 or 429 stops or pauses everything as before; nothing solves or avoids a check; adult words only; nothing is liked,
+followed or written by itself.
+Plan ([x] = built and pushed):
+- [ ] S1 `Sweep.java`: words (women's names, adult topics, a few of Tj's interests), order, memory per word, adult word and live filter. Unit tests.
+- [ ] S2 `TikTokBridge` + `HelperService`: the sweep loop while Browse is open; rooms go to "All"; one at a time, with a gap; stops on Browse close,
+      a live opened, sleep, check, pause.
+- [ ] S3 tablet: keeps it going through /feedinfo, count line, nothing jumps.
+- [ ] S4 LIVE feed repeats as signed calls when the plain ones are off; For You and followed accounts by calls.
+- [ ] S5 woman guess by first name (order only); Women topic also from the sweep; adult words only in the topics.
+- [ ] S6 tests, review by a second reader, HANDOFF, README, release.
+
+## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - older block
 Order: AI Hub work order (approved in advance by Tj): build the wishes and the fix list, test, release.
 Started from `claude/integration-20261222` 490a179 (= v1.0.51 + HANDOFF commit = `main`). Work branch: `claude/tikhub-aihub-review-0ssgd9`.
 Release path: work branch -> `claude/integration-20261222` (fast-forward) -> `main` (fast-forward, push); CI tags and releases v1.0.<run number> (> 51).
