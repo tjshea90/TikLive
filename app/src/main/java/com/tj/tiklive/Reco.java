@@ -385,7 +385,7 @@ final class Reco {
     }
 
     /** Round 16 (F12): the women's search words, used in turn (one per ask). */
-    static final String[] WOMEN_WORDS = {"women", "girls"};
+    static final String[] WOMEN_WORDS = {"women", "ladies", "makeup", "beautiful", "grwm"};      // round 23: adults only ("girls" is gone)
 
     /** Whether an id is a backup search topic (safe to put in an address). */
     static boolean isPicks(String id) {

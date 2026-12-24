@@ -470,7 +470,7 @@ public final class PlayerActivity extends Activity {
                 // Back after a while: the grid shows lives that have ended by now, so ask again (as openBrowse does).
                 if (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
                 // Round 14 F7: a quick Home and back (no reload) left "still looking" with nobody asking (onStop removed it).
-                else if (phoneLooking) { main.removeCallbacks(feedInfoPoll); main.postDelayed(feedInfoPoll, 3000); }
+                else if (sweptTopic()) { sweepOpen = true; pollSoon(3000); }       // round 23: the search too (/wake goes first)
                 lookAgainSoon();           // round 22 (F2): onStop took a waiting look away
             }
         } else if (room != null) {
@@ -1650,19 +1650,21 @@ public final class PlayerActivity extends Activity {
         if (loadingMore || endOfList || destroyed) return;
         loadingMore = true;
         lastAskAt = SystemClock.elapsedRealtime();
-        int n = fetched == 0 ? 3 : 8;      // a small first page, so the first live starts sooner
+        final boolean women = prefs.browseFilter() == Prefs.FILTER_WOMEN && endless();       // round 23: swiping shows women only too
+        int n = women ? (fetched == 0 ? 8 : 20) : fetched == 0 ? 3 : 8;      // a small first page, so the first live starts sooner
+        final String wq = kind.equals("browse") && pickWomen ? "&w=1" : "";
         final boolean fromGrid = kind.equals("browse");
         final boolean look = source == SWIPE_LOOK, rel = source == SWIPE_RELATED;
         if (look) dryLookAt = lastAskAt;
         if (rel) relatedAt = lastAskAt;
         String path = rel ? "/related?n=40&quality=" + prefs.quality()
-                : look ? "/feed?from=" + (fromGrid ? swipeFrom + "&n=20&keep=1&sort=" + swipeSort() : fetched + "&n=8") + "&look=1&quality=" + prefs.quality()
+                : look ? "/feed?from=" + (fromGrid ? swipeFrom + "&n=20&keep=1&sort=" + swipeSort() + wq : fetched + (women ? "&n=20" : "&n=8")) + "&look=1&quality=" + prefs.quality()
                 : kind.equals("search")
                 ? "/search?q=" + Uri.encode(query) + "&from=" + fetched + "&n=" + n + "&quality=" + prefs.quality()
                 : fromGrid
                 // Round 14 F23: past a Browse pick: the phone's kept "All" list from where the grid stopped (ram=1: what it
                 // holds, no page load, no harvest); round 22: after an empty answer swipeDry looks further.
-                ? "/feed?from=" + swipeFrom + "&n=20&keep=1&ram=1&sort=" + swipeSort() + "&quality=" + prefs.quality()
+                ? "/feed?from=" + swipeFrom + "&n=20&keep=1&ram=1&sort=" + swipeSort() + wq + "&quality=" + prefs.quality()
                 : "/feed?from=" + fetched + "&n=" + n + "&quality=" + prefs.quality();
         final int timeout = rel ? 15000 : look ? 35000 : kind.equals("search") ? 40000 : fromGrid ? 12000 : 35000;     // the phone's search may use up to 32 s
         bg.execute(() -> {
@@ -1694,7 +1696,10 @@ public final class PlayerActivity extends Activity {
                 }
                 int before = list.size();
                 boolean showMale = prefs.showMarkedMale();
-                for (Room r : g) if ((showMale || prefs.markOf(r.user) != Prefs.MALE) && !prefs.isHidden(r.user)) addRoom(r);
+                for (Room r : g) {
+                    if (!showMale && prefs.markOf(r.user) == Prefs.MALE || prefs.isHidden(r.user)) continue;
+                    if (!women || Women.shown(r, prefs.effectiveMark(r)) || prefs.isFavorite(r.user.toLowerCase(Locale.ROOT))) addRoom(r);
+                }
                 if (list.size() > before) prefetchDry = false;
                 if (look && !meta[12].isEmpty()) {              // round 22: the phone says where these start in its list
                     int next = metaInt(meta[12]) + g.size();
@@ -1832,6 +1837,10 @@ public final class PlayerActivity extends Activity {
                 Diag.log("♀ first now uses the name guess and TikTok's gender too (round 16, once)");
                 toast("♀ first now also uses names and TikTok's gender (change it in ⚙).");
             }
+            if (prefs.round23WomenOnce()) {
+                Diag.log("Browse shows women only (round 23, once)");
+                toast("Browse now shows women only. The “♀ Women” button brings everyone back.");
+            }
             browse = new BrowseView(this, prefs, new BrowseView.Listener() {
                 @Override public void onPick(List<Room> shown, int index) { browsePick(shown, index); }
                 @Override public void onRefresh() { forceSearch = true; loadBrowse(true); }
@@ -1851,6 +1860,9 @@ public final class PlayerActivity extends Activity {
                     // All: the phone orders its whole kept list, so ask again; a topic is sorted here (its list is small).
                     if (Topics.ALL.equals(prefs.browseTopic())) browseTopicChanged();
                 }
+                // Round 23: from what the phone holds (kept): no page load there, back in a moment.
+                @Override public void onFilter() { browseAnew("kept"); }
+                @Override public void onMixIn() { browseAnew("kept"); }
                 @Override public void onSearch() { askSearch(true); }       // round 12 F21
                 @Override public void onFavorites() { showFavorites(); }
             });
@@ -1886,12 +1898,50 @@ public final class PlayerActivity extends Activity {
         browse.onShow();
         if (browse.isEmpty()) loadBrowse(true, 0, "quick");
         else if (SystemClock.elapsedRealtime() - browseAt > 60_000) loadBrowse(true);
+        else searchAgain();                             // round 23: the live just watched ended the phone's search
         lookAgainSoon();
     }
 
+    // Round 23: the phone's background search for women's names and topics (Sweep), while Browse All or ♀ Women is in front.
+    private boolean phoneSweeping;                      // it runs now, as the phone last said
+    private boolean sweepOpen;                          // Browse came to the front with its list still fresh: it starts again
+    private boolean phoneFypCalls;                      // the phone reads the For You page without taking its page
+    private boolean pickWomen;                          // the grid the playing list came from showed women only
+
+    /** Browse's lists the background search fills. */
+    private boolean sweptTopic() { String t = prefs.browseTopic(); return Topics.ALL.equals(t) || Topics.WOMEN.equals(t); }
+
+    /** "&w=1": the phone hands out only women's lives (the "Women" filter, in All). */
+    private String womenArg() { return browse != null && browse.womenOnly() && Topics.ALL.equals(prefs.browseTopic()) ? "&w=1" : ""; }
+
+    private void pollSoon(long ms) {
+        main.removeCallbacks(feedInfoPoll);
+        main.postDelayed(feedInfoPoll, ms);
+    }
+
+    /** How soon the phone is asked again what it found: sooner while the grid waits for more or the list is new. Pure, unit-tested. */
+    static long pollGap(boolean waiting, long sinceList) { return waiting || sinceList < 45_000 ? 5_000 : 15_000; }
+
+    private void searchAgain() {
+        if (!sweptTopic()) return;
+        sweepOpen = true;
+        pollSoon(500);
+    }
+
+    private boolean browseFresh;                        // the load in flight is a fresh first page
+
+    /** The first page again at once, whatever load is on its way ({@code how}: see loadBrowse). */
+    private void browseAnew(String how) {
+        if (browseLoading && browseFresh && "kept".equals(how)) how = "quick";      // that fresh list is still wanted: it follows in 8 s
+        browseGen++;
+        PhoneLink.cancel(browseCall);
+        browseLoading = false;
+        loadBrowse(true, 0, how);
+    }
+
     /**
-     * Browse "All" while the phone keeps looking: every 15 s a cheap /feedinfo. When the phone stops, the grid is
-     * reloaded once from what it found (only near the top of the grid, so nobody loses their place; further down the
+     * Browse while the phone keeps looking (its LIVE feed, round 23: or its background search): every 5-15 s a cheap /feedinfo.
+     * When both have stopped, the grid is reloaded once from what the phone found (only when it rests at its top; else the
      * line says ⟳ shows them).
      */
     private int feedInfoFails;
@@ -1899,41 +1949,55 @@ public final class PlayerActivity extends Activity {
     private int resumeTotal;
 
     private void pollFeedInfo() {
-        if (!started || destroyed || !browseOpen || !phoneLooking) return;
+        if (!started || destroyed || !browseOpen || browse == null || !(phoneLooking || phoneSweeping || sweepOpen)) return;
+        // Round 23: a profile over the grid works with the phone's page: nothing is asked for Browse until it closes.
+        if (profileOpen()) { pollSoon(15_000); return; }
         final int gen = browseGen;
+        // Round 23: go=1: the phone's background search goes on (or starts again: open=1); at: what the grid has of its list.
+        final boolean swept = sweptTopic();
+        final String path = !swept ? "/feedinfo" : "/feedinfo?go=1&at=" + browseFetched + (sweepOpen ? "&open=1" : "")
+                + (Topics.WOMEN.equals(prefs.browseTopic()) ? "&w=1" : womenArg());
         bg.execute(() -> {
             JSONObject o;
-            try { o = link.get("/feedinfo", 4000); } catch (Exception e) { o = null; }
+            try { o = link.get(path, 4000); } catch (Exception e) { o = null; }
             final JSONObject f = o;
             main.post(() -> {
                 if (gen != browseGen || !started || destroyed || !browseOpen || browse == null) return;
                 // Round 14 F7: one lost /feedinfo no longer ends "still looking": up to 3 misses in a row are asked again.
                 if (f == null || !f.optBoolean("ok")) {
-                    if (++feedInfoFails < 3) { main.postDelayed(feedInfoPoll, 15_000); return; }
+                    if (++feedInfoFails < 3) { pollSoon(15_000); return; }
                     feedInfoFails = 0;
-                    phoneLooking = false;
+                    phoneLooking = phoneSweeping = sweepOpen = false;
                     browse.setLooking(false);
+                    browse.setSearching("");
                     return;
                 }
                 feedInfoFails = 0;
+                sweepOpen = false;
                 int total = f.optInt("total", phoneTotal);
-                boolean busy = f.optBoolean("busy");
+                final boolean busy = f.optBoolean("busy"), was = phoneLooking, wasOn = phoneLooking || phoneSweeping;
                 boolean grew = total > phoneTotal;
                 phoneTotal = total;
+                phoneLooking = busy && Topics.ALL.equals(prefs.browseTopic());
+                phoneSweeping = swept && f.optBoolean("sweep");
+                phoneFypCalls = f.optBoolean("fc");
                 browse.setPhoneTotal(total);                // round 18 (F3): the count line says how many the phone holds
+                browse.setLooking(phoneLooking);
+                browse.setSearching(phoneSweeping ? f.optString("word", "") : "");
                 // Round 14 F22: the grid stopped asking (an empty page came earlier) while the phone found more: ask on, from
                 // what the phone holds (no page load there), so an endless scroll is not stuck behind a ⟳.
                 // Only for lives found since the last such resume (resumeTotal), so it can never keep the phone busy by itself.
-                if (browse.isEnd() && total > browseFetched && total > resumeTotal && !browseLoading && started && !profileOpen()) {
+                // Round 23: also when the grid is short or Tj waits at its end (nothing scrolls there, so nothing asked).
+                final boolean waiting = browse.isEnd() || browse.nearBottom();
+                if (phoneLooking || phoneSweeping) pollSoon(pollGap(waiting, SystemClock.elapsedRealtime() - browseAt));
+                if (waiting && total > browseFetched && total > resumeTotal && !browseLoading && started && !profileOpen()) {
                     resumeTotal = total;
                     browse.setEnd(false);
                     loadBrowse(false);
                 }
-                if (busy) { main.postDelayed(feedInfoPoll, 15_000); return; }
-                phoneLooking = false;
-                browse.setLooking(false);
                 // Round 13: the phone has stopped looking: the For You page can be read now without stopping that.
-                if (prefs.browseOrder() == Prefs.ORDER_FORYOU && browse.accountSource()) loadAccountPicks();
+                if (was && !phoneLooking && prefs.browseOrder() == Prefs.ORDER_FORYOU && browse.accountSource()) loadAccountPicks();
+                if (!wasOn || phoneLooking || phoneSweeping || !Topics.ALL.equals(prefs.browseTopic())) return;
                 // Round 12 F30: the phone stopped and TikTok's feed has nothing more for this look: say how to get new ones.
                 // Round 22 (F2): the grid looks again by itself at its end; only an older phone still needs ⟳.
                 if (!f.optBoolean("more", true) && !grew) {
@@ -1943,7 +2007,8 @@ public final class PlayerActivity extends Activity {
                 if (!grew && total <= browseFetched) return;
                 if (keptReloadDone || browseLoading) return;
                 keptReloadDone = true;
-                if (browse.firstVisible() < 3) loadBrowse(true, 0, "kept");
+                // Round 23: only when the grid rests at its top: it never changes under Tj's finger.
+                if (browse.restsAtTop()) loadBrowse(true, 0, "rest");
                 else browse.setNote("The phone found " + total + " lives: ⟳ shows them in order.");
             });
         });
@@ -2037,6 +2102,9 @@ public final class PlayerActivity extends Activity {
         PhoneLink.cancel(browseCall);
         stopPicks();                                   // round 13: the account's / backup's picks must not either
         browseLoading = false;
+        phoneLooking = phoneSweeping = sweepOpen = false;      // round 23: the live's requests end both on the phone
+        browse.setLooking(false);
+        browse.setSearching("");
         main.removeCallbacks(feedInfoPoll);
         main.removeCallbacks(lookAgain);
         browse.setLoading(false, "");
@@ -2061,7 +2129,10 @@ public final class PlayerActivity extends Activity {
      * lives it kept, then the fresh list is asked 8 s later; "kept" is the list again from what the phone found while
      * it kept looking (no page load on the phone).
      */
-    private void loadBrowse(boolean fresh, int attempt, String how) {
+    private void loadBrowse(boolean fresh, int attempt, String how0) {
+        // Round 23: "rest" is "kept" asked by itself: put on the screen only if the grid still rests at its top when it comes.
+        final boolean rests = "rest".equals(how0);
+        final String how = rests ? "kept" : how0;
         if (browseLoading || destroyed || browse == null) return;
         // Round 14 F22, round 22 F2: "look": a fresh look at the end of a dry list. Its lives are ADDED on both devices (the
         // long list Tj scrolled through stays, and the phone's places in it), not put in place of it.
@@ -2070,16 +2141,18 @@ public final class PlayerActivity extends Activity {
         // takes it from the profile. closeProfile reloads a stale grid.
         if (profileOpen()) { gridWaits = true; return; }
         browseLoading = true;
+        browseFresh = fresh && !"kept".equals(how);
         if (fresh && !"kept".equals(how)) keptReloadDone = false;
         if (!Topics.ALL.equals(prefs.browseTopic()) && phoneLooking) {     // "still looking" is about All only
             phoneLooking = false;
             browse.setLooking(false);
         }
+        if (!sweptTopic()) { sweepOpen = false; if (phoneSweeping) { phoneSweeping = false; browse.setSearching(""); } }          // round 23
         final int gen = ++browseGen;
         final int from = fresh ? 0 : browseFetched;
         final String topic = prefs.browseTopic();
         final boolean all = Topics.ALL.equals(topic);
-        browse.setLoading(true, fresh ? "Finding lives…" : look ? "Looking again for fresh lives…" : "Finding more lives…");
+        browse.setLoading(true, fresh ? "Finding lives…" : look ? "Looking again for fresh lives…" : browse.isEmpty() ? "Finding more lives…" : "");
         final long askedAt = lastAskAt = SystemClock.elapsedRealtime();
         // The phone's reason for an empty list, where a topic's lives came from, then (All) its count, still looking, kept.
         final String[] meta = newMeta();
@@ -2095,6 +2168,7 @@ public final class PlayerActivity extends Activity {
         else if (fresh || browseSort < 0) browseSort = phoneRanks && (prefs.tuneForYou() || browse == null || !browse.accountSource())
                 ? TikTokBridge.SORT_FORYOU : phoneSort(order);
         final int sort = browseSort;
+        final String womenArg = womenArg();             // round 23
         final boolean force = fresh && forceSearch;
         forceSearch = false;
         final java.util.concurrent.atomic.AtomicReference<java.net.HttpURLConnection> handle = new java.util.concurrent.atomic.AtomicReference<>();
@@ -2108,7 +2182,7 @@ public final class PlayerActivity extends Activity {
                 // All: the phone sorts its whole kept list by viewers (not only this page), and each live carries just
                 // the two streams this tablet would try first.
                 String qs = "&quality=" + prefs.quality();
-                got = all ? link.rooms("/feed?from=" + from + "&n=40&keep=1&sort=" + sort + qs + extra, 35000, meta, handle)
+                got = all ? link.rooms("/feed?from=" + from + "&n=40&keep=1&sort=" + sort + womenArg + qs + extra, 35000, meta, handle)
                           : link.rooms("/topic?t=" + Uri.encode(topic) + "&from=" + from + "&n=40&sort=" + sort
                                   + (force ? "&force=1" : "") + qs + followingExtra(topic), 45000, meta, handle);
             }
@@ -2138,18 +2212,28 @@ public final class PlayerActivity extends Activity {
                         return;
                     }
                     browse.setEnd(true);               // no automatic asking again after a failure
+                    if (!fresh && (phoneLooking || phoneSweeping)) pollSoon(15_000);       // round 23: the phone still finds lives
                     browseLinkDown = !phoneSaid;       // a new network link tries again by itself
                     browse.setLoading(false, problem + "\n(⟳ tries again)");
                     return;
                 }
                 browseLinkDown = false;
+                if (rests && !browse.restsAtTop()) {
+                    browse.setLoading(false, "");
+                    browse.setNote("The phone found " + phoneTotal + " lives: ⟳ shows them in order.");
+                    return;
+                }
                 if (all) {
                     phoneLooking = !meta[3].isEmpty();
                     if (!meta[2].isEmpty()) phoneTotal = Integer.parseInt(meta[2]);
                     browse.setPhoneTotal(phoneTotal);       // round 18 (F3)
                     browse.setLooking(phoneLooking);
                     main.removeCallbacks(feedInfoPoll);
-                    if (phoneLooking) main.postDelayed(feedInfoPoll, 15_000);
+                    phoneFypCalls = !meta[14].isEmpty();
+                }
+                if (all || Topics.WOMEN.equals(topic)) {       // round 23
+                    phoneSweeping = !meta[13].isEmpty();
+                    if (phoneLooking || phoneSweeping) pollSoon(pollGap(fresh || browse.nearBottom(), 0));
                 }
                 if (fresh && "quick".equals(how) && "kept".equals(meta[4])) {
                     // A quick list from what the phone kept: the fresh one is asked in 8 s (it replaces this one in place).
@@ -2188,7 +2272,7 @@ public final class PlayerActivity extends Activity {
                 if (fresh || !g.isEmpty()) browse.setNote(g.isEmpty() ? "" : viaNote(meta[1], Topics.label(topic)));
                 // Round 13 (was round 12 F27's note): which source Browse uses, said on its own line, and the account's (or
                 // the backup's) picks asked for "For you". A "kept" list says nothing new about the phone's account.
-                if (all && fresh && !"kept".equals(meta[4])) applySource(meta, g.size(), order);
+                if (all && fresh && !"kept".equals(meta[4])) applySource(meta, Math.max(g.size(), metaInt(meta[15])), order);
                 browse.setLoading(false, g.isEmpty() ? none : "");
                 // Round 12 F26: live favorites the feed may lack, after a fresh "All" list (at most once a minute).
                 if (all && fresh && !g.isEmpty()) loadFavoriteLives();
@@ -2337,7 +2421,9 @@ public final class PlayerActivity extends Activity {
         final boolean askFol = now - acctPicksAt >= ACCOUNT_PICKS_MS;
         // Review M4: the For You page takes the phone's page, which would end the phone's search for more lives: it waits
         // until that search has stopped (pollFeedInfo asks again then). force=1: the phone reads it afresh (review M3).
-        final boolean askFyp = now - fypAskAt >= FYP_ASK_MS && !phoneLooking;
+        // Round 23: a phone that reads it with calls (no page taken) is asked meanwhile too (in Tj's log it never got its turn).
+        final boolean fypCalls = phoneFypCalls && (phoneLooking || phoneSweeping);
+        final boolean askFyp = now - fypAskAt >= FYP_ASK_MS && (!phoneLooking || fypCalls);
         if (!askFol && !askFyp) return;
         if (askFol) acctPicksAt = now;
         if (askFyp) fypAskAt = now;            // set again when the answer comes (round 14 F7: a failed one retries sooner)
@@ -2363,7 +2449,7 @@ public final class PlayerActivity extends Activity {
             final List<Room> f3 = rel;
             if (askFyp && picksWanted) {
                 String[] fm = {"", ""};
-                try { fy = link.rooms("/foryoupage?n=40&force=1" + qs, 50000, fm, picksCall); fyWhy = fm[0]; }
+                try { fy = link.rooms("/foryoupage?n=40&force=1" + (fypCalls ? "&calls=1" : "") + qs, 50000, fm, picksCall); fyWhy = fm[0]; }
                 catch (Exception e) { fyWhy = e.getMessage(); if (picksWanted) Diag.log("account picks: for you page: " + fyWhy); }
             }
             final List<Room> f1 = fol, f2 = fy;
@@ -2415,7 +2501,7 @@ public final class PlayerActivity extends Activity {
         List<String> words = taste().searchWords(Reco.MAX_PICK_WORDS * 3, browse.favoriteTitles());
         // Round 16 (F12): the model's words, the newest searches and (with ♀ first on) a women's word come first, so what
         // TikLive learned reaches the phone's search (before, only the watched creators' words did).
-        String women = prefs.browseFilter() == 3 ? Reco.WOMEN_WORDS[(womenTurn++ & 0x7fffffff) % Reco.WOMEN_WORDS.length] : "";
+        String women = prefs.browseFilter() == 3 || prefs.browseFilter() == Prefs.FILTER_WOMEN ? Reco.WOMEN_WORDS[(womenTurn++ & 0x7fffffff) % Reco.WOMEN_WORDS.length] : "";
         words = Reco.pickWordList(model().topWords(3), newestSearchWords(), women, words);
         final String id = Reco.picksTopic(words);
         if (id == null && picksUnsupported) { if (!"-".equals(backupTopic)) Diag.log("backup picks: nothing learned yet (watch a few lives or add favorites)"); backupTopic = "-"; return; }
@@ -2623,7 +2709,7 @@ public final class PlayerActivity extends Activity {
 
     /** An empty answer note for PhoneLink.rooms (what each place holds is said there). */
     private static String[] newMeta() {
-        String[] m = new String[13];
+        String[] m = new String[16];
         java.util.Arrays.fill(m, "");
         return m;
     }
@@ -2774,6 +2860,7 @@ public final class PlayerActivity extends Activity {
         // holds (RAM only: no page load, nothing taken from chat). A topic's grid is still the whole list (it wraps).
         boolean endless = Topics.ALL.equals(prefs.browseTopic());
         pickTopic = prefs.browseTopic();           // round 14 F27
+        pickWomen = !womenArg().isEmpty();         // round 23: the phone's list to go on with is the women's
         noteOpen(shown, index);                    // round 15: the cards Tj passed over, and the one he chose
         // Second review T2/T3: only the card Tj chose counts as a choice (strong "no" when left fast), and it counts for
         // the source comparison only when the comparison saw it (All + For you, not pinned), like noteOpen's looks.
@@ -4332,7 +4419,7 @@ public final class PlayerActivity extends Activity {
                     cm.setPrimaryClip(android.content.ClipData.newPlainText("TikLive log", t.getText()));
                 }).show();
         Discover.STATS.set("what you did with each source (good = watched 1 min+, saved or chatted)", srcStats().summary());
-        String mine = "TABLET\nphone address: " + link.base() + "\nplaying: " + label() + "\n\n" + Diag.dump()
+        String mine = "TABLET\nTikLive " + BuildConfigVersion.name(this) + "\nphone address: " + link.base() + "\nplaying: " + label() + "\n\n" + Diag.dump()
                 + "\n" + Discover.STATS.report();          // round 15: the tablet's own discovery summary (sources, learning)
         t.setText(mine + "\n\nPHONE\nAsking the phone…");
         // Its own thread: the shared pool may be busy waiting on the phone, which is when the log is needed.
@@ -4414,6 +4501,7 @@ public final class PlayerActivity extends Activity {
                 gridWaits = false;
                 if (started && (browse.isEmpty() || SystemClock.elapsedRealtime() - browseAt > 60_000)) loadBrowse(true);
             }
+            if (started && !browseLoading) searchAgain();          // round 23: the profile ended the phone's search
             lookAgainSoon();               // round 22 (F2): none ran under the profile
             return;
         }

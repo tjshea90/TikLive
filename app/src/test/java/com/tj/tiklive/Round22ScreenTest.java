@@ -51,7 +51,8 @@ public class Round22ScreenTest {
 
     @Before public void setUp() throws Exception {
         app = RuntimeEnvironment.getApplication();
-        app.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().clear().commit();
+        // Round 23: the stand-in's lives carry no sign of a woman: its "women only" default is left for Round23ScreenTest.
+        app.getSharedPreferences("tiklive", Context.MODE_PRIVATE).edit().clear().putBoolean("r23Women", true).commit();
         new File(app.getCacheDir(), "browse.json").delete();
         phone = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         new Prefs(app).setPhoneAddress("127.0.0.1:" + phone.getLocalPort());

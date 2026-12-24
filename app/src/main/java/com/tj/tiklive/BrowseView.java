@@ -45,6 +45,10 @@ final class BrowseView extends LinearLayout {
         default void onHoldTopic(String id) { }
         /** Most / fewest was switched: the phone sorts its whole list, so All asks again. */
         default void onSort() { }
+        /** Round 23: "Women" was switched on or off in All: the phone hands out another list. */
+        default void onFilter() { }
+        /** Round 23: the count line was tapped: the lives found meanwhile, sorted in with the others. */
+        default void onMixIn() { }
         /** Round 12 F21: the 🔍 pill (search accounts or lives). */
         default void onSearch() { }
         /** Round 12 F21: the ★ pill (the saved favorites). */
@@ -55,7 +59,7 @@ final class BrowseView extends LinearLayout {
         default void onMoreTap() { onMore(); }
     }
 
-    private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first (♂ hidden)"};
+    private static final String[] FILTERS = {"Hide ♂", "♀ only", "Show all", "♀ first (♂ hidden)", "♀ Women"};
 
     private final Prefs prefs;
     private final Listener listener;
@@ -177,6 +181,7 @@ final class BrowseView extends LinearLayout {
 
         info = Ui.text(c, "", 13, 0xFFAAAAAA);
         info.setPadding(Ui.dp(c, 2), Ui.dp(c, 6), 0, Ui.dp(c, 6));
+        info.setOnClickListener(v -> mixIn());
         addView(info);
 
         grid = new GridView(c);
@@ -253,14 +258,20 @@ final class BrowseView extends LinearLayout {
         Context c = getContext();
         int f = prefs.browseFilter();
         String[] items = new String[FILTERS.length + 3];
-        for (int i = 0; i < FILTERS.length; i++) items[i] = (i == f ? "● " : "○ ") + FILTER_TEXT[i];
+        for (int i = 0; i < FILTERS.length; i++) items[i] = (FILTER_MENU[i] == f ? "● " : "○ ") + FILTER_TEXT[FILTER_MENU[i]];
         items[FILTERS.length] = "Mark all shown as ♀ (" + unmarkedShown().size() + " unmarked)";
         items[FILTERS.length + 1] = (prefs.autoFemale() ? "☑" : "☐") + " Count creators TikTok calls female as ♀";
         items[FILTERS.length + 2] = prefs.browseCols() == 3 ? "Bigger covers (2 columns)" : "More covers (3 columns)";
         new android.app.AlertDialog.Builder(c, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Show")
                 .setItems(items, (d, w) -> {
-                    if (w < FILTERS.length) { prefs.setBrowseFilter(w); rebuild(); return; }
+                    if (w < FILTERS.length) {
+                        boolean was = womenOnly(), all0 = Topics.ALL.equals(prefs.browseTopic());
+                        prefs.setBrowseFilter(FILTER_MENU[w]);
+                        rebuild();
+                        if (all0 && was != womenOnly()) listener.onFilter();
+                        return;
+                    }
                     if (w == FILTERS.length) {
                         List<String> u = unmarkedShown();
                         if (!u.isEmpty()) prefs.markAllFemale(u);
@@ -300,13 +311,47 @@ final class BrowseView extends LinearLayout {
                 .setItems(items, (d, w) -> {
                     if (w == prefs.browseOrder()) return;
                     prefs.setBrowseOrder(w);
+                    for (Room r : all.values()) r.batch = 0;          // round 23: a new order sorts the whole list
+                    batch = 0;
                     rebuild();
                     listener.onSort();
                 })
                 .setNegativeButton("Close", null).show();
     }
 
-    private static final String[] FILTER_TEXT = {"Hide creators marked ♂", "Only creators marked ♀", "Show everyone", "♀ first, then the rest (♂ hidden)"};
+    private static final String[] FILTER_TEXT = {"Hide creators marked ♂", "Only creators marked ♀", "Show everyone", "♀ first, then the rest (♂ hidden)",
+            "Women only: your ♀ marks, women's names and lives found by searching for women (a guess: “Show everyone” has the rest)"};
+    /** The menu's order (round 23: Women first, then the others as they were). */
+    private static final int[] FILTER_MENU = {Prefs.FILTER_WOMEN, 0, 1, 2, 3};
+
+    /** Round 23: Browse shows only women's lives (Tj: "I just want women"). */
+    boolean womenOnly() { return prefs.browseFilter() == Prefs.FILTER_WOMEN; }
+
+    /**
+     * Whether the filter shows a live of the topic. "Women" looks for a sign of a woman in All and ♀ Women; in a topic Tj chose
+     * (GTA 6, Cats) it only leaves out the ones marked ♂. Pure, unit-tested.
+     */
+    static boolean passes(int filter, String topic, Room r, int mark) {
+        if (filter == Prefs.FILTER_WOMEN && (Topics.ALL.equals(topic) || Topics.WOMEN.equals(topic))) return Women.shown(r, mark);
+        return Prefs.visible(filter, mark);
+    }
+
+    /** Round 23: the later pages of a list stay below the ones before them, whatever the order inside each. Stable. Pure. */
+    static void byBatch(List<Room> l) {
+        int max = 0;
+        boolean sorted = true;
+        for (int i = 0; i < l.size(); i++) {
+            int b = l.get(i).batch;
+            if (i > 0 && b < l.get(i - 1).batch) sorted = false;
+            max = Math.max(max, b);
+        }
+        if (sorted) return;
+        List<List<Room>> by = new ArrayList<>(max + 1);
+        for (int i = 0; i <= max; i++) by.add(null);
+        for (Room r : l) { if (by.get(r.batch) == null) by.set(r.batch, new ArrayList<>()); by.get(r.batch).add(r); }
+        l.clear();
+        for (List<Room> b : by) if (b != null) l.addAll(b);
+    }
 
     private List<String> unmarkedShown() {
         List<String> out = new ArrayList<>();
@@ -558,7 +603,7 @@ final class BrowseView extends LinearLayout {
     /** The rooms in the order the grid shows them. */
     List<Room> shownRooms() { return new ArrayList<>(shown); }
 
-    void clear() { all.clear(); end = false; emptyPages = 0; newList(); rebuild(); }
+    void clear() { all.clear(); batch = 0; end = false; emptyPages = 0; newList(); rebuild(); }
 
     void setTaste(Taste t) { taste = t; }
 
@@ -760,9 +805,11 @@ final class BrowseView extends LinearLayout {
         if (id.equals(prefs.browseTopic())) return;
         prefs.setBrowseTopic(id);
         phoneTotal = 0;                                // round 18 (F3): the next All list says it again
+        infoLines(false);
         if (!Topics.ALL.equals(id)) prefs.setTopicUse(bumpUse(prefs.topicUse(), id, 1));     // round 14 F27
         note = "";
         all.clear();
+        batch = 0;
         end = false;
         emptyPages = 0;
         newList();
@@ -772,7 +819,10 @@ final class BrowseView extends LinearLayout {
 
     /** A reload: the new first page replaces the old list, and the card at the top of the screen stays there if it is still live. */
     void replaceAll(List<Room> rooms) {
+        sortedTotal = phoneTotal;
+        infoLines(false);
         all.clear();
+        batch = 0;
         end = false;
         emptyPages = 0;
         for (Room r : rooms) all.put(PlayerActivity.keyOf(r), r);
@@ -797,7 +847,14 @@ final class BrowseView extends LinearLayout {
         String topKey = first >= 0 && first < shown.size() ? PlayerActivity.keyOf(shown.get(first)) : null;
         int before = shown.size();
         boolean fresh = false;
-        for (Room r : rooms) if (all.put(PlayerActivity.keyOf(r), r) == null) fresh = true;    // a newer copy replaces the older (fresh stream addresses)
+        batch++;                                      // round 23: this page's lives go below the ones before
+        final boolean pickShown = prefs.browseOrder() == Prefs.ORDER_FORYOU && Topics.ALL.equals(prefs.browseTopic());
+        for (Room r : rooms) {                        // a newer copy replaces the older (fresh stream addresses), in its page
+            Room old = all.put(PlayerActivity.keyOf(r), r);
+            // One already on the grid as a pick stays where it is.
+            r.batch = old != null ? old.batch : pickShown && picks.containsKey(PlayerActivity.keyOf(r)) ? 0 : batch;
+            if (old == null) fresh = true;
+        }
         // Round 14 F22: an endless list stays bounded on the 2 GB tablet: past MAX_KEPT the oldest kept lives go first
         // (never the card at the top of the screen). About 2-3 MB at most.
         boolean full = all.size() > MAX_KEPT;
@@ -821,6 +878,7 @@ final class BrowseView extends LinearLayout {
         updateInfo();
     }
 
+    private int batch;                                // round 23: later pages added to the list so far
     private String rebuiltTopic = "";
 
     /**
@@ -859,6 +917,8 @@ final class BrowseView extends LinearLayout {
         marks.clear();
         // Round 12 F19: settings read once per rebuild, each creator's own mark looked up once (it was three lookups).
         boolean autoOn = prefs.autoFemale();
+        final String topicNow = prefs.browseTopic();
+        final boolean forYou = prefs.browseOrder() == Prefs.ORDER_FORYOU;
         java.util.HashMap<String, Integer> own = new java.util.HashMap<>();
         // Round 12 F22 (wish 1): live favorites go first, with a ★, whatever the filter (the owner chose them).
         List<Room> favTop = new ArrayList<>();
@@ -883,19 +943,21 @@ final class BrowseView extends LinearLayout {
             int o = r.user.isEmpty() ? Prefs.NONE : prefs.markOf(r.user);
             int m = prefs.effectiveMark(r, o, autoOn);
             if (!r.user.isEmpty()) { marks.put(r.user, m); own.put(r.user, o); }
+            // Round 23: an account Tj follows or a pick of his For You page belongs to the top, whichever page brought it.
+            if (r.batch > 0 && forYou && Reco.rank(pickOf(r), r.follow) <= 1) r.batch = 0;
             if (isFav(r)) {
                 if (favUsers.add(r.user.toLowerCase(Locale.ROOT))) favTop.add(r);    // one card per favorite
                 continue;
             }
             // Round 14 F28: "Not interested" creators are not shown (counted with the hidden ones).
             if (!r.user.isEmpty() && prefs.isHidden(r.user)) { hidden++; continue; }
-            if (Prefs.visible(f, m)) shown.add(r); else hidden++;
+            if (passes(f, topicNow, r, m)) shown.add(r); else hidden++;
         }
         genderF = gf;
         genderM = gm;
         liveCount = rooms.size();
         int order = prefs.browseOrder();
-        sortFor(shown, order);
+        if (f == 3) sortFor(shown, order);
         sortFor(favTop, order);
         guessOn = prefs.guessFemale();
         guessAgree = guessMarked = 0;
@@ -919,6 +981,26 @@ final class BrowseView extends LinearLayout {
             shown.addAll(top);
             shown.addAll(guessed);
             shown.addAll(rest);
+        } else {
+            // Round 23: lives found later come after the ones Tj has seen (they sorted in among them, mostly above the screen, so
+            // scrolling on looked as if nothing new came). Each page is sorted by itself, so a later one never reorders the cards
+            // before it. ⟳ or a tap on the count line sorts the whole list anew.
+            byBatch(shown);
+            List<Room> in = new ArrayList<>(shown);
+            shown.clear();
+            for (int i = 0, j; i < in.size(); i = j) {
+                for (j = i; j < in.size() && in.get(j).batch == in.get(i).batch; ) j++;
+                List<Room> part = new ArrayList<>(in.subList(i, j));
+                sortFor(part, order);
+                // The surer women first (a mark, a name), then the rest; an order by viewers stays one.
+                if (f == Prefs.FILTER_WOMEN && order == Prefs.ORDER_FORYOU && (Topics.ALL.equals(topicNow) || Topics.WOMEN.equals(topicNow))) {
+                    List<Room> sure = new ArrayList<>(), rest = new ArrayList<>();
+                    for (Room r : part) (r.follow > 0 || Women.sign(r, markFor(r)) == Women.STRONG ? sure : rest).add(r);
+                    part = sure;
+                    part.addAll(rest);
+                }
+                shown.addAll(part);
+            }
         }
         shown.addAll(0, favTop);
         favLive = favTop.size();
@@ -1011,11 +1093,56 @@ final class BrowseView extends LinearLayout {
      * hides, and that the order is over those seen, not over all of TikTok.
      */
     private void updateInfo() {
+        infoLines(true);
         if (!message.isEmpty()) { info.setText(message); return; }
         String src = Topics.ALL.equals(prefs.browseTopic()) && !sourceLine.isEmpty() ? sourceLine + tunedNote() + "\n" : "";
         int phoneN = Topics.ALL.equals(prefs.browseTopic()) ? phoneTotal : 0;
-        info.setText(src + infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive, phoneN));
+        info.setText(src + infoText(shown.size(), hidden, orderLabel(prefs.browseOrder()), Topics.label(prefs.browseTopic()), loading, note, looking, favLive, phoneN, searching, canMix()));
     }
+
+    private int infoMin;
+    /**
+     * Round 23: the line's height only grows within a list ({@code keep}; false: it starts afresh). The searched word changes
+     * every few seconds, and a line more or less moved the whole grid under the finger.
+     */
+    private void infoLines(boolean keep) {
+        if (!keep) { infoMin = 0; info.setMinHeight(0); return; }
+        if (!shown.isEmpty() && info.getHeight() > infoMin) { infoMin = info.getHeight(); info.setMinHeight(infoMin); }
+    }
+
+    /** Round 23: the word the phone's background search asks TikTok now ("" when it does not run). */
+    void setSearching(String word) {
+        String w = word == null ? "" : word;
+        if (w.equals(searching)) return;
+        searching = w;
+        updateInfo();
+    }
+
+    private String searching = "";
+
+    /** Round 23: the phone holds a good many lives past the grid: a tap on the count line sorts them in with the others. */
+    private boolean canMix() { return Topics.ALL.equals(prefs.browseTopic()) && !all.isEmpty() && phoneTotal - Math.max(all.size(), sortedTotal) >= MIX_MIN; }
+    private int sortedTotal;                          // how many the phone held when this list was handed out
+    static final int MIX_MIN = 20;
+    private void mixIn() {
+        if (loading || !canMix()) return;
+        grid.setSelection(0);
+        listener.onMixIn();
+    }
+
+    /** Round 23: when a finger was last on Browse (elapsedRealtime): the list is only sorted anew by itself when it rests. */
+    private long touchedAt = -60_000;
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        touchedAt = android.os.SystemClock.elapsedRealtime();
+        return super.dispatchTouchEvent(e);
+    }
+
+    /** At the very top, with no finger on it for a while. */
+    boolean restsAtTop() {
+        return grid.getFirstVisiblePosition() == 0 && (grid.getChildCount() == 0 || grid.getChildAt(0).getTop() >= grid.getPaddingTop())
+                && android.os.SystemClock.elapsedRealtime() - touchedAt > REST_MS;
+    }
+    static final long REST_MS = 12_000;
 
     /** Round 14 F24/F25: what TikLive's learning adds to the account's "For you" ("" when nothing). */
     private String tunedNote() {
@@ -1070,9 +1197,18 @@ final class BrowseView extends LinearLayout {
 
     /** Round 18 (F3): "· N on the phone" when the phone holds more lives than the grid has (0 = not known: today's text). */
     static String infoText(int shownN, int hiddenN, String order, String topic, boolean loading, String note, boolean looking, int favLiveN, int phoneN) {
-        if (shownN == 0 && !loading) return hiddenN > 0 ? "No lives to show · " + hiddenN + " hidden by the filter." : "No lives to show.";
-        String t = shownN + " found" + (looking ? " · still looking" : " so far")
-                + (phoneN > shownN + hiddenN ? " · " + phoneN + " on the phone" : "") + " · " + topic;
+        return infoText(shownN, hiddenN, order, topic, loading, note, looking, favLiveN, phoneN, "", false);
+    }
+
+    /** Round 23: {@code search}: the word the phone searches now; {@code mix}: a tap here sorts in what the phone holds. */
+    static String infoText(int shownN, int hiddenN, String order, String topic, boolean loading, String note, boolean looking, int favLiveN, int phoneN,
+                           String search, boolean mix) {
+        boolean sweeps = search != null && !search.isEmpty();
+        if (shownN == 0 && !loading) {
+            return (hiddenN > 0 ? "No lives to show · " + hiddenN + " hidden by the filter." : "No lives to show.") + (sweeps ? " Searching “" + search + "”…" : "");
+        }
+        String t = shownN + " found" + (sweeps ? " · searching “" + search + "”" : looking ? " · still looking" : " so far")
+                + (phoneN > shownN + hiddenN ? " · " + phoneN + " on the phone" + (mix ? ", tap here to sort them in" : "") : "") + " · " + topic;
         if (favLiveN > 0) t += " · ★ " + favLiveN + " live";
         if (hiddenN > 0) t += " · " + hiddenN + " hidden";
         t += " · " + order;

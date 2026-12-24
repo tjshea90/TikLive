@@ -75,9 +75,12 @@ public class Round15FindRankTest {
     }
 
     @Test public void atMostThreeExtraChannels() {
-        assertEquals(Arrays.asList("87", "42", "1111006"), Discover.extraChannels(Collections.singletonList("86"), 0));
-        assertEquals(Arrays.asList("42", "1111006", "86"), Discover.extraChannels(Collections.singletonList("87"), 0));
+        // Round 23: gaming and following are no longer asked.
+        assertEquals(Collections.singletonList("87"), Discover.extraChannels(Collections.singletonList("86"), 0));
+        assertEquals(Collections.singletonList("86"), Discover.extraChannels(Collections.singletonList("87"), 0));
+        assertEquals(Arrays.asList("87", "86"), Discover.extraChannels(Collections.singletonList("42"), 0));
         assertEquals(Collections.singletonList("87"), Discover.extraChannels(Collections.singletonList("86"), 2));
+        assertEquals(Collections.emptyList(), Discover.extraChannels(Collections.singletonList("86"), 3));
     }
 
     // ---- R5: search calls
