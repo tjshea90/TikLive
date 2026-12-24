@@ -59,7 +59,7 @@ if(has('late')) setTimeout(chat,4500); else chat();
 // ---- a check: a slider that has to stop under the gap, by hand
 var target=0;
 function check(){
-  if(document.querySelector('.captcha-verify-container')) return;
+  if(document.querySelector('.captcha-verify-container p')) return;
   target=120+Math.floor(Math.random()*120);
   var m=document.createElement('div'); m.className='mask'; m.id='lab-mask'; document.body.appendChild(m);
   var c=document.createElement('div'); c.className='captcha-verify-container'; c.id='captcha-verify-container-main-page';
@@ -75,7 +75,7 @@ function check(){
   function start(e,cx){note(e);down=true;x0=cx-x;cur={t:e.timeStamp,n:0,pts:[],kind:e.pointerType||e.type};}
   function step(e,cx){ if(!down)return; note(e); cur.n++; cur.pts.push([Math.round(e.timeStamp-cur.t),Math.round(cx-x0)]); move(cx); }
   function stop(e){ if(!down)return; note(e); down=false; cur.ms=Math.round(e.timeStamp-cur.t); cur.end=x; cur.why=e.type; L.drags.push(cur);
-    if(e.type!=='pointercancel'&&e.type!=='touchcancel'&&Math.abs(x-target)<=7){ L.solved++; setTimeout(function(){c.remove();m.remove(); if(has('again')&&L.solved<2) setTimeout(check,400);},250); }
+    if(e.type!=='pointercancel'&&e.type!=='touchcancel'&&Math.abs(x-target)<=7){ L.solved++; setTimeout(function(){if(has('leftover')){c.innerHTML='';c.style.cssText='position:static;transform:none;width:auto;height:0;padding:0;border:0';}else c.remove();m.remove(); if(has('again')&&L.solved<2) setTimeout(check,400);},250); }
     else { L.wrong++; setTimeout(function(){x=0;draw()},200); } }
   if(has('touch')){ k.addEventListener('touchstart',function(e){e.preventDefault();start(e,e.touches[0].clientX)},{passive:false}); document.addEventListener('touchmove',function(e){step(e,e.touches[0].clientX)},{passive:false});
     document.addEventListener('touchend',stop); document.addEventListener('touchcancel',stop); }

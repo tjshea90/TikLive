@@ -40,6 +40,7 @@ final class LabPages {
             if (path.endsWith("piece.png")) return png(60, 60, -1);
             if (host.equals("www.tiktok.com") && req.isForMainFrame()) {
                 loads.add(u.toString());
+                if (mode.contains("slowdoc") && path.startsWith("/@") && loads.size() > 1) Thread.sleep(9000);
                 android.webkit.CookieManager.getInstance().setCookie("https://www.tiktok.com", "sessionid=lab-only; path=/; secure");
                 String h = Net.readAll(app.getAssets().open("lab_live.html"), 1 << 20).replace("__MODE__", path.startsWith("/@") ? mode : "nobox");
                 return text("text/html", h);

@@ -12,8 +12,17 @@ def get(path, t=70, key=KEY):
 def ok(name, cond, more=''):
     print(('PASS ' if cond else 'FAIL ') + name + (' ' + str(more) if more != '' else ''), flush=True)
     if not cond: bad.append(name)
+def picture(n, b):
+    """A small copy in the log, between marks (the artifacts cannot be fetched from where this is read)."""
+    try:
+        import base64, io
+        from PIL import Image
+        i = Image.open(io.BytesIO(b)).convert('RGB'); i.thumbnail((560, 900)); o = io.BytesIO(); i.save(o, 'JPEG', quality=55)
+        print('PICTURE %s %s' % (n, base64.b64encode(o.getvalue()).decode()), flush=True)
+    except Exception as e: print('no picture', n, e)
 def shot(n):
-    with open('shots/%s.png' % n, 'wb') as f: f.write(subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True, timeout=60).stdout)
+    b = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True, timeout=60).stdout
+    open('shots/%s.png' % n, 'wb').write(b); picture(n, b)
 def mode(m): get('/lab?mode=' + urllib.parse.quote(m)); time.sleep(.3)
 def lab(): return get('/lab')
 def opened(m, u='carla', wait=20):
@@ -31,7 +40,7 @@ def setup():
     size, dens = os.environ.get('SIZE', '1080x2340'), os.environ.get('DENS', '450')
     sh('shell', 'wm size %s; wm density %s' % (size, dens))
     print(sh('install', '-r', '-g', 'app.apk', t=200).strip())
-    sh('shell', 'dumpsys deviceidle whitelist +' + PKG)
+    sh('shell', 'dumpsys deviceidle whitelist +' + PKG); sh('shell', 'settings put secure immersive_mode_confirmations confirmed')
     prefs = {'mode': 'phone', 'lockedKey': KEY, 'tabletKey': KEY, 'phone': '127.0.0.1:8833'}
     flags = {'helper': True, 'sendChat': True, 'showChat': True, 'closeHintShown': True, 'lockOffered': True}
     x = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map>\n" + ''.join('<string name="%s">%s</string>\n' % i for i in prefs.items()) + ''.join('<boolean name="%s" value="%s" />\n' % (k, str(v).lower()) for k, v in flags.items()) + '</map>\n'
@@ -147,17 +156,39 @@ def check(name, m, off=False, reopen=False):
     ok(name + ': solved by the finger', l3['page']['solved'] >= 1 and v.over == 'gone', '%s, %d pictures while dragging, drag %s ms %s moves end %s target %s kind %s' % (v.over, n, d.get('ms'), d.get('n'), d.get('end'), l['page']['target'], d.get('kind')))
     ok(name + ': every event is real, in order, with the finger\'s own times', all(e[1] for e in l3['page']['ev']) and all(a[0] <= b[0] for a, b in zip(pts, pts[1:])) and 1100 <= d.get('ms', 0) <= 1400, pts[:3] + pts[-2:])
     ok(name + ': TikLive goes on', not l3['check'] and not l3['wanted'] and not l3['pause'], [l3['check'], l3['wanted'], l3['pause'], l3['state']])
+    if name == 'slider': picture('check-on-the-tablet', v.pics[0]); picture('check-dragged', v.pics[-1])
     v.close(); time.sleep(1)
     w = get('/wait?since=2000000000&ck=%d' % w['chk']); ok(name + ': the notice goes', w.get('chk') == 0, w)
     if off: sh('shell', 'input keyevent 224')
     return v
+
+def puzzles():
+    """One puzzle solved, the next comes: the same view goes on, and only the end of the last one ends it."""
+    opened('enter,ok,check,again'); time.sleep(2); a = lab()['wanted']; v = View(); v.until(lambda: len(v.pics) > 0, 20); v.until(lambda: False, 1.5)
+    x0, x1, y, l = spots(); v.drag(x0, x1, y, 1000); v.until(lambda: v.over or lab()['page'].get('solved') == 1 and lab()['check'], 6); v.until(lambda: False, 2)
+    ok('two puzzles: the view goes on to the next', v.over is None and lab()['wanted'] == a, [v.over, lab()['wanted'], a])
+    if v.over: v.close(); return
+    x0, x1, y, l = spots(); v.drag(x0, x1, y, 1000); v.until(lambda: v.over, 10); l = lab()
+    ok('two puzzles: gone after the last', v.over == 'gone' and l['page']['solved'] == 2 and not l['pause'], [v.over, l['page']['solved'], l['pause']]); v.close(); time.sleep(1)
+
+def reopened():
+    """The check's page was left since: opening the check loads it again, and a slow page is waited for."""
+    for m in ('enter,ok,check', 'enter,ok,check,slowdoc'):
+        opened(m); time.sleep(2); a = lab()['wanted']; r = get('/feed?from=0&n=8'); time.sleep(2); l = lab()
+        ok('reopened (%s): the page is another one, the notice stays' % m, not l['check'] and l['wanted'] == a and l['pause'], [l['check'], l['wanted'], a, l['state'], l['page'].get('mode')])
+        t0 = time.time(); v = View(); got = v.until(lambda: len(v.pics) > 0, 30); s = time.time() - t0; v.until(lambda: False, 1.5)
+        ok('reopened (%s): the check comes' % m, got, [v.over, v.words, round(s, 1)])
+        if not got: v.close(); continue
+        x0, x1, y, l = spots(); v.drag(x0, x1, y, 1000); v.until(lambda: v.over, 10); l = lab()
+        ok('reopened (%s): solved' % m, v.over == 'gone' and not l['pause'], [v.over, l['pause']]); v.close(); time.sleep(1)
 
 def checks():
     check('slider', 'enter,ok,check')
     r = say('after the check'); ok('chat goes on on the same page', r.get('result') == 'sent', r)
     check('touch-events', 'enter,ok,check,touch')
     check('scrolled', 'enter,ok,check,scrolled')
-    check('two-puzzles', 'enter,ok,check,again') if False else None
+    check('leftover', 'enter,ok,check,leftover')
+    puzzles(); reopened()
     check('screen-off', 'enter,ok,check', off=True)
     # a password field beside the check: no picture, ever
     opened('enter,ok,check,pw'); time.sleep(2); v = View(); v.until(lambda: v.over, 25)
@@ -181,11 +212,13 @@ def nodes():
         a = dict(re.findall(r'([\w-]+)="([^"]*)"', m.group(0))); b = [int(i) for i in re.findall(r'\d+', a.get('bounds', '0'))]
         out.append((a.get('text', ''), a.get('content-desc', ''), a.get('class', ''), b))
     return out
-def find(s, t=25):
+def find(s, t=25, exact=False):
     end = time.time() + t
     while time.time() < end:
         for n in nodes():
-            if s in n[0].replace('&#10;', ' ') or s in n[1] or s == n[2]: return n
+            if exact:
+                if s == n[0]: return n
+            elif s in n[0].replace('&#10;', ' ') or s in n[1] or s == n[2]: return n
         time.sleep(1)
     return None
 def tap(b): sh('shell', 'input tap %d %d' % ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2))
@@ -213,10 +246,10 @@ def tablet():
 def phone_way():
     """The old way still works: the page on the phone's own screen."""
     opened('enter,ok,check'); time.sleep(2); sh('shell', 'am start -W -n %s/.MainActivity' % PKG); time.sleep(2)
-    n = find('Show TikTok page')
+    n = find('Show TikTok page', 25, True)
     for _ in range(4):
         if n: break
-        sh('shell', 'input swipe 500 1800 500 700 300'); n = find('Show TikTok page', 6)
+        sh('shell', 'input swipe 500 1800 500 700 300'); n = find('Show TikTok page', 6, True)
     ok('the phone offers its page', n is not None)
     if not n: shot('phone-0'); return
     tap(n[3]); time.sleep(4); shot('phone-1-page'); w = get('/wait?since=2000000000&ck=1'); ok('no notice while the phone shows it', w.get('chk') == 0, w)
@@ -226,6 +259,11 @@ def phone_way():
     b = g[0][3]; pg = lab()['page']; k = (b[2] - b[0]) / pg['w']; hx, hy = b[0] + (pg['k'][0] + pg['k'][2] / 2) * k, b[1] + (pg['k'][1] + pg['k'][3] / 2) * k
     sh('shell', 'input swipe %d %d %d %d 1200' % (hx, hy, hx + pg['target'] * k, hy)); time.sleep(3); l = lab(); shot('phone-2-after')
     ok('solved on the phone as before', l['page']['solved'] == 1 and not l['pause'], [l['page']['solved'], l['page']['wrong'], l['pause']])
+    # the page is hidden again, and only then comes the next check: the tablet has to see it live
+    n = find('Hide', 8) ; print('  hide button', n); tap(n[3]) if n else None; time.sleep(2)
+    r = say('after the phone had the page'); ok('chat after the page was on the phone', r.get('result') == 'check' or r.get('result') == 'sent', r)
+    check('after-phone', 'enter,ok,check')
+    sh('shell', 'input keyevent 3')
 
 setup()
 for f in (chat, checks, tablet, phone_way):
