@@ -1,0 +1,89 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MADE-UP TEST PAGE</title>
+<style>
+body{margin:0;background:#eef;font-family:sans-serif;font-size:14px;color:#123}
+#tall{height:1400px;padding:12px}
+#chatroot{position:fixed;right:0;top:40px;width:300px;background:#fff;border:1px solid #99c;padding:8px}
+[contenteditable]{min-height:24px;border:1px solid #888;padding:4px;flex:1}
+.row{display:flex}
+.captcha-verify-container{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:372px;background:#fff;border-radius:12px;padding:16px;box-sizing:border-box;z-index:1000;color:#000}
+.mask{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.6);z-index:999}
+.pic{position:relative;width:340px;height:212px;background:#ccd}
+.pic img{position:absolute;left:0;top:0}
+.track{position:relative;height:44px;margin-top:18px;background:#dde;border-radius:22px;width:340px}
+#captcha_slide_button{position:absolute;left:0;top:0;width:64px;height:44px;border-radius:22px;border:0;background:#fe5577;color:#fff;touch-action:none}
+</style></head><body><div id="tall"><h2>MADE-UP TEST PAGE</h2><p>Not TikTok. It stands in for a live page in TikLive's lab. __MODE__</p></div>
+<script>
+var M='__MODE__'.split(','), has=function(x){return M.indexOf(x)>=0};
+window.__lab={posts:0,answers:0,keys:[],clicks:[],ev:[],solved:0,wrong:0,drags:[],img:0,toast:''};
+var L=window.__lab;
+// ---- a chat socket that never connects; its messages are made here (as TikTok's own look on the wire)
+function vi(n){var o=[];while(n>127){o.push(n&127|128);n=Math.floor(n/128);}o.push(n);return o;}
+function fld(no,bytes){return vi(no*8+2).concat(vi(bytes.length),Array.from(bytes));}
+function s8(t){return new TextEncoder().encode(t);}
+var sock=null; try{ sock=new WebSocket('wss://webcast-lab.invalid/webcast/im/push/'); }catch(e){}
+function said(who,text){
+  var user=fld(3,s8(who+' name')).concat(fld(38,s8(who))), chat=fld(2,user).concat(fld(3,s8(text)));
+  var res=fld(1,fld(1,s8('WebcastChatMessage')).concat(fld(2,chat))), frame=fld(7,s8('msg')).concat(fld(8,res));
+  if(sock) sock.dispatchEvent(new MessageEvent('message',{data:new Uint8Array(frame).buffer}));
+}
+fetch('https://webcast.us.tiktok.com/webcast/room/enter/?aid=1988&app_name=tiktok_web&device_id=77&room_id=7400',{credentials:'include'}).then(function(r){return r.text()}).catch(function(){});
+// ---- the chat
+function post(text){
+  L.posts++;
+  var now=Date.now();
+  return fetch('https://webcast.us.tiktok.com/webcast/room/chat/?aid=1988&app_name=tiktok_web&room_id=7400&content='+encodeURIComponent(text)+'&emotes_with_index=&input_type=0&client_start_timestamp_millisecond='+now,
+    {method:'POST',credentials:'include',headers:{'content-type':'application/json; charset=UTF-8'},body:JSON.stringify({room_id:'7400',content:text,emotes_with_index:'',input_type:0,client_start_timestamp_millisecond:now})})
+   .then(function(r){return r.text()}).then(function(t){
+     L.answers++; var o=null; try{o=JSON.parse(t)}catch(e){}
+     if(o&&o.status_code===0){ box().textContent=''; if(!has('silent')) setTimeout(function(){said('lab_owner',text)},400); }
+     else if(o){ toast(o.data&&o.data.prompts||'refused'); }
+     if(has('checkonsend')) setTimeout(check,300);
+   }).catch(function(e){L.answers++;L.err=String(e)});
+}
+function box(){return document.querySelector('[data-e2e="room-chat-input-field"]')}
+function toast(t){ var d=document.createElement('div'); d.setAttribute('role','alert'); d.className='toast'; d.textContent=t; document.body.appendChild(d); setTimeout(function(){d.remove()},4000); }
+function chat(){
+  var r=document.createElement('div'); r.id='chatroot';
+  var f='<div data-e2e="live-chat-container"><div data-e2e="public-screen-live-chat-slot" style="height:120px"></div><div data-e2e="live-chat-input-container" class="row">';
+  if(has('closed')) f+='<div data-e2e="room-chat-input-field" placeholder="Comments are turned off for you">Comments are turned off for you</div>';
+  else if(!has('nobox')) f+='<div data-e2e="room-chat-input-field" contenteditable="plaintext-only" placeholder="Say something nice"></div><button data-e2e="room-chat-emoji-btn">e</button><button data-e2e="room-chat-send-btn">Send</button>';
+  else f+='<a href="/login" data-e2e="top-login-button">Log in to comment</a>';
+  r.innerHTML=f+'</div></div>'; document.body.appendChild(r);
+  var b=box();
+  if(b){ b.addEventListener('keydown',function(e){ if(e.key!=='Enter')return; L.keys.push(e.isTrusted); e.preventDefault(); if(has('enter')&&e.isTrusted&&b.textContent.trim()) post(b.textContent.trim()); }); }
+  var s=document.querySelector('[data-e2e="room-chat-send-btn"]');
+  if(s) s.addEventListener('click',function(e){ L.clicks.push(e.isTrusted); if((has('button')&&e.isTrusted||has('script'))&&b.textContent.trim()) post(b.textContent.trim()); });
+}
+if(has('narrow')){ var st=document.createElement('style'); st.textContent='@media (max-width:900px){#chatroot{display:none}}'; document.head.appendChild(st); }
+if(has('late')) setTimeout(chat,4500); else chat();
+// ---- a check: a slider that has to stop under the gap, by hand
+var target=0;
+function check(){
+  if(document.querySelector('.captcha-verify-container')) return;
+  target=120+Math.floor(Math.random()*120);
+  var m=document.createElement('div'); m.className='mask'; m.id='lab-mask'; document.body.appendChild(m);
+  var c=document.createElement('div'); c.className='captcha-verify-container'; c.id='captcha-verify-container-main-page';
+  c.innerHTML='<p style="margin:0 0 10px">MADE-UP CHECK: drag the slider</p>'+(has('pw')?'<input type="password" value="">':'')+'<div class="pic"><img id="bg" width="340" height="212" src="https://p16-lab.tiktokcdn-us.com/bg.png?x='+target+'"><canvas id="cv" width="60" height="30" style="position:absolute;left:4px;top:4px"></canvas><img id="piece" width="60" height="60" src="https://p16-lab.tiktokcdn-us.com/piece.png"></div><div class="track"><button id="captcha_slide_button">&gt;&gt;</button></div>';
+  document.body.appendChild(c);
+  var g=document.getElementById('cv').getContext('2d'); g.fillStyle='#070'; g.fillRect(0,0,60,30); g.fillStyle='#fff'; g.fillText('canvas',8,18);
+  document.getElementById('bg').onload=function(){L.img++}; document.getElementById('piece').onload=function(){L.img++};
+  var p=document.getElementById('piece'), k=document.getElementById('captcha_slide_button'); p.style.top='76px';
+  var x=0,x0=0,down=false,cur=null,raf=0;
+  function draw(){raf=0;k.style.left=Math.min(x,276)+'px';p.style.left=x+'px'}
+  function move(cx){x=Math.max(0,Math.min(280,cx-x0)); if(!raf) raf=requestAnimationFrame(draw);}
+  function note(e){ L.ev.push([e.type,e.isTrusted,Math.round(e.timeStamp)]); if(L.ev.length>400) L.ev.shift(); }
+  function start(e,cx){note(e);down=true;x0=cx-x;cur={t:e.timeStamp,n:0,pts:[],kind:e.pointerType||e.type};}
+  function step(e,cx){ if(!down)return; note(e); cur.n++; cur.pts.push([Math.round(e.timeStamp-cur.t),Math.round(cx-x0)]); move(cx); }
+  function stop(e){ if(!down)return; note(e); down=false; cur.ms=Math.round(e.timeStamp-cur.t); cur.end=x; cur.why=e.type; L.drags.push(cur);
+    if(e.type!=='pointercancel'&&e.type!=='touchcancel'&&Math.abs(x-target)<=7){ L.solved++; setTimeout(function(){c.remove();m.remove(); if(has('again')&&L.solved<2) setTimeout(check,400);},250); }
+    else { L.wrong++; setTimeout(function(){x=0;draw()},200); } }
+  if(has('touch')){ k.addEventListener('touchstart',function(e){e.preventDefault();start(e,e.touches[0].clientX)},{passive:false}); document.addEventListener('touchmove',function(e){step(e,e.touches[0].clientX)},{passive:false});
+    document.addEventListener('touchend',stop); document.addEventListener('touchcancel',stop); }
+  else { k.addEventListener('pointerdown',function(e){k.setPointerCapture(e.pointerId);start(e,e.clientX)}); k.addEventListener('pointermove',function(e){step(e,e.clientX)}); k.addEventListener('pointerup',stop); k.addEventListener('pointercancel',stop); }
+}
+window.__labState=function(){ var k=document.getElementById('captcha_slide_button'), c=document.querySelector('.captcha-verify-container'), r=k&&k.getBoundingClientRect(), q=c&&c.getBoundingClientRect();
+  var o=JSON.parse(JSON.stringify(L)); o.target=target; o.mode='__MODE__'; o.w=innerWidth; o.h=innerHeight; o.vis=document.visibilityState; o.focus=document.hasFocus();
+  if(k){o.k=[r.left,r.top,r.width,r.height];o.c=[q.left,q.top,q.width,q.height];} o.box=box()?box().textContent:null; return o; };
+if(has('check')) setTimeout(check,900);
+if(has('scrolled')) setTimeout(function(){scrollTo(0,500)},600);
+</script></body></html>

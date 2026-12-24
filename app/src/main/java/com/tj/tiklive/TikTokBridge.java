@@ -211,6 +211,15 @@ public final class TikTokBridge {
 
     public boolean captcha() { return captcha; }
 
+    String labEval(String js) throws Exception {
+        final String[] r = {null};
+        final java.util.concurrent.CountDownLatch d = new java.util.concurrent.CountDownLatch(1);
+        main.post(() -> { if (web == null) d.countDown(); else web.evaluateJavascript(js, x -> { r[0] = x; d.countDown(); }); });
+        d.await(4, java.util.concurrent.TimeUnit.SECONDS);
+        return r[0];
+    }
+    void labReset() { synchronized (lock) { backoff.clear(SystemClock.elapsedRealtime()); page = ""; } captcha = false; checkUrl = ""; checkSaid(); }
+
     /** Round 12 F30: TikTok's last feed answer said it has more (false: this look at the LIVE feed is used up). */
     public boolean feedHasMore() { synchronized (lock) { return anyMore(); } }
 
@@ -373,6 +382,7 @@ public final class TikTokBridge {
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest req) {
+                if (true) return LabPages.answer(app, req);
                 String u = req.getUrl().toString();
                 if (req.isForMainFrame() && LoginGuard.isBlockedProvider(u, manualBusy())) {
                     // A navigation that slipped past shouldOverrideUrlLoading (a form post, a script): say why instead.

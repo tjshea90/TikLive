@@ -472,6 +472,7 @@ public final class HelperService extends Service {
                 case "/chat": body = stopped() ? err("the helper is stopping") : restingChat ? chatResting() : chat(u); break;
                 case "/say": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : say(u); break;
                 case "/chatprobe": body = stopped() ? err("the helper is stopping") : busyPage ? err(busyText) : chatProbe(u); break;
+                case "/lab": body = LabPages.command(bridge, u); break;
                 case "/openapp": body = openInApp(u); break;
                 case "/loginqr": body = stopped() ? err("the helper is stopping") : loginQr(u); break;
                 case "/room": body = room(u.getQueryParameter("t")); break;
