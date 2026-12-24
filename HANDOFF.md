@@ -13,11 +13,19 @@ Found: the old box selector's first match on TikTok's page is the frame (`live-c
 contenteditable="plaintext-only"), so the typing way could never send. The phone's own request goes to webcast.tiktok.com with a form body; TikTok's
 page (US) uses webcast.us.tiktok.com with a JSON body. TikTok's answer to a send was never seen in a log.
 Plan ([x] = built and pushed):
-- [ ] C1 bridge.js: the real box and send button; what the page's own chat request looks like (names only) and TikTok's answer, for the log.
-- [ ] C2 TikTokBridge/TikTokWeb: the page's box first, then the phone's own request as the page makes it; true words; own line seen = proof.
-- [ ] K1 phone: the check's number on /wait; `/check` (needs the lock): pictures out, touches in, only while the check shows.
-- [ ] K2 tablet: notice in Browse and on a live, the check screen, closes when the check is gone.
-- [ ] L1 emulator lab on GitHub Actions with made-up pages (never TikTok). [ ] R1 independent review. [ ] merge with round 23, release, README.
+- [x] C1 bridge.js: `chatBox` (only something one can type in, TikTok's named box first), `sendBtn` (never a gift button), `__tlChatPrep/Clear/Seen/Synth`
+      (one script event only), the page's own request in the log by names only (`chat send: the page asks ...`), its HTTP status.
+- [x] C2 TikTokBridge.sendChatInner: the page's box first (Enter, a real tap on Send, one script click), then, only when the box positively sent nothing,
+      the phone's own request once, as the page makes it (webcast host of the page, JSON body). `sent` only when TikTok said so or the words came back.
+      New words: went, no-word, check, check-after, box-off (HelperService.sayWords, TikTokWeb.withCheck / boxSentNothing).
+- [x] K1 phone: `/wait?ck=N` answers `chk` (number of the check, 0 none) at once when it changes; `/check` (key + lock): CheckServer + CheckWire,
+      TikTokBridge.checkBegin/checkShot/checkTouch/checkPassed/checkEnd; bridge.js `__tlCheckBox`. The page is kept while it is open (load() refuses).
+- [x] K2 tablet: PlayerActivity.showCheckBar/openCheck/checkClosed, CheckScreen (own socket, one picture in flight), PhoneLink.openCheck.
+- [ ] L1 emulator lab: branch `claude/tiklive-r24-lab` (NEVER merged), `.github/workflows/r24-lab.yml` + `lab/r24.py`, made-up pages in LabPages.java, no network.
+- [ ] R1 independent review. [ ] merge with round 23 (conflicts: HANDOFF, bridge.js, HelperService, TikTokBridge), all tests, README, release.
+Tests: Round24Test (plain), Round24ScreenTest (Robolectric, a stand-in phone). A quick local check without the Android SDK: javac against
+Robolectric's android-all.jar and small stand-ins for media3/webkit, then JUnit for the tests without Robolectric (about 6 s); the rest runs on GitHub.
+NEXT: read the lab's result (Actions, "r24-lab"), fix, review, merge round 23.
 
 ## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - resume here
 Order: AI Hub work order (approved in advance by Tj): build the wishes and the fix list, test, release.
