@@ -408,6 +408,22 @@ public final class Prefs {
         return true;
     }
 
+    /** Round 23: Browse's filter that shows only women's lives ({@link Women}). */
+    static final int FILTER_WOMEN = 4;
+
+    /**
+     * Round 23 (Tj, 2026-12-24: "I just want women"): Browse shows only women's lives, set ONCE (whatever the filter was, except
+     * "♀ only", which is stricter). The filter button changes it back and nothing sets it again. True only when it switched.
+     */
+    public boolean round23WomenOnce() {
+        if (p.getBoolean("r23Women", false)) return false;
+        boolean set = browseFilter() != 1 && browseFilter() != FILTER_WOMEN;
+        SharedPreferences.Editor e = p.edit().putBoolean("r23Women", true);
+        if (set) e.putInt("browseFilter", FILTER_WOMEN);
+        e.apply();
+        return set;
+    }
+
     public boolean round13ForYouOnce() {
         if (p.getBoolean("r13ForYou", false)) return false;
         p.edit().putInt("browseOrder", ORDER_FORYOU).putBoolean("browseFewest", false).putBoolean("r13ForYou", true).apply();
@@ -453,7 +469,7 @@ public final class Prefs {
         switch (filter) {
             case 1: return mark == FEMALE;
             case 2: return true;
-            default: return mark != MALE;      // 0 and 3 (female first)
+            default: return mark != MALE;      // 0, 3 (female first) and 4 (women: Browse looks at more, see BrowseView.passes)
         }
     }
 

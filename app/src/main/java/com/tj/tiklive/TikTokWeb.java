@@ -392,6 +392,11 @@ final class TikTokWeb {
                 cursor == null || cursor.isEmpty() ? "0" : cursor, "coverFormat", "2");
     }
 
+    /** Round 23: the signed-in account's For You list (TikTok-Api: api/recommend/item_list, from_page=fyp, count). */
+    static String recommendUrl(Map<String, String> common) {
+        return build(WEB + "/api/recommend/item_list/", common, "from_page", "fyp", "count", "30");
+    }
+
     /** More accounts for a search (TikTok-Api: keyword, cursor, from_page=search, search_id from the last answer). */
     static String userSearchUrl(Map<String, String> common, String q, String cursor, String searchId) {
         if (searchId == null || searchId.isEmpty())

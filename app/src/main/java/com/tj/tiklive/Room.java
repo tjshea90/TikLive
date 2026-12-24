@@ -54,6 +54,18 @@ public final class Room {
      */
     public String tag = "";
 
+    /**
+     * Round 23: how the phone's searches found this live: 2 by a woman's first name that the creator's names carry ("kayla" and
+     * @kaylarose22: counts as the "♀?" guess, {@link #femaleGuess}), 1 by any other search for women (a name, "makeup"), 0 not
+     * by one. Read by {@link Women}; it never marks anyone. Sent to the tablet ("wh").
+     */
+    public int womanHint;
+    /** Round 23: {@link Women}'s reading of the names and title, worked out once (it depends on nothing else). */
+    transient int womanCache = Integer.MIN_VALUE;
+
+    /** Round 23, tablet: which page of Browse's list first brought it (0: the first list, a favorite or a pick). Not sent. */
+    transient int batch;
+
     /** Round 15 audit: the model's features of this live, kept with it (see Model.featuresCached). Not saved or sent. */
     transient volatile Feats feats;
 
@@ -80,6 +92,7 @@ public final class Room {
      * as a dim "♀?": it is often wrong, so it never hides anyone and never marks anyone.
      */
     public boolean femaleGuess() {
+        if (womanHint >= 2) return true;
         if (guessCache < 0) guessCache = guessFemale(nick, user) ? 1 : 0;
         return guessCache == 1;
     }
@@ -93,7 +106,15 @@ public final class Room {
         String n = (nick == null ? "" : nick) + " " + (user == null ? "" : user);
         for (String e : GUESS_EMOJI) if (n.contains(e)) return true;
         String l = n.toLowerCase(java.util.Locale.ROOT).replace('_', ' ').replace('.', ' ');
-        return GUESS_WORDS.matcher(l).find();
+        // Round 23: or a first name that is almost only women's, as a word of its own ("Kayla", "lauren.b").
+        return GUESS_WORDS.matcher(l).find() || Sweep.womansName(nick, user);
+    }
+
+    private transient int minorCache = -1;
+    /** Round 23: {@link Sweep#minorHint} of its title and names, worked out once (the women's list looks at every live often). */
+    boolean saysMinor() {
+        if (minorCache < 0) minorCache = Sweep.minorHint(title + " " + nick + " " + user) ? 1 : 0;
+        return minorCache == 1;
     }
 
     /** Title and names, normalised for {@link Topics#matchesNorm} (cached). */
@@ -532,6 +553,7 @@ public final class Room {
             if (follow > 0) o.put("fs", follow);
             if (pick > 0) o.put("pk", pick);
             if (!tag.isEmpty()) o.put("tag", tag);
+            if (womanHint > 0) o.put("wh", womanHint);
             JSONArray a = new JSONArray();
             List<Stream> send = streams;
             if (forQuality >= 0 && streams.size() > LIST_STREAMS) {
@@ -607,6 +629,7 @@ public final class Room {
         if (r.pick < 0 || r.pick > PICK_MAX) r.pick = 0;
         r.tag = o.optString("tag", "");
         if (r.tag.length() > 40) r.tag = "";
+        r.womanHint = Math.max(0, Math.min(2, o.optInt("wh", 0)));      // round 23
         r.fq = o.optInt("fq", -1);
         r.tf = o.optString("tf", "");                         // round 18 (F6)
         if (r.tf.length() > 1500 || !r.tf.startsWith("http")) r.tf = "";

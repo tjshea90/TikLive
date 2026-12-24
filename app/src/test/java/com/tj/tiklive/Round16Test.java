@@ -263,7 +263,7 @@ public class Round16Test {
     @Test public void womenTopic() {
         assertTrue(Topics.known(Topics.WOMEN));
         assertEquals("♀ Women", Topics.label(Topics.WOMEN));
-        assertTrue(Topics.matches(Topics.WOMEN, "Girls night chat"));
+        assertTrue(Topics.matches(Topics.WOMEN, "Ladies night chat"));
         assertTrue(Topics.matches(Topics.WOMEN, "getting ready 💅"));
         assertFalse(Topics.matches(Topics.WOMEN, "gta 6 online"));
         assertFalse(Topics.words(Topics.WOMEN).isEmpty());
@@ -281,6 +281,9 @@ public class Round16Test {
         assertFalse(c.replayOff);
         c.replayStatus(0);
         assertTrue(c.replayOff);
+        assertTrue(c.productive());          // round 23: signed calls are still tried
+        c.signedAnswer(false);
+        c.signedAnswer(false);
         assertFalse(c.productive());
         assertFalse(c.stopped);              // the page's own answers still feed it
         assertTrue(c.text().contains("replays off"));

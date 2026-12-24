@@ -30,7 +30,55 @@ Tests: Round24Test (plain), Round24ScreenTest (Robolectric, a stand-in phone). A
 Robolectric's android-all.jar and small stand-ins for media3/webkit, then JUnit for the tests without Robolectric (about 6 s); the rest runs on GitHub.
 NEXT: read the lab's result (Actions, "r24-lab"), fix what it finds, then release (fetch `main` first; merge it if it moved).
 
-## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - resume here
+## ROUND 23 (many more lives of women in Browse: background searches, 2026-12-24, BUILT, being released) - resume here
+Order: Tj, 2026-12-24 (Claude Duet): "find more ways to make it like the real tiktok live and use my account as much as possible because it still
+doesn't find many live streams ... a search for the browse section which runs in the background automatically when I go to the browse tab which
+searches for female names like Kayla, Lauren, etc. And female type topics like beautiful, fit check, etc. ... search female names and topics really
+fast to add to the browse live streams section, like hundreds of searches to continually add more live streams"; later the same day: "I don't want the
+tiktok gaming feed. I just want women". Without breaking or slowing anything.
+Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round23-more-lives-dd88hb`. Release: fast-forward `main` and push; CI tags v1.0.<run>.
+A branch build without a release: `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
+ROUND 24 (chat, TikTok's check on the tablet) is built by ANOTHER thread on `claude/tiklive-round24-chat-checks-57wzvu`. Whoever releases second merges
+`main` first and runs all tests on the merged code.
+
+What Tj's log of 2026-12-24 14:58-15:02 showed (v1.0.52, WARP on): TikTok's LIVE search answers calls made in the phone's page (6 words: 106 lives in
+5.2 s, http 200); the LIVE feed brought ~150 new lives in 2 minutes, mostly from channel 1111006 (games); channel 86 is the best (18 a page) but
+TikLive's repeats of it got status 0; every repeat went out twice (XMLHttpRequest failed, then fetch); channel 42 (following) answered 35 times empty and
+was even taken as the main one; the lives beside a watched one (18-25 each) never reached All; the For You page was never read because the phone was
+always "still looking"; TikTok's gender field was empty on every live.
+Limits kept: a check, 403 or 429 stops or pauses everything as before (the pause itself is unchanged); nothing solves or avoids a check; adult words
+only (`Sweep.adult`, tested) and lives whose own words say under 18 are left out; nothing is liked, followed or written by itself.
+Built ([x] = built, tested, reviewed):
+- [x] S1 `Sweep.java` (new, pure): 300 women's names (given mostly 1965-2000) and 90 topics women go live about; order (best words first, then turns; an
+      empty word rests 5 days), memory in the phone's file `sweep.tsv`; pace: 20 searches 1.5 s apart, then one every 3 s (about 30 in the first minute, 20
+      a minute after), 10 s when 1000 lives wait, at most 250 per visit, slower for days after a check (`level`).
+- [x] S2 phone loop: `HelperService.sweep/sweepLoop/stopSweep`, `TikTokBridge.sweepStep/...`. Starts with Browse's first page, goes on while the tablet
+      asks `/feedinfo?go=1`, ends when Browse closes, a live/profile/search/other topic opens (`stopsSweep`), on a check, pause, sign-in, sleep.
+- [x] S3 women only: `Women.java` (new, pure): Tj's marks, women's first names, words, emoji, which search found the live (`Room.womanHint` "wh"); a man's
+      name or word takes the weak signs away. Browse filter 4 "♀ Women", set ONCE as the default (`Prefs.round23WomenOnce`); "Show everyone" is in the same
+      menu. The phone hands out only those lives on `/feed?...&w=1` (own places and count, `snapWomen`). Followed creators and favorites always show.
+      GTA 6, Cats and the other topics are as before. Swiping from All and the LIVE feed shows women only too while the filter is on.
+- [x] S4 LIVE feed: gaming (1111006) never asked and its lives not taken in; following (42) never asked by TikLive; channels 86 and 87 are asked with calls
+      the page signs, plain repeats only when those give nothing readable; one request each instead of two; no page switches while the search runs.
+- [x] S5 For You page read with calls in the open page (`fypCalls`, `/foryoupage?calls=1`), so it no longer waits for the search; lives beside a watched one
+      and topic search results also join All.
+- [x] S6 tablet: a page's lives go BELOW the ones before it (`Room.batch`), each page sorted by itself, so cards on the screen never move; it asks on by
+      itself at the end; the count line shows the word searched and "tap here to sort them in"; `/feedinfo` every 5-15 s only while the phone works.
+- [x] S7 tests: Round23Test, Round23ScreenTest (stand-in phone). Two independent reviews (phone, tablet), all findings fixed.
+**NOTHING WAS TRIED ON A DEVICE OR AGAINST TIKTOK in this round** (TikTok can't be reached from the build machine). The numbers per minute are what the
+code does; how many lives they bring is only known from Tj's one log.
+Left out, with reasons: page 2 of a search (400 words' first pages are more than enough); following-list calls (TikTok's own channel is always empty);
+search pages opened one by one (calls work); more than 2000 lives in the grid.
+Seen, not built (not asked): "follow on favorite" got an empty answer and a check came right after (@carafoxygirl, 15:01:56): its button is no longer
+found on the profile page.
+Device check for Tj (update BOTH devices): 1. Open Browse, wait a minute: the count line shows names being searched and the number on the phone grows.
+2. Scroll down: more women keep coming, nothing jumps. 3. Tap a live, go back: the search starts again. 4. ⚙ Show log and send it.
+Read there: phone `background search: 10 words, +N new lives`, `background search stopped after N words (N a minute, why)`, `signed feed ask (channel 86):
+http ...`, `for you list by calls`; `TikTok refused the phone` near them means the pace is too fast (raise `Sweep.GAP_MS`).
+Tuning knobs: Sweep.FAST_GAP_MS / GAP_MS / FAST_CALLS / PER_INTEREST / AHEAD, HelperService.HARVEST_SWEEP_MS, Women.MEN / MEN_FIRST, Sweep.NAMES / TOPICS.
+Local checks used here (no Gradle needed): ecj over the sources with android-all, JUnit for the plain tests; everything else on Actions.
+
+## ROUND 22 (AI Hub merged report: W1-W3 + F1-F10, 2026-12-23, RELEASED as v1.0.52) - older block
 Order: AI Hub work order (approved in advance by Tj): build the wishes and the fix list, test, release.
 Started from `claude/integration-20261222` 490a179 (= v1.0.51 + HANDOFF commit = `main`). Work branch: `claude/tikhub-aihub-review-0ssgd9`.
 Release path: work branch -> `claude/integration-20261222` (fast-forward) -> `main` (fast-forward, push); CI tags and releases v1.0.<run number> (> 51).
