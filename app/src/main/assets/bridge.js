@@ -182,6 +182,8 @@
   }
   // Requests the phone made itself (__tlApi): their answers go to Java once, as the reply, not again as page data.
   var own = {};
+  var ownChat = 0;                         // round 24: the phone's own chat requests on their way (TikTok's code may change their address)
+  function isOwn(u) { return !!own[u] || (ownChat > 0 && dataKind(u) === 'chat-send'); }
   function sendData(kind, url, text) {
     if (own[url]) { delete own[url]; return; }
     if (!kind || typeof text !== 'string' || text.length > 3000000) return;
@@ -209,12 +211,12 @@
       if (headers && typeof headers.forEach === 'function' && !Array.isArray(headers)) headers.forEach(function (v, k) { o.heads.push(k); });
       else if (headers && typeof headers === 'object') o.heads = Array.isArray(headers) ? headers.map(function (h) { return h && h[0]; }) : Object.keys(headers);
     } catch (e) {}
-    function names(l) { return l.slice(0, 20).map(function (x) { return String(x).slice(0, 40); }); }
+    function names(l) { return l.slice(0, 20).map(function (x) { x = String(x); return /^[\w.\-\[\]]{1,40}$/.test(x) ? x : '(other)'; }); }
     o.keys = names(o.keys); o.heads = names(o.heads);
     return o;
   }
   // The page's own chat request was answered (its HTTP status, before its text) or failed on the way (0).
-  function chatHttp(u, status) { if (!own[u] && dataKind(u) === 'chat-send') { try { B.data('chat-http', String(u), String(status | 0)); } catch (e) {} } }
+  function chatHttp(u, status) { if (!isOwn(u) && dataKind(u) === 'chat-send') { try { B.data('chat-http', String(u), String(status | 0)); } catch (e) {} } }
   // TikTok answered one of the requests TikLive reads with "forbidden" or "too many": the phone pauses its own asks.
   function refusedCheck(u, status) {
     if (status !== 403 && status !== 429) return;
@@ -226,7 +228,7 @@
   if (origFetch) {
     window.fetch = ourFetch = function (input, init) {
       var url = (typeof input === 'string') ? input : (input && (input.url || input.href)) || '';      // round 24: a URL object too
-      var mine = !!own[url];                              // one of the phone's own requests (__tlApi)
+      var mine = isOwn(url);                              // one of the phone's own requests (__tlApi)
       if (!mine) started(url, 'fetch', (init && init.method) || (input && input.method), init && init.body, init && init.headers);
       var p = origFetch.apply(this, arguments);
       if (interesting(url)) {
@@ -238,7 +240,7 @@
             if (!mine && dk === 'chat-send') chatHttp(url, r.status);
             // Round 13b: the phone's own lookups (a live's details) answer the phone only: their rooms do not go into the
             // list of the page that happens to be open (a topic, the LIVE feed).
-            r.clone().text().then(function (t) { if (dk) sendData(dk, url, t); if (!mine) harvest(t, url, r.status); else if (own[url] && !dk) delete own[url]; }, function () {});
+            r.clone().text().then(function (t) { if (dk && !(mine && dk === 'chat-send')) sendData(dk, url, t); if (!mine) harvest(t, url, r.status); else if (own[url] && !dk) delete own[url]; }, function () {});
           } catch (e) {}
         }, function () { if (!mine && dataKind(url) === 'chat-send') { chatHttp(url, 0); sendData('chat-send', url, ''); } });
       }
@@ -505,7 +507,7 @@
       var el = els[i];
       // The same line can match through a parent: take the innermost match only. Never the box one types in.
       if (el.querySelector(CHAT_SEL)) continue;
-      if (el.isContentEditable || el.querySelector('[contenteditable="true"], input, textarea')) continue;
+      if (el.isContentEditable || el.querySelector('[contenteditable], input, textarea')) continue;
       var nick = chatText(el, '[data-e2e*="name"], [data-e2e*="nick"], [class*="Nickname"], [class*="UserName"], [class*="nickname"]');
       var body = chatText(el, '[data-e2e*="content"], [data-e2e*="comment-text"], [class*="Content"], [class*="Comment"], [class*="comment"]');
       var all = (el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -614,7 +616,7 @@
   var lastCap = null, lastBasis = '';
   function shown(el) {
     try {
-      if (el.getClientRects().length > 0 && (el.offsetWidth > 0 || el.offsetHeight > 0)) return true;
+      if (el.getClientRects().length > 0 && el.offsetWidth > 0 && el.offsetHeight > 0) return true;      // round 24: both (an emptied box is no check)
       var k = el.querySelectorAll('iframe, canvas, img, div');
       for (var i = 0; i < k.length && i < 40; i++) {
         var r = k[i].getBoundingClientRect();
@@ -671,6 +673,7 @@
         var r = null, els = document.querySelectorAll(CAP_SEL);
         for (var i = 0; i < els.length && !r; i++) if (shown(els[i])) r = cardOf(els[i], out.vw, out.vh);
         if (r) { out.x = r[0] - ox; out.y = r[1] - oy; out.w = r[2] - r[0]; out.h = r[3] - r[1]; }
+        else out.whole = /\/captcha/i.test(location.pathname);        // a page that is nothing but the check; else: its card is not drawn yet
       }
     } catch (e) { out.error = String(e).slice(0, 80); }
     return out;
@@ -683,7 +686,11 @@
       if (q.width < 4 || q.height < 4 || (q.width > vw * 0.98 && q.height > vh * 0.98)) continue;
       l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); b = Math.max(b, q.bottom);
     }
-    if (r - l < 80 || b - t < 80) return own.width > 0 && own.height > 0 ? [own.left, own.top, own.right, own.bottom] : null;
+    if (r - l < 80 || b - t < 80) {
+      // Nothing of it is drawn yet: its own frame, unless that lies over the whole page (the page behind is never pictured).
+      var small = own.width > 80 && own.height > 80 && !(own.width > vw * 0.98 && own.height > vh * 0.98);
+      return small ? [own.left, own.top, own.right, own.bottom] : null;
+    }
     l -= 20; t -= 20; r += 20; b += 20;
     if (own.width > 0 && own.height > 0) { l = Math.max(l, own.left); t = Math.max(t, own.top); r = Math.min(r, own.right); b = Math.min(b, own.bottom); }
     return [l, t, r, b];
@@ -736,7 +743,9 @@
   window.__tlApi = function (id, method, url, body, sign) {
     try { checkCap(); } catch (e) {}
     var how = [];
-    function reply(code, text) { try { B.apiReply(String(id), code, String(text || '').slice(0, 3000000), how.join(' ')); } catch (e) {} }
+    var chat = dataKind(url) === 'chat-send';
+    if (chat) ownChat++;
+    function reply(code, text) { if (chat) { chat = false; ownChat--; } try { B.apiReply(String(id), code, String(text || '').slice(0, 3000000), how.join(' ')); } catch (e) {} }
     try {
       if (url.indexOf('msToken=') < 0) {
         var t = cookie('msToken');
@@ -851,11 +860,13 @@
     }
   }
   // A short message TikTok shows after a send ("You're sending messages too fast"...): its words, cut to 100.
+  // Round 24: only one that shows, and not one that stood there before the message was typed (toastBefore).
+  var toastBefore = '';
   function toastText() {
     var els = document.querySelectorAll('[role="alert"], [class*="toast" i], [class*="Toast"], [class*="tip-content"], [data-e2e*="toast"]');
     for (var i = 0; i < els.length; i++) {
       var t = (els[i].textContent || '').replace(/\s+/g, ' ').trim();
-      if (t && t.length < 200) return t.slice(0, 100);
+      if (t && t.length < 200 && t.slice(0, 100) !== toastBefore && laidOut(els[i])) return t.slice(0, 100);
     }
     return '';
   }
@@ -883,6 +894,7 @@
       if (!out.page) { answer(id, out); return; }         // not this creator's live: nothing is typed
       var vv = window.visualViewport;
       out.starts = chatStarts;
+      toastBefore = ''; toastBefore = toastText();
       out.vw = Math.round(vv ? vv.width : window.innerWidth); out.vh = Math.round(vv ? vv.height : window.innerHeight);
       var box = chatBox();
       if (!box) {

@@ -150,7 +150,7 @@ public class Round24Test {
 
     @Test public void thePictureShowsTheChecksPlaceAndNothingElse() {
         // Tj's phone: density 2.8125, the page 1280 x 2138 pixels = 455.1 x 760.2 CSS pixels.
-        int[] p = CheckWire.place(47.5, 200, 360, 380, 455.1, 760.2, 1280, 2138);
+        int[] p = CheckWire.place(47.5, 200, 360, 380, 455.1, 760.2, 1280, 2138, false);
         assertEquals(133, p[0], 1);
         assertEquals(562, p[1], 1);
         assertEquals(1013, p[2], 2);
@@ -159,11 +159,12 @@ public class Round24Test {
         assertEquals(CheckWire.MAX_SIDE, Math.max(s[0], s[1]));
         assertEquals(p[2] / (float) p[3], s[0] / (float) s[1], 0.01f);
         assertArrayEquals(new int[]{300, 200}, CheckWire.pictureSize(300, 200));                         // never blown up
-        // Cut at the page's edges; a place outside it is none; a page that is all check shows whole.
-        assertArrayEquals(new int[]{0, 0, 110, 60}, CheckWire.place(-10, -40, 120, 100, 500, 500, 500, 500));
-        assertNull(CheckWire.place(600, 10, 100, 100, 500, 500, 500, 500));
-        assertNull(CheckWire.place(10, 10, 100, 100, 0, 0, 500, 500));
-        assertArrayEquals(new int[]{0, 0, 500, 400}, CheckWire.place(0, 0, 0, 0, 500, 400, 500, 400));
+        // Cut at the page's edges; a place outside it is none.
+        assertArrayEquals(new int[]{0, 0, 110, 60}, CheckWire.place(-10, -40, 120, 100, 500, 500, 500, 500, false));
+        assertNull(CheckWire.place(600, 10, 100, 100, 500, 500, 500, 500, false));
+        assertNull(CheckWire.place(10, 10, 100, 100, 0, 0, 500, 500, false));
+        assertArrayEquals(new int[]{0, 0, 500, 400}, CheckWire.place(0, 0, 0, 0, 500, 400, 500, 400, true));      // TikTok's /captcha page
+        assertNull(CheckWire.place(0, 0, 0, 0, 500, 400, 500, 400, false));                                      // no card yet: no picture of the page
     }
 
     @Test public void aSliderPieceThatMovesDoesNotMoveThePicture() {

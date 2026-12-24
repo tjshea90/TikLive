@@ -53,7 +53,7 @@ public class Round24ScreenTest {
     private volatile String sayResult = "check", refuse = "";
     private final Object changed = new Object();
     private volatile DataOutputStream toTablet;
-    private volatile int views;
+    private volatile int views, waits;
     private volatile boolean viewEnded;
     private final List<CheckWire.Msg> heard = new CopyOnWriteArrayList<>();
 
@@ -91,6 +91,7 @@ public class Round24ScreenTest {
             if ("/check".equals(u.getPath()) && refuse.isEmpty()) { view(c, in); return; }
             String body;
             if ("/wait".equals(u.getPath())) {
+                waits++;
                 String ck = u.getQueryParameter("ck");
                 assertNotNull("the tablet says which check it knows", ck);
                 synchronized (changed) { for (long end = System.nanoTime() + 15_000_000_000L; Integer.parseInt(ck) == chk && System.nanoTime() < end && !phone.isClosed(); ) changed.wait(200); }
@@ -180,7 +181,7 @@ public class Round24ScreenTest {
 
     @Test public void theNoticeComesOnlyWithACheckAndLaterPutsThatOneOff() throws Exception {
         open();
-        until("the share watch", () -> get("checkKnown") != null);
+        until("the tablet asks the phone", () -> waits > 0);
         assertFalse(notice());
         check(77);
         until("the notice", this::notice);
