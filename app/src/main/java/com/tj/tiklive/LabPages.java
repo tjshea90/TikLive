@@ -86,6 +86,7 @@ final class LabPages {
             String x = b.labEval("window.__tlCheckBox ? window.__tlCheckBox() : null");
             if (x != null && x.startsWith("{")) o.put("box", new JSONObject(x));
             o.put("check", b.captcha()).put("wanted", b.checkWanted()).put("pause", b.pauseActive()).put("state", b.state());
+            String d = Diag.dump(); o.put("log", d.substring(Math.max(0, d.length() - 5000)));
         }
         return o.toString();
     }

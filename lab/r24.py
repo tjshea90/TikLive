@@ -239,7 +239,8 @@ def tablet():
     import threading
     w = threading.Thread(target=lambda: sh('shell', 'input swipe %d %d %d %d 1500' % (hx, hy, hx + pg['target'] * k, hy))); w.start(); time.sleep(1); shot('tablet-3-drag'); w.join(); time.sleep(3)
     l = lab(); d = (l['page'].get('drags') or [{}])[-1]; shot('tablet-4-after')
-    ok('a finger on the tablet solves it', l['page']['solved'] == 1 and not l['pause'], 'end %s target %s moves %s ms %s' % (d.get('end'), pg['target'], d.get('n'), d.get('ms')))
+    ok('a finger on the tablet solves it', 'by hand on the tablet' in l['log'] and not l['pause'] and l['wanted'] == 0, 'end %s target %s moves %s ms %s why %s' % (d.get('end'), pg['target'], d.get('n'), d.get('ms'), d.get('why')))
+    print('\n'.join(l['log'].split('\n')[-28:]), flush=True)
     ok('the screen closed by itself', find("TikTok's check on the phone", 2) is None)
     sh('shell', 'input keyevent 3'); time.sleep(1)
 
@@ -260,10 +261,24 @@ def phone_way():
     sh('shell', 'input swipe %d %d %d %d 1200' % (hx, hy, hx + pg['target'] * k, hy)); time.sleep(3); l = lab(); shot('phone-2-after')
     ok('solved on the phone as before', l['page']['solved'] == 1 and not l['pause'], [l['page']['solved'], l['page']['wrong'], l['pause']])
     # the page is hidden again, and only then comes the next check: the tablet has to see it live
-    n = find('Hide', 8) ; print('  hide button', n); tap(n[3]) if n else None; time.sleep(2)
+    n = None
+    for _ in range(4):
+        sh('shell', 'input swipe 540 700 540 400 300'); n = find('Hide page', 5, True)
+        if n and n[3][3] - n[3][1] > 60: break
+    ok('the phone offers to hide its page', n is not None); tap(n[3]) if n else None; time.sleep(2); shot('phone-3-hidden')
     r = say('after the phone had the page'); ok('chat after the page was on the phone', r.get('result') == 'check' or r.get('result') == 'sent', r)
     check('after-phone', 'enter,ok,check')
-    sh('shell', 'input keyevent 3')
+    # looked at on the phone, not solved, left with Home: the tablet still gets a live picture and can solve it
+    opened('enter,ok,check'); time.sleep(2); n = find('Show TikTok page', 6, True)
+    for _ in range(4):
+        if n: break
+        sh('shell', 'input swipe 540 1800 540 700 300'); n = find('Show TikTok page', 6, True)
+    ok('the phone offers its page again', n is not None); tap(n[3]) if n else None; time.sleep(3); sh('shell', 'input keyevent 3'); time.sleep(2)
+    w = get('/wait?since=2000000000&ck=1'); v = View(); got = v.until(lambda: len(v.pics) > 0, 30); v.until(lambda: False, 1.5); ok('left unsolved on the phone: the tablet sees it', got and w.get('chk', 0) > 1, [w, v.over, v.words])
+    if got:
+        x0, x1, y, l = spots(); k0 = len(v.pics); v.drag(x0, x1, y, 1000); v.until(lambda: v.over, 10); l = lab()
+        ok('left unsolved on the phone: solved from the tablet', v.over == 'gone' and l['page']['solved'] == 1 and not l['pause'] and len(v.pics) > k0 + 3, [v.over, l['page']['solved'], l['pause'], len(v.pics) - k0])
+    v.close()
 
 setup()
 for f in (chat, checks, tablet, phone_way):

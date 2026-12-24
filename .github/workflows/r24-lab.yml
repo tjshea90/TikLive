@@ -31,8 +31,12 @@ jobs:
       fail-fast: false
       matrix:
         t:
-          - { api: 35, part: 'tablet' }
-          - { api: 35, part: 'phone_way' }
+          - { api: 35, part: 'chat' }
+          - { api: 35, part: 'checks' }
+          - { api: 35, part: 'tablet phone_way' }
+          - { api: 36, part: 'checks' }
+          - { api: 36, part: 'tablet phone_way' }
+          - { api: 29, part: 'checks', size: 600x976, dens: 170 }
           - { api: 29, part: 'tablet', size: 600x976, dens: 170 }
     name: api ${{ matrix.t.api }} ${{ matrix.t.part }}
     steps:
