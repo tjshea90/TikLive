@@ -190,6 +190,23 @@ public class Round23ScreenTest {
         until("the search again", () -> count("open=1") > 0 || count("/feed?") > 0);
     }
 
+    @Test public void theSearchGoesOnWhenTheCheckIsSolvedOnTheTablet() throws Exception {
+        openGrid();
+        looking = sweeping = false;                                       // a check: the phone stopped, and the tablet asks no more
+        ShadowLooper.idleMainLooper(60, TimeUnit.SECONDS);
+        until("nothing on its way", () -> !flag("browseLoading") && !flag("phoneSweeping"));
+        Thread.sleep(50);
+        ShadowLooper.idleMainLooper(60, TimeUnit.SECONDS);
+        asked.clear();
+        call("checkClosed", new Class<?>[]{boolean.class}, false);         // put away, not solved: nothing starts
+        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS);
+        Thread.sleep(50);
+        assertEquals(asked.toString(), 0, count("open=1"));
+        call("checkClosed", new Class<?>[]{boolean.class}, true);
+        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS);
+        until("the search again", () -> count("open=1") == 1);
+    }
+
     @Test public void aGridThatRestsAtItsTopIsSortedAnewOnceWhenThePhoneIsDone() throws Exception {
         women = 40;                                                       // more than a screenful: nothing is asked for its end
         openGrid();

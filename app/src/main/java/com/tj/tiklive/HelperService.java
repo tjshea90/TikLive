@@ -782,6 +782,12 @@ public final class HelperService extends Service {
         t.start();
     }
 
+    /**
+     * Whether a search that ended by itself rests for {@link #SWEEP_REST_MS}. Not during TikLive's own pause after a check or
+     * "too many" ({@code paused}): that pause holds it already, and it ends at once when Tj solves the check by hand. Pure.
+     */
+    static boolean sweepRests(int sinceInterest, boolean paused) { return !paused && sinceInterest < Sweep.PER_INTEREST; }
+
     private void sweepLoop(TikTokBridge b, int gen) {
         int calls = 0, waits = 0;
         long ran = 0;
@@ -806,7 +812,7 @@ public final class HelperService extends Service {
                 if (gen != sweepGen) break;              // stopped from outside: its reason counts, and no rest
                 waits = 0;
                 // Round 23: enough searches for one visit is no fault: Tj's next scroll starts it again at once.
-                if (!"ok".equals(st)) { why = st; rest = sweepSince.get() < Sweep.PER_INTEREST; break; }
+                if (!"ok".equals(st)) { why = st; rest = sweepRests(sweepSince.get(), b.captcha() || b.pauseActive()); break; }
                 calls++;
                 sweepSince.incrementAndGet();
                 long gap = b.sweepGap(sweepHas, sweepWomen);

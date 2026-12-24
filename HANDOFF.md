@@ -37,6 +37,8 @@ Device check for Tj (update BOTH devices): 1. Send one chat message on a live. 2
 3. If a message does not arrive: ⚙ Show log and send it. The lines that decide: phone `chat send: page ...`, `chat send: the page asks ...`,
 `chat send (the page's chat box): ...`, `chat send route: ...`, `chat send: ... seen` / `not seen`; tablet `the check on this tablet: ...`.
 Follow on a favorite (empty http 200, then a check, @carafoxygirl 15:01:56): not touched; TikTok probably wanted the check for it, so solve it, then Follow again.
+Where the two rounds meet (round 23's thread): after a check solved on the tablet the background search goes on at once, at its slower step
+(PlayerActivity.checkClosed -> searchAgain; HelperService.sweepRests: no extra 3 minutes after a check, the pause itself holds it).
 NEXT: release (fetch `main` first, merge it if it moved), then Tj's device check. Nothing else is open.
 
 ## ROUND 23 (many more lives of women in Browse: background searches, 2026-12-24, BUILT, being released) - resume here

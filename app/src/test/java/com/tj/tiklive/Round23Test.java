@@ -302,4 +302,10 @@ public class Round23Test {
         assertNotNull(c.text());
         assertEquals(Collections.emptyList(), Discover.extraChannels(Arrays.asList("86", "87"), 0));
     }
+
+    @Test public void aSearchStoppedByACheckStartsAgainAsSoonAsTheCheckIsSolved() {
+        assertTrue(HelperService.sweepRests(10, false));                    // TikTok's search gave nothing: a rest
+        assertFalse(HelperService.sweepRests(10, true));                    // a check: the pause holds it, and Tj can end that
+        assertFalse(HelperService.sweepRests(Sweep.PER_INTEREST, false));   // enough for one visit: the next scroll starts it
+    }
 }
