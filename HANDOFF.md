@@ -45,7 +45,7 @@ Where the two rounds meet (round 23's thread): after a check solved on the table
 (PlayerActivity.checkClosed -> searchAgain; HelperService.sweepRests: no extra 3 minutes after a check, the pause itself holds it).
 NEXT: release (fetch `main` first, merge it if it moved), then Tj's device check. Nothing else is open.
 
-## ROUND 23 (many more lives of women in Browse: background searches, 2026-12-24, BUILT, being released) - resume here
+## ROUND 23 (many more lives of women in Browse: background searches, 2026-12-24, RELEASED as v1.0.61 together with round 24, Actions run 51674982521) - resume here
 Order: Tj, 2026-12-24 (Claude Duet): "find more ways to make it like the real tiktok live and use my account as much as possible because it still
 doesn't find many live streams ... a search for the browse section which runs in the background automatically when I go to the browse tab which
 searches for female names like Kayla, Lauren, etc. And female type topics like beautiful, fit check, etc. ... search female names and topics really
@@ -53,8 +53,7 @@ fast to add to the browse live streams section, like hundreds of searches to con
 tiktok gaming feed. I just want women". Without breaking or slowing anything.
 Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round23-more-lives-dd88hb`. Release: fast-forward `main` and push; CI tags v1.0.<run>.
 A branch build without a release: `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
-ROUND 24 (chat, TikTok's check on the tablet) is built by ANOTHER thread on `claude/tiklive-round24-chat-checks-57wzvu`. Whoever releases second merges
-`main` first and runs all tests on the merged code.
+ROUND 24 (chat, TikTok's check on the tablet) was built by another thread and is in the same release (its own block above).
 
 What Tj's log of 2026-12-24 14:58-15:02 showed (v1.0.52, WARP on): TikTok's LIVE search answers calls made in the phone's page (6 words: 106 lives in
 5.2 s, http 200); the LIVE feed brought ~150 new lives in 2 minutes, mostly from channel 1111006 (games); channel 86 is the best (18 a page) but
