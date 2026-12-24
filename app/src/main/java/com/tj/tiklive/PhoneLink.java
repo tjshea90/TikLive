@@ -311,6 +311,13 @@ public final class PhoneLink {
         }
         // Round 22 (F1): where a fresh look's lives start in the phone's list ("" from an older phone, which knows no looks).
         if (meta != null && meta.length >= 13) meta[12] = o.has("at") ? Integer.toString(o.optInt("at")) : "";
+        // Round 23: whether the phone's background search runs, whether it can read the For You page without taking its page,
+        // and how many lives it holds in all ("total" counts only the women's when they were asked).
+        if (meta != null && meta.length >= 16) {
+            meta[13] = o.optBoolean("sweep") ? "1" : "";
+            meta[14] = o.optBoolean("fc") ? "1" : "";
+            meta[15] = o.has("held") ? Integer.toString(o.optInt("held")) : "";
+        }
         if (!o.optBoolean("ok")) throw new HelperError(o.optString("error", "the phone said no"));
         return parseRooms(o);
     }

@@ -1677,8 +1677,8 @@ public final class TikTokBridge {
                 pool.okDone = 0;
             } else if (pool.snap != null && pool.snap.size() >= from + n) {
                 return sub(pool.snap, from, n);
-            } else if (pool.rooms.size() >= from + n) {
-                return slice(pool.rooms, from, n);
+            } else if (pool.rooms.size() >= from + n || Topics.WOMEN.equals(id) && sweepOn && pool.rooms.size() > from) {
+                return slice(pool.rooms, from, n);          // round 23: fewer too, while the background search finds more
             }
         }
         // Round 15 audit: the page's owner is read BEFORE the search calls, so a request that took the page meanwhile (a live

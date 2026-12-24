@@ -443,7 +443,7 @@ public final class HelperService extends Service {
                         if (signed && fresh && from(u) == 0) bridge.checkAccount(4000);
                         fo.put("total", bridge.liveCount(women)).put("busy", harvesting).put("fresh", fresh).put("signedIn", signed)
                                 .put("acct", bridge.accountState()).put("account", bridge.accountName()).put("check", bridge.captcha())
-                                .put("sweep", sweeping).put("fc", bridge.fypByCalls());           // round 23
+                                .put("sweep", sweeping).put("fc", bridge.fypByCalls()).put("held", bridge.liveCount());           // round 23
                         // Round 15 (S1 R2, N3): how well TikTok personalises this feed (the tablet's mode decides on it).
                         Object[] ph = bridge.health();
                         fo.put("ph", (int) ph[0]).put("phWhy", (String) ph[1]);

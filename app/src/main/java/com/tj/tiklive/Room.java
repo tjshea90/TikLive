@@ -63,6 +63,9 @@ public final class Room {
     /** Round 23: {@link Women}'s reading of the names and title, worked out once (it depends on nothing else). */
     transient int womanCache = Integer.MIN_VALUE;
 
+    /** Round 23, tablet: which page of Browse's list first brought it (0: the first list, a favorite or a pick). Not sent. */
+    transient int batch;
+
     /** Round 15 audit: the model's features of this live, kept with it (see Model.featuresCached). Not saved or sent. */
     transient volatile Feats feats;
 
