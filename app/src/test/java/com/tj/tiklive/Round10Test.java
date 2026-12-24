@@ -140,7 +140,7 @@ public class Round10Test {
         assertTrue(items, items.startsWith("https://www.tiktok.com/api/post/item_list/?aid=1988&device_id=5&secUid=MS4w%2B%2F%3D"));
         assertTrue(items, items.contains("&cursor=0"));
         assertFalse(items, items.contains("&&") || items.contains("?&"));
-        String chat = TikTokWeb.chatUrl(c, "7400", "hi there & you");
+        String chat = TikTokWeb.chatUrl("", c, "7400", "hi there & you", 5);
         assertTrue(chat, chat.startsWith("https://webcast.tiktok.com/webcast/room/chat/?aid=1988"));
         assertTrue(chat, chat.contains("room_id=7400"));
         assertTrue(chat, chat.contains("content=hi%20there%20%26%20you"));
@@ -174,15 +174,15 @@ public class Round10Test {
         assertEquals("unknown", TikTokWeb.chatResult(-1, "err"));
     }
 
-    @Test public void onlyARequestThatNeverReachedTikTokMayBeFollowedByTheChatBox() {
-        assertTrue(TikTokWeb.chatNotPosted("empty"));
-        assertTrue(TikTokWeb.chatNotPosted("bad-answer"));
-        assertTrue(TikTokWeb.chatNotPosted("http:403"));
-        assertFalse(TikTokWeb.chatNotPosted("sent"));
-        assertFalse(TikTokWeb.chatNotPosted("unknown"));          // it may have gone: never sent twice
-        assertFalse(TikTokWeb.chatNotPosted("rejected:4003076:x")); // TikTok refused the message itself: reported
-        assertFalse(TikTokWeb.chatNotPosted("not-signed-in"));
-        assertFalse(TikTokWeb.chatNotPosted(null));
+    /** Round 24 turned the order round (the page's box first): what may be followed by the phone's own request. */
+    @Test public void onlyABoxThatSentNothingMayBeFollowedByThePhonesOwnRequest() {
+        assertTrue(TikTokWeb.boxSentNothing(null));               // the box was not tried
+        assertTrue(TikTokWeb.boxSentNothing("typed"));            // every way tried, the words still stand there
+        assertTrue(TikTokWeb.boxSentNothing("no-box"));
+        assertTrue(TikTokWeb.boxSentNothing("box-off"));
+        assertTrue(TikTokWeb.boxSentNothing("box-off:Log in to comment"));
+        for (String r : new String[]{"sent", "went", "no-word", "unknown", "rejected:4003076:x", "not-signed-in", "typed:Too fast",
+                "unknown-page", "page-moved", "check", "check-after", "slow", "http:403"}) assertFalse(r, TikTokWeb.boxSentNothing(r));
     }
 
     @Test public void chatWordsSayWhy() {

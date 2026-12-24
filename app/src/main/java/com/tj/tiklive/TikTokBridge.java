@@ -2647,6 +2647,7 @@ public final class TikTokBridge {
             seq0 = chatSeq;
             if (room == null || room.isEmpty()) room = roomIdFor(user);
         }
+        if (captcha) return "check";
         if (!onLiveNow(my, user)) return "page-moved";
         String res = null;
         // The chat box takes up to about 25 s (typing, then up to three ways, each watched for a few seconds).
@@ -2692,6 +2693,7 @@ public final class TikTokBridge {
         }
     }
     private int sendStart0;              // the page's chat requests started when the send began (sendTurn, read under lock)
+    private long sendT0;                 // and when (sendTurn)
 
     /** The room id of this creator's live, from the lives the phone read (the live page, the feed); "" when unknown. Hold lock. */
     private String roomIdFor(String user) {
@@ -2716,7 +2718,11 @@ public final class TikTokBridge {
     private String confirm(String res, int seq0, String text, String user, long t0, long deadline) {
         if (TikTokWeb.chatMayHavePosted(res)) {
             long ms = Math.max(500, Math.min("sent".equals(res) ? 3000 : 4000, deadline - SystemClock.elapsedRealtime() - 1500));
-            lastSendSeen = seenInChat(seq0, text, ms) && seenAsOwn(text, t0);
+            long end = SystemClock.elapsedRealtime() + ms;
+            for (long left = ms; left > 0 && seenInChat(seq0, text, left); left = end - SystemClock.elapsedRealtime()) {
+                if (seenAsOwn(text, t0)) { lastSendSeen = true; break; }
+                sleepWait(500);                                // another viewer said the same words: ours may still come
+            }
             Diag.log("chat send: " + res + (lastSendSeen ? ", seen in the live's chat" : ", not seen in the chat yet"));
             if (lastSendSeen) return "sent";
         }
@@ -2757,6 +2763,7 @@ public final class TikTokBridge {
 
     private String sendByBox(String user, String text, int my, int seq0, long deadline, boolean[] wide) {
         synchronized (lock) { sendStart0 = chatStartSeq; }
+        sendT0 = SystemClock.elapsedRealtime();
         JSONObject prep;
         long boxBy = SystemClock.elapsedRealtime() + 6000;
         while (true) {
@@ -2857,7 +2864,12 @@ public final class TikTokBridge {
         if (n < 0) { Diag.log("chat send route: " + how + ", the box could not be read after it (" + (n == Integer.MIN_VALUE ? "no answer" : n) + ")"); return "unknown"; }
         // The box still holds the text. TikTok may keep it until its server answers, or send it a way the page's
         // requests do not show: the live's chat is watched 2 s more before any next way.
-        if (seenInChat(seq0, text, 2000)) { Diag.log("chat send route: " + how + " (seen in the live's chat)"); return "sent"; }
+        if (seenInChat(seq0, text, 2000)) {
+            // Round 24: somebody else's same words say nothing about ours: then it is not known, and nothing more is sent.
+            boolean own = seenAsOwn(text, sendT0);
+            Diag.log("chat send route: " + how + (own ? " (seen in the live's chat)" : " (another viewer said the same words)"));
+            return own ? "sent" : "unknown";
+        }
         return pageOutcome(seqs, 0, how);                       // a request that started meanwhile is still waited for
     }
 

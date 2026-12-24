@@ -101,16 +101,10 @@ public class Round10ReviewTest {
         assertEquals("http:403", TikTokWeb.chatResult(403, "{\"data\":{}}"));
         assertEquals("bad-answer", TikTokWeb.chatResult(200, "<html>check</html>"));
         assertEquals("empty", TikTokWeb.chatResult(200, "  "));
-        assertFalse(TikTokWeb.chatNotPosted("unknown"));
-        assertFalse(TikTokWeb.chatNotPosted("http:500"));
-        assertFalse(TikTokWeb.chatNotPosted("http:503"));
-        assertFalse(TikTokWeb.chatNotPosted("http:x"));
-        assertTrue(TikTokWeb.chatNotPosted("http:403"));
-        assertTrue(TikTokWeb.chatNotPosted("http:404"));
-        assertTrue(TikTokWeb.chatNotPosted("empty"));
-        assertTrue(TikTokWeb.chatNotPosted("bad-answer"));
         assertTrue(TikTokWeb.chatMayHavePosted("sent"));
         assertTrue(TikTokWeb.chatMayHavePosted("unknown"));
+        for (String r : new String[]{"went", "no-word", "check-after"}) assertTrue(r, TikTokWeb.chatMayHavePosted(r));      // round 24
+        assertFalse(TikTokWeb.chatMayHavePosted("check"));
         assertFalse(TikTokWeb.chatMayHavePosted("typed"));
         assertFalse(TikTokWeb.chatMayHavePosted("no-box"));
         assertFalse(TikTokWeb.chatMayHavePosted("rejected:1:x"));

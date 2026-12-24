@@ -1076,11 +1076,11 @@ public final class HelperService extends Service {
         long readyBy = Math.min(SystemClock.elapsedRealtime() + 24_000, deadline - 32_000);
         boolean ready = bridge.liveReady(user, 8000);
         int tries = 1;
-        while (!ready && SystemClock.elapsedRealtime() < readyBy && !stopped()) { ready = bridge.liveReady(user, 4000); tries++; }
+        while (!ready && !bridge.captcha() && SystemClock.elapsedRealtime() < readyBy && !stopped()) { ready = bridge.liveReady(user, 4000); tries++; }
         if (!ready) {
             Diag.log("chat send: the live page was not ready after " + tries + " waits" + (bridge.captcha() ? " (check shown)" : ""));
-            return err(bridge.captcha() ? "TikTok is asking the phone for a check: pass it on the phone, then send again."
-                    : "the phone's page is not on this live yet (the phone was loading lives; try again in a moment)");
+            if (bridge.captcha()) return sayAnswer("check", false);         // round 24: the tablet offers to show it
+            return err("the phone's page is not on this live yet (the phone was loading lives; try again in a moment)");
         }
         // One send per press: sendChat never posts the message twice (see TikTokBridge.sendChat).
         String result = bridge.sendChat(user, u.getQueryParameter("r"), text, nonce, deadline);
@@ -1117,6 +1117,7 @@ public final class HelperService extends Service {
         if (r.startsWith("typed:")) {
             return "Typed into the chat box, but TikTok did not send it. TikTok showed: “" + r.substring(6).trim() + "”.";
         }
+        if (r.startsWith("box-off:")) return "TikTok's page keeps its chat box closed for you here. It says: “" + r.substring(8).trim() + "”. Nothing was sent.";
         if (r.startsWith("http:")) return "TikTok refused the phone's request (HTTP " + r.substring(5) + "); nothing was sent.";
         if (r.startsWith("repeat:")) {
             return "sent".equals(r.substring(7))
@@ -1128,7 +1129,12 @@ public final class HelperService extends Service {
             case "typed": return "Typed into the chat box, but TikTok did not send it (maybe chat is closed for you).";
             case "no-box": return "This live's page has no chat box on the phone (TikTok may not offer chat to this account here).";
             case "not-signed-in": return "The phone is not signed in to TikTok (or its sign-in ran out). Sign in on the phone, or use Open in TikTok app.";
-            case "empty": case "bad-answer": return "TikTok gave the phone an empty answer (it may want a check on the phone); nothing was sent.";
+            case "empty": case "bad-answer": return "TikTok gave the phone an empty answer, so it most likely did not take the message. Look at the chat before sending it again.";
+            case "went": return "TikTok's page took the message, but it has not shown up in the live's chat: look at the chat before sending it again.";
+            case "no-word": return "TikTok answered with nothing, which usually means it dropped the message: look at the chat before sending it again.";
+            case "check": return "TikTok wants a check first, so nothing was sent. Solve the check, then send it again.";
+            case "check-after": return "TikTok asked for a check while the message was on its way. Solve the check, then look at the chat before sending it again.";
+            case "box-off": return "TikTok's page keeps its chat box closed for you on this live, so nothing was sent.";
             case "unknown": return "The phone could not read TikTok's answer, so it may or may not have gone: look at the chat before sending it again.";
             case "unknown-page": return "The phone's page did not answer; nothing was sent.";
             case "page-moved": return "The phone's TikTok page moved on to another request before the message went; nothing was sent. Try again.";
