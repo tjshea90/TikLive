@@ -139,13 +139,14 @@ final class CheckWire {
 
     /**
      * The place (in the page view's own pixels: left, top, width, height) the picture shows, from the check's card as
-     * bridge.js measured it (CSS pixels of a {@code vw} x {@code vh} page) on a view of {@code viewW} x {@code viewH} pixels. A
-     * page that is all check (no card) shows whole. Null when the numbers make no sense. Pure.
+     * bridge.js measured it (CSS pixels of a {@code vw} x {@code vh} page) on a view of {@code viewW} x {@code viewH} pixels.
+     * Without a card there is none (null: nothing is pictured), unless the page itself is the check ({@code whole}, TikTok's
+     * /captcha address). Null too when the numbers make no sense. Pure.
      */
-    static int[] place(double x, double y, double w, double h, double vw, double vh, int viewW, int viewH) {
+    static int[] place(double x, double y, double w, double h, double vw, double vh, int viewW, int viewH, boolean whole) {
         if (!(vw > 0) || !(vh > 0) || viewW <= 0 || viewH <= 0) return null;
         double k = viewW / vw, ky = viewH / vh;
-        if (!(w > 0) || !(h > 0)) return new int[]{0, 0, viewW, viewH};
+        if (!(w > 0) || !(h > 0)) return whole ? new int[]{0, 0, viewW, viewH} : null;
         int l = (int) Math.max(0, Math.floor(x * k)), t = (int) Math.max(0, Math.floor(y * ky));
         int r = (int) Math.min(viewW, Math.ceil((x + w) * k)), b = (int) Math.min(viewH, Math.ceil((y + h) * ky));
         if (r - l < 20 || b - t < 20) return null;
@@ -167,7 +168,7 @@ final class CheckWire {
 
     // ---------------------------------------------------------------- how often the page is drawn
 
-    static final long FAST_MS = 60, SLOW_MS = 500, FAST_FOR_MS = 2500;
+    static final long FAST_MS = 50, SLOW_MS = 500, FAST_FOR_MS = 2500;
 
     /** The pause before the next look at the page: quick while the finger works or the picture moves, slow when all is still. Pure. */
     static long pace(boolean fingerDown, long sinceTouchMs, long sinceChangeMs) {

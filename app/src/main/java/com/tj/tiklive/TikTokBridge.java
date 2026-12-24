@@ -269,6 +269,7 @@ public final class TikTokBridge {
     private void ensureWeb() {
         if (web != null) return;
         webMade = true;
+        webShown = false;
         web = new WebView(app);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -322,6 +323,7 @@ public final class TikTokBridge {
             @Override
             public void onPageStarted(WebView v, String url, Bitmap icon) {
                 curUrl = url == null ? "" : url;
+                checkWaits = false;
                 if (manualBusy()) Diag.log("sign-in page: " + LoginGuard.host(curUrl) + shortPath(curUrl));
                 if (LoginGuard.isProviderRefusal(curUrl)) refused(curUrl);
                 if (!docStart) v.evaluateJavascript(script, null);
@@ -509,6 +511,7 @@ public final class TikTokBridge {
     /** For the phone screen: show the hidden page (to see what TikTok shows, or pass a check by hand). */
     public WebView attachTo(ViewGroup parent) {
         ensureWeb();
+        webShown = true;
         ViewGroup old = (ViewGroup) web.getParent();
         if (old != null) old.removeView(web);
         web.getSettings().setBlockNetworkImage(false);   // a check on the page needs its pictures
@@ -535,6 +538,22 @@ public final class TikTokBridge {
         checkSaid();
     }
 
+    /**
+     * Round 24 (review): this page was on the phone's screen once. Android's browser then takes it for "not visible" as soon as
+     * it is hidden again, for good (one that never was on a screen counts as visible): it draws nothing new, so the tablet
+     * would see an old picture of the check, and TikTok's page rests. Such a page is made anew at the next load.
+     */
+    private volatile boolean webShown;
+
+    /** Main thread, before a load: a hidden page that was on the phone's screen once gives way to a fresh one. */
+    private void freshWeb() {
+        if (web == null || !webShown || web.getParent() != null || manualBusy()) return;
+        Diag.log("the page that was on the phone's screen is made anew");
+        web.destroy();
+        web = null;
+        curUrl = "";
+    }
+
     /** The hidden page's size in the phone's own pixels. */
     static final int PAGE_W = 1280, PAGE_H = 900;
 
@@ -554,7 +573,9 @@ public final class TikTokBridge {
         captcha = false;
         state = "loading " + kind;        // review M2: at once, so a page about to change is not taken for a ready one
         runOnMain(() -> {
+            if (!"login".equals(kind)) freshWeb();
             ensureWeb();
+            checkWaits = "check".equals(kind);
             synchronized (lock) { page = kind; srcLogged.clear(); feedAtLastMore = -1; }
             mediaBlocked.set(0);
             state = "loading " + kind;
@@ -1844,6 +1865,8 @@ public final class TikTokBridge {
 
     /** Opens the creator's live page when needed and waits until it has loaded. False when it did not within {@code waitMs}. */
     public boolean liveReady(String user, long waitMs) {
+        // Round 24: a message is not typed into a page that was on the phone's screen and rests since (see webShown): opened anew.
+        if (webShown && !onScreen) reloadLivePageNext();
         chat(user, Integer.MAX_VALUE - 1, 0, new ChatState());
         long end = SystemClock.elapsedRealtime() + waitMs;
         synchronized (lock) {
@@ -3133,6 +3156,7 @@ public final class TikTokBridge {
     private volatile int checkNo = (int) (System.currentTimeMillis() / 1000L) & 0x3fffffff;
     private volatile String checkUrl = "";               // the page that showed the newest check
     private volatile Runnable checkChanged;              // HelperService: the tablet's /wait is answered now
+    private boolean checkWaits;                          // main thread: the check's page was asked for and has not begun to load
     private boolean checkFinger;                         // main thread: the tablet's finger is down on the page
     private long checkFingerAt, checkShownAt = -1;       // main thread: since when; and when the check was last seen (uptime)
 
@@ -3159,9 +3183,11 @@ public final class TikTokBridge {
     String checkBegin() {
         if (manualBusy()) return CheckWire.SIGNIN;
         if (onScreen) return CheckWire.PHONE;
-        if (checkPhase != 0) return CheckWire.BUSY;
         if (checkWanted() == 0) return CheckWire.NONE;
-        checkPhase = 1;                                    // /say is turned away from here on
+        synchronized (lock) {
+            if (checkPhase != 0) return CheckWire.BUSY;
+            checkPhase = 1;                                // /say is turned away from here on
+        }
         boolean free = false;
         try {
             // A message that is on its way right now keeps the page until its answer is known.
@@ -3173,7 +3199,8 @@ public final class TikTokBridge {
         checkPhase = 2;
         touch();
         boolean here;
-        synchronized (lock) { here = captcha && !page.isEmpty(); }
+        synchronized (lock) { here = captcha && !page.isEmpty() && !webShown; }
+        if (!here && checkUrl.isEmpty()) { checkEnd(); return CheckWire.FAILED; }
         if (!here) loadOwned("check", checkUrl);
         runOnMain(this::checkLayout);
         Diag.log("the tablet shows TikTok's check" + (here ? "" : " (its page opened again: " + shortUrl(checkUrl) + ")"));
@@ -3209,8 +3236,8 @@ public final class TikTokBridge {
 
     /** One look at the page for the tablet's view of the check. */
     static final class CheckShot {
-        /** The page answered; a check shows; the page asks for a sign-in or a password; it is still loading; it failed. */
-        boolean answered, cap, secret, loading, failed;
+        /** The page answered; it is all there; a check shows; it asks for a sign-in or a password; it is still loading; it failed. */
+        boolean answered, ready, cap, secret, loading, failed;
         /** "" or the {@link CheckWire} word that ends the view (the phone's own screen took the page, a sign-in began...). */
         String ended = "";
         /** The check's place in the view's pixels and its picture, null when there is none to show. */
@@ -3235,7 +3262,7 @@ public final class TikTokBridge {
                 s.ended = checkPhase != 2 ? CheckWire.ENDED : manualBusy() ? CheckWire.SIGNIN : onScreen ? CheckWire.PHONE : web == null ? CheckWire.FAILED : "";
                 if (!s.ended.isEmpty()) return;
                 checkLayout();
-                s.loading = state.startsWith("loading");
+                s.loading = state.startsWith("loading") || checkWaits;
                 s.failed = state.startsWith("error");
                 if (s.loading && !LoginGuard.trustedHost(curUrl) || s.failed) { s.answered = true; return; }
                 final WebView v = web;
@@ -3265,10 +3292,11 @@ public final class TikTokBridge {
         JSONObject o = new JSONObject(json);
         s.answered = true;
         s.cap = o.optBoolean("cap");
+        s.ready = o.optBoolean("ready", true);
         s.secret = o.optBoolean("secret", true) || !LoginGuard.trustedHost(curUrl) || LoginGuard.isLoginPage(curUrl);
         if (!s.cap || s.secret) { checkShownAt = -1; return; }
         double vw = o.optDouble("vw", 0), vh = o.optDouble("vh", 0);
-        int[] p = CheckWire.place(o.optDouble("x", 0), o.optDouble("y", 0), o.optDouble("w", 0), o.optDouble("h", 0), vw, vh, web.getWidth(), web.getHeight());
+        int[] p = CheckWire.place(o.optDouble("x", 0), o.optDouble("y", 0), o.optDouble("w", 0), o.optDouble("h", 0), vw, vh, web.getWidth(), web.getHeight(), o.optBoolean("whole"));
         if (p == null) return;
         if (keep != null && (hold || CheckWire.samePlace(keep, p, (float) (CheckWire.STILL * web.getWidth() / vw)))) p = keep;
         int[] size = CheckWire.pictureSize(p[2], p[3]);

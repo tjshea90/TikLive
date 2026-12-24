@@ -1084,6 +1084,7 @@ public final class HelperService extends Service {
         String again = bridge.chatRepeat(nonce, user, text);
         if (again != null) return sayAnswer(again, false);
         if (!TikTokBridge.signedIn()) return sayAnswer("not-signed-in", false);
+        if (bridge.captcha()) return sayAnswer("check", false);              // round 24: known already: the tablet shows it at once
         // Round 12 F8: the page may be busy with a list for a while (Browse, its warm-up): keep waiting for it while there
         // is time for the send itself (about 32 s) afterwards. An older tablet (18.5 s) keeps the single 8 s wait.
         long readyBy = Math.min(SystemClock.elapsedRealtime() + 24_000, deadline - 32_000);

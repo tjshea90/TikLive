@@ -34,6 +34,10 @@ final class CheckServer {
     static final long SAY_MS = 8_000;
     /** The check must be gone this long before it counts as passed (TikTok swaps puzzles: one goes, the next comes). */
     static final long GONE_MS = 1500;
+    /** The same while its page is not all there (TikTok loads it again after the check: the next puzzle may come with it). */
+    static final long GONE_LOADING_MS = 6000;
+    /** The page's script gives no answer for this long: the view ends. */
+    static final long SILENT_PAGE_MS = 15_000;
     /** A page opened again for its check: this long to load, and this long for the check to show up on it once it is there. */
     static final long LOAD_MS = 30_000, SHOW_MS = 7000;
 
@@ -122,9 +126,9 @@ final class CheckServer {
     /** Until the view ends; answers its last word. */
     private String show() throws IOException {
         final long began = SystemClock.elapsedRealtime();
-        long readyAt = -1, goneAt = -1, changedAt = began, heldAt = began;
+        long readyAt = -1, goneAt = -1, loadAt = began, silentAt = -1, bareAt = -1, changedAt = began, heldAt = began;
         boolean seen = false;
-        int seq = 0, silent = 0;
+        int seq = 0;
         Bitmap bmp = null;
         byte[] last = null, px = null;
         String said = CheckWire.LOADING;
@@ -144,14 +148,21 @@ final class CheckServer {
             if (s.failed) return CheckWire.FAILED;
             if (s.cap && s.secret) return CheckWire.SECRET;                // a sign-in or a password beside the check: never shown
             if (!s.answered && !s.loading) {
-                if (++silent >= 4) return CheckWire.FAILED;              // the page does not answer (about 16 s)
+                if (silentAt < 0) silentAt = t;
+                if (t - silentAt > SILENT_PAGE_MS) return CheckWire.FAILED;
+                SystemClock.sleep(300);
                 continue;
             }
-            silent = 0;
+            silentAt = -1;
             if (s.cap) {
-                seen = true;
-                goneAt = -1;
-                if (s.picture != null) {
+                goneAt = readyAt = loadAt = -1;
+                if (s.picture == null) {
+                    // The check is there but nothing of it is drawn yet (or its place cannot be told): never the page instead.
+                    if (bareAt < 0) bareAt = t;
+                    if (t - bareAt > LOAD_MS) return CheckWire.FAILED;
+                } else {
+                    seen = true;
+                    bareAt = -1;
                     bmp = s.picture;
                     int n = bmp.getByteCount();
                     if (px == null || px.length != n) { px = new byte[n]; last = null; }
@@ -175,22 +186,28 @@ final class CheckServer {
                         waitFor(seq);
                     }
                 }
-            } else if (s.loading) {
+            } else if (s.loading || !seen && !s.ready) {
                 // Its page is opened again: the check comes with it.
-                goneAt = -1;
-                if (t - began > LOAD_MS && !seen) return CheckWire.FAILED;
+                bareAt = goneAt = readyAt = -1;
+                if (loadAt < 0) loadAt = t;
+                if (t - loadAt > LOAD_MS) return CheckWire.FAILED;
                 if (!CheckWire.LOADING.equals(said)) { said = CheckWire.LOADING; say(said); }
             } else {
+                bareAt = loadAt = -1;
                 if (readyAt < 0) readyAt = t;
                 if (goneAt < 0) goneAt = t;
-                if (seen ? t - goneAt > GONE_MS : t - readyAt > SHOW_MS) {
+                if (seen ? t - goneAt > (s.ready ? GONE_MS : GONE_LOADING_MS) : t - readyAt > SHOW_MS) {
                     bridge.checkPassed();
                     return CheckWire.GONE;
                 }
             }
             synchronized (this) {
-                long rest = CheckWire.pace(finger, t - touchedAt, t - changedAt) - (SystemClock.elapsedRealtime() - t);
-                if (rest > 0) { try { wait(rest); } catch (InterruptedException e) { return CheckWire.ENDED; } }
+                // A finger that goes down ends the slow pause; the quick one always passes, so the page has time for the finger.
+                while (open) {
+                    long now = SystemClock.elapsedRealtime(), rest = CheckWire.pace(finger, now - touchedAt, now - changedAt) - (now - t);
+                    if (rest <= 0) break;
+                    try { wait(rest); } catch (InterruptedException e) { return CheckWire.ENDED; }
+                }
             }
         }
         return CheckWire.ENDED;
