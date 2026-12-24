@@ -26,8 +26,11 @@ type its address in the tablet's ⚙ Settings.
   **ASMR**, **Cooking**, **Pets**, **Fitness**, or **＋** to type your own (each runs several TikTok LIVE searches and
   merges them; when TikTok finds nothing, the phone picks LIVE feed lives whose title, name, hashtags or emoji match,
   and the line under the count says so; when nothing matches, the grid says why instead of showing unrelated lives).
-  The topics with the most viewers move to the front. While **All** is open the phone keeps looking for more lives
-  for a few minutes ("still looking" on the count line). The last list shows at once, marked with its age, while the
+  The topics with the most viewers move to the front. **While All or ♀ Women is open the phone searches TikTok LIVE in the
+  background** for women's first names and topics women go live about (390 words, about 20 a minute; the count line names the
+  word), one search after another, and adds what it finds; it stops when you open a live, a profile or another topic, close
+  Browse, or TikTok shows a check, and goes on where it stopped. Lives found later join below the ones you have seen, so the
+  grid never jumps; tap the count line ("tap here to sort them in") to sort everything anew. The last list shows at once, marked with its age, while the
   phone finds today's. The order button (top bar) picks **▼ Most** / **▲ Fewest** viewers, **◎ TikTok**'s own order
   (with the phone signed in, that is your account's LIVE feed) or **✦ For you** (the default since 1.0 round 13).
   **✦ For you uses your TikTok account first**: ◉ live accounts you follow, ✦ lives your For You page points at (read at
@@ -40,12 +43,15 @@ type its address in the tablet's ⚙ Settings.
   after three looks that found nothing it waits for a scroll or **More lives**), and new ones join at the bottom.
   Tap one to watch it; swiping then goes through the grid in that order, then on with lives like the ones you watched
   and a fresh look; when there is nothing new it says so and goes back to the first. The filter button
-  opens a menu: hide ♂ / ♀ only / everyone / ♀ first (♂ hidden; the default for new installs; an install from before it
-  keeps "Hide ♂"), **Mark all shown as ♀**, "count creators TikTok calls female as
+  opens a menu: **women only** (the default since round 23), hide ♂ / only marked ♀ / everyone / ♀ first (♂ hidden), **Mark all shown as ♀**, "count creators TikTok calls female as
   ♀", and 2 or 3 columns. Turn "Open on Browse" off in ⚙ to start on the feed.
 - **🔍** on Browse searches **Accounts** (open a viewer's or creator's profile: their pictures, videos, ★ Favorite) or
   **Lives**. **★** on Browse lists your favorites. Live favorites are at the top of the grid with a gold ★ on the cover,
   whatever the filter; the phone checks up to 40 favorites a minute (all of them in turn) for lives the feed missed.
+- **Women only is a guess:** TikTok does not say who is a woman, so All shows creators you marked ♀, women's first names, words
+  and emoji in their names, and lives found by searching for women; names that say a man, and lives with no sign at all, are
+  left out ("Show everyone" has them). Accounts you follow and your favorites always show, and topics such as GTA 6 and Cats
+  show everyone but ♂. TikTok's gaming feed is no longer used.
 - **Hold** a card or the video to mark that creator ♀ or ♂ (or save them). TikTok gives no gender, so these are your
   own labels, kept only on the tablet. Creators marked ♂ are hidden from Browse's default filter and from the LIVE
   feed and search (⚙ has a switch to show them).
