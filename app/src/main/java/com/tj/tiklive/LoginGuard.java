@@ -75,6 +75,12 @@ final class LoginGuard {
         return (h.equals("tiktok.com") || h.endsWith(".tiktok.com")) && url.trim().toLowerCase(Locale.ROOT).startsWith("https://");
     }
 
+    /** Round 24: one of TikTok's own sign-in, sign-up or account pages: no picture of it ever leaves the phone. */
+    static boolean isLoginPage(String url) {
+        String p = path(url);
+        return p.startsWith("/login") || p.startsWith("/signup") || p.startsWith("/passport") || p.startsWith("/setting");
+    }
+
     /** A creator's live page ("https://www.tiktok.com/@name/live"), where chat can be read and sent. */
     static boolean isLivePage(String url) {
         return trustedHost(url) && path(url).matches("/@[^/]+/live/?");

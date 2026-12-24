@@ -146,6 +146,7 @@ public final class HelperService extends Service {
     public void onCreate() {
         super.onCreate();
         bridge = TikTokBridge.get(this);
+        bridge.onCheckChange(() -> { synchronized (SHARE_LOCK) { SHARE_LOCK.notifyAll(); } main.post(this::update); });       // round 24
         // Round 15 (N1): the model the tablet last sent (kept across restarts), for "For you" and the catalog.
         try {
             String raw = new Prefs(this).phoneModel();
@@ -191,6 +192,7 @@ public final class HelperService extends Service {
     public void onDestroy() {
         running = null;
         stopping = true;
+        bridge.onCheckChange(null);
         main.removeCallbacksAndMessages(null);       // the tick, a pending sleep, and every other post
         stopHarvest();
         try { if (server != null) server.close(); } catch (Exception ignored) { }
@@ -239,7 +241,7 @@ public final class HelperService extends Service {
                 : bridge.manualBusy()
                 ? "Sign-in open on the phone: tap Done when finished."
                 : bridge.captcha()
-                ? "TikTok wants a check. Open TikLive on the phone."
+                ? "TikTok wants a check. Solve it on the tablet, or open TikLive here."
                 : "Awake: serving the tablet.";
     }
 
@@ -308,6 +310,8 @@ public final class HelperService extends Service {
             case "/foryoupage": case "/watch": return true;
             // Round 15: the backup's picks in one ask (catalog lookups, search calls); /taste is cheap and not work.
             case "/picks": return true;
+            // Round 24: TikTok's check on the tablet, while it is open there.
+            case "/check": return true;
             default: return false;
         }
     }
@@ -376,14 +380,15 @@ public final class HelperService extends Service {
             sock.setSoTimeout("/taste".equals(path) || "/marks".equals(path) ? 8000 : 0);
             String body;
             String type = "application/json";
-            boolean busyPage = bridge.manualBusy();
-            String busyText = "The phone's TikTok page is open for sign-in. Tap Done on the phone, then try again.";
+            boolean signIn = bridge.manualBusy(), busyPage = signIn || bridge.checkOpen();
+            String busyText = signIn ? "The phone's TikTok page is open for sign-in. Tap Done on the phone, then try again."
+                    : "The phone's TikTok page is kept for the check on your tablet: solve it first, then try again.";       // round 24
             switch (path) {
                 case "/ping": {
                     JSONObject o = new JSONObject().put("ok", true).put("app", "tiklive")
                             .put("version", versionName).put("code", versionCode)
                             .put("check", bridge.captcha()).put("asleep", asleep).put("state", stateWord())
-                            .put("signedIn", TikTokBridge.signedIn()).put("signin", busyPage)
+                            .put("signedIn", TikTokBridge.signedIn()).put("signin", signIn)
                             .put("acct", bridge.accountState()).put("account", bridge.accountName())
                             .put("locked", !locked.isEmpty()).put("you", !locked.isEmpty() && locked.equals(key))
                             .put("batteryExempt", batteryExempt());
@@ -506,7 +511,15 @@ public final class HelperService extends Service {
                     main.postDelayed(sleepNow, "1".equals(u.getQueryParameter("now")) ? 0 : SLEEP_GRACE_MS);
                     body = new JSONObject().put("ok", true).toString();
                     break;
-                case "/wait": body = waitShare(num(u, "since", 0)); break;
+                case "/wait": body = waitShare(num(u, "since", 0), num(u, "ck", -1)); break;
+                case "/check":
+                    // Round 24: TikTok's check on the tablet: writes its own answer (pictures out, the finger's points in).
+                    if (stopped()) { body = err("the helper is stopping"); break; }
+                    CheckServer.serve(bridge, sock, new CheckServer.Host() {
+                        @Override public void work() { lastTablet = SystemClock.elapsedRealtime(); busyStart(); busyEnd(); }
+                        @Override public boolean stopped() { return HelperService.this.stopped() || asleep; }
+                    });
+                    return;
                 case "/update": {
                     final long askedAt = SystemClock.elapsedRealtime();
                     String st = Updater.askFromHelper(this, this::updateEnded);
@@ -1245,18 +1258,20 @@ public final class HelperService extends Service {
         return new JSONObject().put("ok", true).put("rooms", a).toString();
     }
 
-    private String waitShare(int since) throws Exception {
+    /** {@code ck}: the check the tablet knows of (0 none; -1: an older tablet, which is told nothing and waits as before). */
+    private String waitShare(int since, int ck) throws Exception {
         long end = System.currentTimeMillis() + 25000;
         synchronized (SHARE_LOCK) {
             // The tablet starts a new watcher whenever its screen starts and ignores the old one's answer: let the old
             // one go now instead of holding one of the helper's six workers for up to 25 s.
             final int my = ++waitGen;
             SHARE_LOCK.notifyAll();
-            while (shareSeq <= since && my == waitGen && System.currentTimeMillis() < end) {
+            while (shareSeq <= since && my == waitGen && (ck < 0 || ck == bridge.checkWanted()) && System.currentTimeMillis() < end) {
                 SHARE_LOCK.wait(Math.max(1, end - System.currentTimeMillis()));
             }
             // "pv": this phone's version number, so a tablet that is older can offer to update itself.
             JSONObject o = new JSONObject().put("ok", true).put("seq", shareSeq).put("pv", versionCode);
+            if (ck >= 0) o.put("chk", bridge.checkWanted());           // round 24: the number of TikTok's check, 0 none
             if (shareSeq > since) {
                 o.put("target", shareTarget);
                 if (shareRoom != null) o.put("room", shareRoom.toJson());

@@ -514,6 +514,7 @@ public final class TikTokBridge {
         web.getSettings().setBlockNetworkImage(false);   // a check on the page needs its pictures
         parent.addView(web, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         onScreen = true;
+        checkSaid();                  // round 24: the owner is at the phone: no notice on the tablet meanwhile
         return web;
     }
 
@@ -531,6 +532,7 @@ public final class TikTokBridge {
         if (old != null) old.removeView(web);
         web.getSettings().setBlockNetworkImage(true);    // hidden again: no pictures, as before
         web.layout(0, 0, PAGE_W, PAGE_H);
+        checkSaid();
     }
 
     /** The hidden page's size in the phone's own pixels. */
@@ -542,6 +544,11 @@ public final class TikTokBridge {
     }
 
     private void load(String kind, String url) {
+        // Round 24: while the tablet shows TikTok's check, its page stays (only a sign-in the owner starts takes it).
+        if (checkPhase == 2 && !"check".equals(kind) && !"login".equals(kind)) {
+            Diag.log("the page stays on TikTok's check: " + shortUrl(url) + " not opened");
+            return;
+        }
         // Round 12 F1: cleared here (the caller's thread) too, so a wait loop that starts right after never reads the old
         // page's flag before the main thread gets to the load.
         captcha = false;
@@ -1235,7 +1242,7 @@ public final class TikTokBridge {
 
     /** One creator's live, read from their tiktok.com/@name/live page. Null when the page shows none. */
     public Room profile(String user, long waitMs) {
-        if (manualBusy()) return null;          // the owner is signing in: the API lookup's answer stands
+        if (manualBusy() || checkOpen()) return null;          // the owner is signing in (or solves a check): the API lookup's answer stands
         enter();
         try { return profileInner(user, waitMs); } finally { leave(); }
     }
@@ -1670,7 +1677,7 @@ public final class TikTokBridge {
     /** Why a topic or the feed came back empty, in words for the tablet's screen. */
     public String whyEmpty(String topicId, int totalSources) {
         if (manualBusy()) return "The phone's TikTok page is open for sign-in: tap Done on the phone.";
-        if (captcha) return "TikTok is asking the phone for a check: open TikLive on the phone and pass it.";
+        if (captcha) return "TikTok wants a check: solve it here on the tablet (tap the notice), or open TikLive on the phone.";
         if ("taken".equals(lastWhy())) return "The phone's page was busy with another request: tap ⟳ to ask again.";
         String st = state;
         if (st.startsWith("error")) return "The phone's TikTok page failed to load (" + st.substring(5).trim() + ").";
@@ -2156,7 +2163,7 @@ public final class TikTokBridge {
                 synchronized (lock) {
                     if (job != my) { out.why = "The phone's page was taken by another request: try again."; break; }
                     if (state.startsWith("error")) { out.why = "The phone's TikTok page failed to load (" + state.substring(5).trim() + ")."; break; }
-                    if (captcha) { out.why = "TikTok is asking the phone for a check: open TikLive on the phone and pass it."; break; }
+                    if (captcha) { out.why = "TikTok wants a check: solve it here on the tablet (tap the notice), or open TikLive on the phone."; break; }
                     Profile p = profiles.get(key);
                     if (p == null) break;
                     long now = SystemClock.elapsedRealtime();
@@ -2327,7 +2334,7 @@ public final class TikTokBridge {
                 while (SystemClock.elapsedRealtime() < end && !Thread.currentThread().isInterrupted()) {
                     synchronized (lock) {
                         if (job != my) { out.why = "The phone's page was taken by another request: try again."; break; }
-                        if (captcha) { out.why = "TikTok is asking the phone for a check: open TikLive on the phone and pass it."; break; }
+                        if (captcha) { out.why = "TikTok wants a check: solve it here on the tablet (tap the notice), or open TikLive on the phone."; break; }
                         if (state.startsWith("error")) { out.why = "The phone's TikTok page failed to load."; break; }
                         if (!usersFound.isEmpty() && SystemClock.elapsedRealtime() - start > 3000) break;
                         if ("ready".equals(state) && SystemClock.elapsedRealtime() - start > 15_000) break;
@@ -3071,6 +3078,7 @@ public final class TikTokBridge {
     public void passedCheck() {
         synchronized (lock) { backoff.clear(SystemClock.elapsedRealtime()); lock.notifyAll(); }
         captcha = false;
+        checkSaid();
         js("window.__tlScanPage && window.__tlScanPage()");
         Diag.log("the owner said the check is passed: TikLive goes on");
     }
@@ -3112,7 +3120,213 @@ public final class TikTokBridge {
             lifted = backoff.active(now) && ("check".equals(backoff.why()) || backoff.checkSeen());
             if (lifted) backoff.clear(now);
         }
-        if (lifted) Diag.log("TikTok's check was passed on the phone: TikLive goes on");
+        if (lifted) Diag.log("TikTok's check was passed on the phone" + (checkPhase == 2 ? "'s page, by hand on the tablet" : "") + ": TikLive goes on");
+    }
+
+    // ---------------------------------------------------------------- round 24: TikTok's check on the tablet (CheckServer)
+
+    /** 0: the tablet does not show the check; 1: it asked to (a message on its way ends first); 2: the page is kept for it; 3: it ends. */
+    private volatile int checkPhase;
+    /** The number of the newest check (from the clock, as the shares': a restarted phone never says one the tablet put off). */
+    private volatile int checkNo = (int) (System.currentTimeMillis() / 1000L) & 0x3fffffff;
+    private volatile String checkUrl = "";               // the page that showed the newest check
+    private volatile Runnable checkChanged;              // HelperService: the tablet's /wait is answered now
+    private boolean checkFinger;                         // main thread: the tablet's finger is down on the page
+    private long checkFingerAt, checkShownAt = -1;       // main thread: since when; and when the check was last seen (uptime)
+
+    /** Whether the tablet shows the check now: nothing else gets the page meanwhile. */
+    boolean checkOpen() { int p = checkPhase; return p == 1 || p == 2; }
+    void onCheckChange(Runnable r) { checkChanged = r; }
+    private void checkSaid() { Runnable r = checkChanged; if (r != null) r.run(); }
+
+    /** The number of the check TikTok wants solved: one shows now, or the pause that it began still runs. 0: none. */
+    int checkWanted() {
+        if (manualBusy() || onScreen) return 0;          // the owner is at the phone's own screen
+        if (captcha) return checkNo;
+        synchronized (lock) {
+            return !checkUrl.isEmpty() && backoff.active(SystemClock.elapsedRealtime()) && ("check".equals(backoff.why()) || backoff.checkSeen()) ? checkNo : 0;
+        }
+    }
+
+    /**
+     * The tablet opens the check (worker thread): the page is kept for it until {@link #checkEnd}, lets its pictures through
+     * and gets a phone's height (a check does not fit the hidden page's). When the check's page is gone since (the pause it
+     * began still runs), that page is opened again, as a look on the phone's own screen would. "" when it goes on, else the
+     * {@link CheckWire} word that says why not (then nothing is kept).
+     */
+    String checkBegin() {
+        if (manualBusy()) return CheckWire.SIGNIN;
+        if (onScreen) return CheckWire.PHONE;
+        if (checkPhase != 0) return CheckWire.BUSY;
+        if (checkWanted() == 0) return CheckWire.NONE;
+        checkPhase = 1;                                    // /say is turned away from here on
+        boolean free = false;
+        try {
+            // A message that is on its way right now keeps the page until its answer is known.
+            free = sendTurn.tryLock(15, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        if (!free) { checkPhase = 0; return CheckWire.BUSY; }
+        sendTurn.unlock();
+        enter();                                           // no chat poll and no harvest takes the page meanwhile
+        checkPhase = 2;
+        touch();
+        boolean here;
+        synchronized (lock) { here = captcha && !page.isEmpty(); }
+        if (!here) loadOwned("check", checkUrl);
+        runOnMain(this::checkLayout);
+        Diag.log("the tablet shows TikTok's check" + (here ? "" : " (its page opened again: " + shortUrl(checkUrl) + ")"));
+        return "";
+    }
+
+    /** The tablet's view of the check ended: the page is hidden and small again, as before. */
+    void checkEnd() {
+        if (checkPhase != 2) return;
+        checkPhase = 3;
+        runOnMain(() -> {
+            checkFingerGone();
+            checkPhase = 0;
+            checkShownAt = -1;
+            if (web != null && web.getParent() == null) {
+                web.getSettings().setBlockNetworkImage(true);
+                web.layout(0, 0, PAGE_W, PAGE_H);
+            }
+        });
+        leave();
+        checkSaid();
+    }
+
+    /** Main thread: the page's size and pictures while the tablet shows the check (also for a page made anew meanwhile). */
+    private void checkLayout() {
+        if (web == null || web.getParent() != null || checkPhase != 2) return;
+        float d = app.getResources().getDisplayMetrics().density;
+        int w = Math.max(PAGE_W, Math.round(420 * d)), h = Math.max(PAGE_H, Math.round(760 * d));
+        if (web.getWidth() == w && web.getHeight() == h) return;
+        web.getSettings().setBlockNetworkImage(false);     // a check on the page needs its pictures (as attachTo)
+        web.layout(0, 0, w, h);
+    }
+
+    /** One look at the page for the tablet's view of the check. */
+    static final class CheckShot {
+        /** The page answered; a check shows; the page asks for a sign-in or a password; it is still loading; it failed. */
+        boolean answered, cap, secret, loading, failed;
+        /** "" or the {@link CheckWire} word that ends the view (the phone's own screen took the page, a sign-in began...). */
+        String ended = "";
+        /** The check's place in the view's pixels and its picture, null when there is none to show. */
+        int[] place;
+        Bitmap picture;
+        private boolean late;                              // guarded by this: nobody waits for it any more
+    }
+
+    /**
+     * Worker thread: looks at the page once. Only when the page says, in that same moment on the main thread, that TikTok's
+     * check shows and that nothing asks for a sign-in or a password is the check's place drawn (into {@code into} when it
+     * fits), and nothing but that place. The picture stays in memory. {@code keep}: the place shown before, kept while it
+     * is nearly the same or while the finger is down ({@code hold}).
+     */
+    CheckShot checkShot(int[] keep, boolean hold, Bitmap into, long ms) {
+        final CheckShot s = new CheckShot();
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        touch();
+        main.post(() -> {
+            boolean asked = false;
+            try {
+                s.ended = checkPhase != 2 ? CheckWire.ENDED : manualBusy() ? CheckWire.SIGNIN : onScreen ? CheckWire.PHONE : web == null ? CheckWire.FAILED : "";
+                if (!s.ended.isEmpty()) return;
+                checkLayout();
+                s.loading = state.startsWith("loading");
+                s.failed = state.startsWith("error");
+                if (s.loading && !LoginGuard.trustedHost(curUrl) || s.failed) { s.answered = true; return; }
+                final WebView v = web;
+                asked = true;
+                v.evaluateJavascript("window.__tlCheckBox ? window.__tlCheckBox() : null", json -> {
+                    try { synchronized (s) { if (!s.late && v == web) checkRead(s, json, keep, hold, into); } }
+                    catch (Throwable e) { Diag.log("the check's picture failed: " + e); s.picture = null; }
+                    finally { done.countDown(); }
+                });
+            } catch (Throwable e) {
+                Diag.log("the check's look failed: " + e);
+            } finally {
+                if (!asked) done.countDown();
+            }
+        });
+        boolean came = false;
+        try { came = done.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        if (!came) synchronized (s) { s.late = true; }
+        return s;
+    }
+
+    /** Main thread, in the page's answer: whether the check shows, and its picture when nothing secret is on the page. */
+    private void checkRead(CheckShot s, String json, int[] keep, boolean hold, Bitmap into) throws Exception {
+        if (checkPhase != 2 || onScreen || manualBusy() || web.getParent() != null) { s.ended = onScreen ? CheckWire.PHONE : CheckWire.ENDED; return; }
+        if (json == null || !json.startsWith("{")) return;                // the page's script is not there yet
+        JSONObject o = new JSONObject(json);
+        s.answered = true;
+        s.cap = o.optBoolean("cap");
+        s.secret = o.optBoolean("secret", true) || !LoginGuard.trustedHost(curUrl) || LoginGuard.isLoginPage(curUrl);
+        if (!s.cap || s.secret) { checkShownAt = -1; return; }
+        double vw = o.optDouble("vw", 0), vh = o.optDouble("vh", 0);
+        int[] p = CheckWire.place(o.optDouble("x", 0), o.optDouble("y", 0), o.optDouble("w", 0), o.optDouble("h", 0), vw, vh, web.getWidth(), web.getHeight());
+        if (p == null) return;
+        if (keep != null && (hold || CheckWire.samePlace(keep, p, (float) (CheckWire.STILL * web.getWidth() / vw)))) p = keep;
+        int[] size = CheckWire.pictureSize(p[2], p[3]);
+        Bitmap b = into != null && !into.isRecycled() && into.getWidth() == size[0] && into.getHeight() == size[1] ? into
+                : Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(b);
+        c.drawColor(android.graphics.Color.WHITE);
+        c.scale(size[0] / (float) p[2], size[1] / (float) p[3]);
+        c.translate(-p[0] - web.getScrollX(), -p[1] - web.getScrollY());
+        web.draw(c);
+        s.place = p;
+        s.picture = b;
+        checkShownAt = SystemClock.uptimeMillis();
+    }
+
+    /**
+     * One point of the owner's finger on the tablet, given to the page as it came: {@code downAt} / {@code at} are its own
+     * times (uptime; a point that is early waits for its time), {@code x} / {@code y} its place in the view. A finger may go
+     * down only on a check that was seen there a moment ago. Nothing is added between the points.
+     */
+    void checkTouch(int action, long downAt, long at, float x, float y) {
+        main.postAtTime(() -> {
+            if (checkPhase != 2 || web == null || onScreen || manualBusy() || web.getParent() != null) return;
+            if (action == android.view.MotionEvent.ACTION_DOWN) {
+                checkFingerGone();
+                if (checkShownAt < 0 || SystemClock.uptimeMillis() - checkShownAt > 2500) return;
+                checkFinger = true;
+                checkFingerAt = downAt;
+            } else if (!checkFinger) return;
+            checkGive(action, at, x, y);
+            if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL) checkFinger = false;
+        }, at);
+    }
+
+    /** Main thread: a finger that is down when the view ends (or a new one comes) is called off, never lifted. */
+    private void checkFingerGone() {
+        if (!checkFinger) return;
+        checkFinger = false;
+        if (web != null) checkGive(android.view.MotionEvent.ACTION_CANCEL, SystemClock.uptimeMillis(), 0, 0);
+    }
+
+    private void checkGive(int action, long at, float x, float y) {
+        android.view.MotionEvent.PointerProperties p = new android.view.MotionEvent.PointerProperties();
+        p.id = 0;
+        p.toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+        android.view.MotionEvent.PointerCoords c = new android.view.MotionEvent.PointerCoords();
+        c.x = x; c.y = y; c.pressure = 1; c.size = 1;
+        android.view.MotionEvent e = android.view.MotionEvent.obtain(checkFingerAt, Math.max(checkFingerAt, at), action, 1,
+                new android.view.MotionEvent.PointerProperties[]{p}, new android.view.MotionEvent.PointerCoords[]{c}, 0, 0, 1, 1, 0, 0,
+                android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+        web.dispatchTouchEvent(e);
+        e.recycle();
+    }
+
+    /** The check is gone from the page while its owner had it on the tablet: the pause that it began ends, as on the phone's own screen. */
+    void checkPassed() {
+        captcha = false;
+        liftCheck();
+        synchronized (lock) { if ("check".equals(state)) state = "ready"; lock.notifyAll(); }
+        checkSaid();
     }
 
     /**
@@ -4258,7 +4472,10 @@ public final class TikTokBridge {
             // A check: TikLive's own asks pause (so the account is not flagged). Round 12 F2: once per check (each scan of
             // the same check page used to make the pause longer again). Passed by hand on the phone's screen: the owner
             // is there and the page is fine, so they go on (F3: within a minute of hiding that same page, not 5 s).
-            if (armCheck(was, cap)) noteRefused("check", "a page");
+            // Round 24: while the tablet shows the check, the next puzzle of the same check begins no new pause; that view says
+            // itself when the check is gone (checkPassed).
+            if (cap && LoginGuard.trustedHost(url) && !LoginGuard.isLoginPage(url)) checkUrl = url;
+            if (armCheck(was, cap)) { if (checkPhase != 2) { checkNo++; noteRefused("check", "a page"); } }
             else if (!cap && ownerPassed(onScreen, SystemClock.elapsedRealtime() - ownerSawAt, ownerSawUrl, url)) liftCheck();
             synchronized (lock) {
                 if (state.startsWith("loading")) state = cap ? "check" : "ready";
@@ -4266,6 +4483,7 @@ public final class TikTokBridge {
                 else if ("check".equals(state)) state = "ready";
                 lock.notifyAll();
             }
+            if (cap != was) checkSaid();
         }
 
         /** One chat line the page shows. Untrusted text: cut short, never used as anything but text. */

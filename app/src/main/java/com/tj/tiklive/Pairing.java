@@ -48,7 +48,9 @@ final class Pairing {
                 // Round 15: lives found through the signed-in page, and Tj's taste profile.
                 || "/related".equals(path) || "/picks".equals(path) || "/taste".equals(path)
                 // Round 16 (F13): Tj's own ♀/♂ marks.
-                || "/marks".equals(path);
+                || "/marks".equals(path)
+                // Round 24: TikTok's check on the tablet (a picture of the phone's page, and touches on it).
+                || "/check".equals(path);
     }
 
     /**
@@ -61,11 +63,11 @@ final class Pairing {
 
     /**
      * Paths that act as the owner (post chat as the signed-in account, install an update, open an app, show the
-     * sign-in code): only once the helper is locked to one tablet. A key alone is not enough, because an unlocked helper
+     * sign-in code, round 24: show TikTok's check and take the owner's touches on it): only once the helper is locked to one tablet. A key alone is not enough, because an unlocked helper
      * accepts any key, so any device on the hotspot could otherwise post as the owner.
      */
     static boolean needsLock(String path) {
-        return "/say".equals(path) || "/update".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path) || "/follow".equals(path);
+        return "/say".equals(path) || "/update".equals(path) || "/openapp".equals(path) || "/loginqr".equals(path) || "/follow".equals(path) || "/check".equals(path);
     }
 
     static final String LOCK_FIRST = "Lock the helper to your tablet first: on the phone open TikLive and press Lock the helper to my tablet.";

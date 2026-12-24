@@ -655,12 +655,15 @@
   // Round 24 (K1): where TikTok's check is on the page, for the picture the tablet shows: {cap, x, y, w, h, vw, vh} in CSS
   // pixels of the visible page. The box is the check's own card: what is drawn inside its container (its pictures, buttons
   // and words), so a container that covers the whole page does not bring the page along. {secret}: the page asks for a
-  // password or a sign-in now, so no picture of it is made at all (Java checks the address too).
-  window.__tlCheckBox = function (id) {
+  // password or a sign-in now, so no picture of it is made at all (Java checks the address too). Returned at once, so Java
+  // draws the picture in the same moment (TikTokBridge.checkShot).
+  window.__tlCheckBox = function () {
     var out = { cap: false };
     try {
-      checkCap();
-      out.cap = !!lastCap;
+      out.cap = capNow();
+      // Said to Java (B.state) only once the page is there: an early "no check" would make a page that still loads look ready.
+      out.ready = document.readyState === 'complete';
+      if (out.cap || out.ready) checkCap();
       out.secret = secretShown();
       var vv = window.visualViewport, ox = vv ? vv.offsetLeft : 0, oy = vv ? vv.offsetTop : 0;
       out.vw = vv ? vv.width : window.innerWidth; out.vh = vv ? vv.height : window.innerHeight;
@@ -670,7 +673,7 @@
         if (r) { out.x = r[0] - ox; out.y = r[1] - oy; out.w = r[2] - r[0]; out.h = r[3] - r[1]; }
       }
     } catch (e) { out.error = String(e).slice(0, 80); }
-    answer(id, out);
+    return out;
   };
   function cardOf(el, vw, vh) {
     var own = el.getBoundingClientRect(), l = 1e9, t = 1e9, r = -1e9, b = -1e9;

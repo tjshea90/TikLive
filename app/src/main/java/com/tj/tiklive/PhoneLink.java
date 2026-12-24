@@ -258,6 +258,57 @@ public final class PhoneLink {
         return path + (path.indexOf('?') >= 0 ? "&" : "?") + "o=" + id;
     }
 
+    /** Round 24: a connection that stays open both ways ({@link CheckWire}). */
+    static final class Stream {
+        final java.net.Socket sock;
+        final java.io.DataInputStream in;
+        final java.io.DataOutputStream out;
+        Stream(java.net.Socket s, java.io.DataInputStream in, java.io.DataOutputStream out) { sock = s; this.in = in; this.out = out; }
+        void close() { try { sock.close(); } catch (Exception ignored) { } }
+    }
+
+    /**
+     * Round 24: opens TikTok's check on the phone ({@code GET /check}), its header read. A phone that says no (not locked to
+     * this tablet, too old to know it) is a {@link HelperError} with words for the owner. Worker thread.
+     */
+    Stream openCheck() throws Exception {
+        String h = hostForRequest();
+        URL u = new URL(baseFor(h));
+        String name = u.getHost();
+        java.net.Socket s = new java.net.Socket();
+        boolean ok = false;
+        try {
+            s.connect(new java.net.InetSocketAddress(InetAddress.getByName(name.startsWith("[") ? name.substring(1, name.length() - 1) : name), u.getPort()), 3000);
+            s.setTcpNoDelay(true);
+            s.setSoTimeout(30_000);                       // the phone's page may take a while to open; then pictures and words come
+            java.io.DataOutputStream out = new java.io.DataOutputStream(new java.io.BufferedOutputStream(s.getOutputStream(), 4096));
+            out.write(("GET " + withOpen("/check", openId) + " HTTP/1.1\r\nHost: " + name + "\r\nX-TL-Key: " + prefs.tabletKey() + "\r\nConnection: close\r\n\r\n")
+                    .getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            out.flush();
+            java.io.DataInputStream in = new java.io.DataInputStream(new java.io.BufferedInputStream(s.getInputStream(), 32 * 1024));
+            StringBuilder head = new StringBuilder();
+            for (int c; head.indexOf("\r\n\r\n") < 0; ) {
+                if ((c = in.read()) < 0 || head.length() > 4096) throw new java.io.IOException("no answer");
+                head.append((char) c);
+            }
+            if (!head.toString().contains(CheckWire.TYPE)) {
+                s.setSoTimeout(5000);
+                String e = "";
+                try { e = new JSONObject(Net.readAll(in, 64 * 1024)).optString("error"); } catch (Exception ignored) { }
+                throw new HelperError(noCheckWords(e));
+            }
+            ok = true;
+            return new Stream(s, in, out);
+        } finally { if (!ok) try { s.close(); } catch (Exception ignored) { } }
+    }
+
+    /** The owner's words for a phone that does not show the check ({@code error}: what it said). Pure, unit-tested. */
+    static String noCheckWords(String error) {
+        if (error == null || error.isEmpty()) return "The phone did not show the check. Solve it on the phone: open TikLive there and tap Show TikTok page.";
+        if (error.startsWith("unknown ")) return "The phone's TikLive is older and can't show the check here. Press Update in ⚙, or solve it on the phone: open TikLive there and tap Show TikTok page.";
+        return "The phone says: " + error;
+    }
+
     /** Ends a request held in {@code handle} now (from any thread; the network close runs on its own short thread). */
     public static void cancel(AtomicReference<HttpURLConnection> handle) {
         if (handle == null) return;                 // nothing was asked yet

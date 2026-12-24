@@ -564,7 +564,7 @@ final class ProfileView extends FrameLayout {
             status.setText(user.isPrivate ? "This account is private: its posts show only to people it accepted."
                     : user.videos == 0 ? "No posts yet." : "");
             // Round 12 F25: a profile with posts that came without them was a dead end (scrolling needs some): tap to ask.
-            if (!user.isPrivate && user.videos != 0) retryText("TikTok sent no posts to the phone (it may want a sign-in or a check on the phone).", RETRY_POSTS);
+            if (!user.isPrivate && user.videos != 0) retryText("TikTok sent no posts to the phone (it may want a sign-in or a check).", RETRY_POSTS);
         } else {
             status.setText(posts.size() + (user.videos > 0 ? " of " + user.videos : "") + " posts" + (postsMore ? " · scroll for more" : ""));
         }

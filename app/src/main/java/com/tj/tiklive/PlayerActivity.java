@@ -709,6 +709,7 @@ public final class PlayerActivity extends Activity {
         // Round 11: the QR sign-in dialog goes with the screen. Its loop asked the phone every 3 s (and for a new code every
         // 90 s) for up to 10 minutes even in the background, which kept the phone awake; closing it ends sign-in mode there.
         if (qrDialog != null) qrDialog.dismiss();
+        if (checkScreen != null) checkScreen.close(false);       // round 24: the phone hides its page again
         // This opening is over before the /sleep is queued (round 11): a /wake still retrying sees it at its next check.
         started = false;
         shareGen++;
@@ -799,6 +800,7 @@ public final class PlayerActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (checkScreen != null) { checkScreen.close(false); return; }          // round 24: the check is on top of everything
         if (profileOpen()) { profile.back(); return; }          // round 10: the profile screen's own Back first
         switch (backAction(browseOpen, room != null, browseViaBack, kind.equals("browse") && browse != null)) {
             case BACK_RESUME: closeBrowse(true); return;                    // back to the live that was playing
@@ -1720,7 +1722,7 @@ public final class PlayerActivity extends Activity {
                 if (goesOn && (g.isEmpty() || rel && list.size() == before)) { swipeDry(gen, playFirst, source); return; }
                 if (!g.isEmpty() && list.size() == before && (list.isEmpty() || pendingStep)) { fetchMore(gen, playFirst); return; }
                 if (list.isEmpty()) {
-                    say(kind.equals("search") ? "No lives found for “" + query + "”." : "The phone found no lives. TikTok may want a check: open TikLive on the phone.");
+                    say(kind.equals("search") ? "No lives found for “" + query + "”." : "The phone found no lives. TikTok may want a check: look for the notice here, or open TikLive on the phone.");
                     return;
                 }
                 showInfo();
@@ -2942,7 +2944,7 @@ public final class PlayerActivity extends Activity {
             case "none": return lines > 0 ? "Chat · tap for more" : "Chat: no messages found on the phone's page yet";
             case "busy": return "Chat: the phone's page is busy finding lives";
             case "signin": return "Chat: paused while you sign in on the phone";
-            case "check": return "Chat: TikTok wants a check on the phone";
+            case "check": return "Chat: TikTok wants a check first";
             case "error": return "Chat: the phone's page failed to load";
             case "phone": return "Chat: the phone says " + (phoneWords == null || phoneWords.isEmpty() ? "no" : phoneWords);
             case "nouser": return "Chat: not available for this live";
@@ -3426,13 +3428,14 @@ public final class PlayerActivity extends Activity {
                     final String press = java.util.UUID.randomUUID().toString();
                     toast("Sending…");
                     new Thread(() -> {
-                        String r = "The phone did not answer.";
+                        String r = "The phone did not answer.", res = "";
                         boolean sent = false;
                         try {
                             // The room id lets the phone use TikTok's own chat request (round 10); one send per press.
                             JSONObject o = link.get("/say?u=" + Uri.encode(user) + "&text=" + Uri.encode(text)
                                     + (roomId.isEmpty() ? "" : "&r=" + Uri.encode(roomId)) + "&n=" + press, 60000);
-                            sent = o.optBoolean("ok") && "sent".equals(o.optString("result"));
+                            res = o.optBoolean("ok") ? o.optString("result") : "";
+                            sent = "sent".equals(res);
                             if (sent) main.post(() -> noteAction("chat", user));        // round 15: a chat makes the watch a good one
                             r = o.optBoolean("ok") ? (o.optString("note").isEmpty() ? "Sent." : o.optString("note")) : "The phone says: " + o.optString("error");
                         } catch (Exception e) {
@@ -3440,8 +3443,15 @@ public final class PlayerActivity extends Activity {
                         } finally {
                             final String msg = r + (sent ? "" : " (Your message is kept: tap 💬 to try again.)");
                             final boolean ok = sent;
+                            // Round 24: TikTok's check stands in the way: it opens here at once (Tj has just pressed Send).
+                            final boolean check = "check".equals(res) || "check-after".equals(res), posted = "check-after".equals(res);
                             // Always: 💬 never stays waiting for an answer that will not come.
-                            main.post(() -> { chatSending = false; if (ok && text.equals(chatDraft)) chatDraft = ""; toast(msg); });
+                            main.post(() -> {
+                                chatSending = false;
+                                if (ok && text.equals(chatDraft)) chatDraft = "";
+                                toast(msg);
+                                if (check) { checkChat = posted ? "" : user; checkPosted = posted; openCheck(); }
+                            });
                         }
                     }, "chat-send").start();
                 })
@@ -3465,7 +3475,7 @@ public final class PlayerActivity extends Activity {
         if (!signedIn) return "The phone is not signed in to TikTok. On the phone: TikLive › Sign in to TikTok. (Or tap On the phone.)";
         if (!locked) return "Sending needs the helper locked to this tablet: on the phone press “Lock the helper to my tablet”.";
         if (!lockedToYou) return "The phone is locked to another tablet: unlock it on the phone, then lock it to this one.";
-        if (check) return "TikTok shows a check on the phone: pass it there (Show TikTok page), then send.";
+        if (check) return "TikTok wants a check first. Press Send: the check opens here, and you send again when it is solved.";
         return "";
     }
 
@@ -3478,9 +3488,12 @@ public final class PlayerActivity extends Activity {
             int fails = 0;
             while (started && g == shareGen) {
                 try {
-                    JSONObject o = new JSONObject(link.getText("/wait?since=" + since, 30000, shareCall));
+                    // Round 24: ck= the check the tablet knows of; the phone answers at once when that changes ("chk", 0 none).
+                    JSONObject o = new JSONObject(link.getText("/wait?since=" + since + "&ck=" + checkKnown, 30000, shareCall));
                     if (g != shareGen) return;
                     if (!o.optBoolean("ok", true)) { Thread.sleep(5000); continue; }     // for example a locked phone: no spinning
+                    int chk = o.optInt("chk", 0);
+                    if (chk != checkKnown) { checkKnown = chk; main.post(this::showCheckBar); }
                     int seq = o.optInt("seq", 0);
                     int pv = o.optInt("pv", 0);              // the phone's version number
                     if (pv > myCode && pv > prefs.updatePrompted()) main.post(() -> offerUpdate(pv));
@@ -3527,6 +3540,80 @@ public final class PlayerActivity extends Activity {
                 }
             }
         }, "share-watch").start();
+    }
+
+    // ---------------------------------------------------------------- round 24: TikTok's check, solved here by hand
+
+    /** The number of the check on the phone's page (0 none), as its last /wait said; and the one Tj put off with Later. */
+    private volatile int checkKnown;
+    private int checkLater;
+    private LinearLayout checkBar;               // the notice; made when it is first needed
+    private CheckScreen checkScreen;             // the check itself, while it is open
+    private String checkChat = "";               // the creator whose chat a message for waits behind the check ("" none)
+    private boolean checkPosted;                 // the message was on its way when the check came
+
+    /** Main thread: the notice over Browse, a live or a profile, only while the phone says that TikTok wants a check. */
+    private void showCheckBar() {
+        boolean on = started && !destroyed && CheckWire.notice(checkKnown, checkLater, checkScreen != null);
+        if (!on) { if (checkBar != null) checkBar.setVisibility(View.GONE); return; }
+        if (checkBar == null) {
+            checkBar = new LinearLayout(this);
+            checkBar.setGravity(Gravity.CENTER_VERTICAL);
+            checkBar.setBackground(Ui.shape(Ui.dp(this, 16), 0xF0303030, 0xF0303030));
+            checkBar.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+            checkBar.setClickable(true);
+            TextView t = Ui.text(this, "TikTok wants a check", 15, Color.WHITE);
+            checkBar.addView(t);
+            Button go = Ui.button(this, "Solve it here", true), later = Ui.pill(this, "Later", true);
+            go.setOnClickListener(v -> openCheck());
+            later.setOnClickListener(v -> { checkLater = checkKnown; showCheckBar(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginStart(Ui.dp(this, 10));
+            checkBar.addView(go, lp);
+            LinearLayout.LayoutParams lq = new LinearLayout.LayoutParams(lp);
+            lq.setMarginStart(Ui.dp(this, 6));
+            checkBar.addView(later, lq);
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            flp.topMargin = Ui.dp(this, 96);                     // under Browse's buttons and a live's title
+            checkBar.setZ(Ui.dp(this, 20));                      // over a grid or a profile that is added later
+            root.addView(checkBar, flp);
+            Diag.log("the phone says that TikTok wants a check: shown here");
+        }
+        checkBar.setVisibility(View.VISIBLE);
+    }
+
+    /** Main thread: the check itself, over whatever is open; nothing under it is stopped. */
+    private void openCheck() {
+        if (checkScreen != null || !started || destroyed) return;
+        checkScreen = new CheckScreen(this, new CheckScreen.Host() {
+            @Override public PhoneLink.Stream open() throws Exception { return link.openCheck(); }
+            @Override public void closed(boolean gone) { checkClosed(gone); }
+        });
+        checkScreen.setZ(Ui.dp(this, 30));
+        root.addView(checkScreen, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        showCheckBar();
+        checkScreen.start();
+    }
+
+    /** The check's screen closed: solved ({@code gone}), or put away with ✕ or Back (the notice stays then). */
+    private void checkClosed(boolean gone) {
+        final CheckScreen s = checkScreen;
+        checkScreen = null;
+        if (s != null) root.removeView(s);
+        String chat = checkChat;
+        checkChat = "";
+        boolean posted = checkPosted;
+        checkPosted = false;
+        if (gone) checkKnown = 0;
+        showCheckBar();
+        if (!gone || !started || destroyed) return;
+        if (!chat.isEmpty() && !browseOpen && !profileOpen() && room != null && chat.equalsIgnoreCase(room.user) && !chatDraft.isEmpty()) {
+            toast("The check is gone. Press Send to send your message.");
+            askChat();
+            return;
+        }
+        toast(posted ? "The check is gone. Look at the chat first: TikTok may send your message by itself now." : "The check is gone. TikLive goes on.");
+        if (browseOpen && browse != null && browse.isEmpty() && !browseLoading) loadBrowse(true);
     }
 
     private void playShared(Room r) {
@@ -4120,7 +4207,7 @@ public final class PlayerActivity extends Activity {
                             : "signin".equals(st) ? "\nSign-in open on the phone: lists wait until you press Done there."
                             : "awake".equals(st) ? "\nAwake." : "")
                         + (o.has("signedIn") ? "\n" + phoneAccountText(o.optBoolean("signedIn"), o.optString("acct", ""), o.optString("account", "")) : "")
-                        + (o.optBoolean("check") ? "\nTikTok wants a check: open TikLive on the phone." : "")
+                        + (o.optBoolean("check") ? "\nTikTok wants a check: tap the notice here, or open TikLive on the phone." : "")
                         + (!o.optBoolean("locked") ? "\nThe phone is not locked: any device on the network can use it, and sending chat"
                                 + " or the sign-in code need the lock (on the phone press Lock the helper to my tablet)."
                                 : o.optBoolean("you") ? "\nThe phone is locked to this tablet."
