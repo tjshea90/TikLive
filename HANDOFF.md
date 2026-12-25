@@ -19,7 +19,7 @@ Limits: adults only (`Sweep.adult`); only the searches change, never who the "Wo
       minute, for about 2% more lives after ten minutes.
 Why in steps: no public number says what TikTok allows, and no log of v1.0.61 came yet. In Tj's log of Dec 24 the 6 searches in 5 s went well; the check came
 right after a follow that got an empty answer, not after a search.
-- [x] L4 Round25Test; one independent review, its findings are fixed.
+- [x] L4 Round25Test; one independent review, its findings are fixed. All tests green on GitHub (run 63, 51843236835).
 **NOTHING WAS TRIED ON A DEVICE OR AGAINST TIKTOK in this round.**
 Device check for Tj: open Browse for a few minutes, then ⚙ Show log. `background search stopped after N words (N a minute, why; pace step N of 3, N a
 minute)` says the pace; `TikTok refused the phone` near it means TikTok objected (the pace goes down by itself).
