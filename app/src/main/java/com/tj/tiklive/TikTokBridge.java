@@ -4293,6 +4293,7 @@ public final class TikTokBridge {
     private int sweepAnswers;                        // answers in this run, bad ones too (the search's thread only)
     private int sweepRun, sweepSilent, sweepLineN, sweepLineNew;      // the search's thread only
     private long sweepLastAt = -1;                                    // elapsedRealtime of its last search
+    private boolean sweepAhead;                      // plenty waits for the tablet, so it searches slowly (the search's thread only)
     private volatile String sweepWord = "";                           // the word searched last, for the tablet's line
     private volatile String sweepSaid = "";                           // why it stopped last, for /diag
     /** A run goes on counting (its quick start, the good words first) when the last search was this recent. */
@@ -4326,6 +4327,7 @@ public final class TikTokBridge {
         if (sweepLastAt < 0 || now - sweepLastAt > SWEEP_SAME_RUN_MS) { sweepRun = 0; sweep.newRun(); }
         sweepSilent = 0;
         sweepAnswers = 0;
+        sweepAhead = false;
         sweepNone.clear();
     }
 
@@ -4416,6 +4418,7 @@ public final class TikTokBridge {
         for (String w : sweepNone) sweep.answered(w, 0, 0, wall);
         sweepNone.clear();
         sweep.answered(word, got[0], got[1], wall);
+        if (!sweepAhead) sweep.clean(wall);                            // round 25: the full pace went well: a step quicker in time
         synchronized (lock) { searchApiEmpty = 0; }
         if (now - t0 > 6000) Diag.log("background search '" + word + "' took " + (now - t0) + " ms");
         return "ok";
@@ -4470,7 +4473,7 @@ public final class TikTokBridge {
         sweepLogNow();
         Discover.STATS.set("background search", sweepText());
         if (calls > 0) Diag.log("background search stopped after " + calls + " words in " + ranMs / 1000 + " s ("
-                + (ranMs < 5000 ? "" : Math.round(calls * 60_000.0 / ranMs) + " a minute, ") + why + ")");
+                + (ranMs < 5000 ? "" : Math.round(calls * 60_000.0 / ranMs) + " a minute, ") + why + "; " + sweep.paceText(wall) + ")");
         if (!sweep.dirty()) return;
         File f = sweepFile(), tmp = new File(app.getFilesDir(), Sweep.FILE + ".tmp");
         synchronized (sweep) {
@@ -4482,7 +4485,8 @@ public final class TikTokBridge {
 
     /** The gap before the next search: {@code tabletHas} lives of the list are on the tablet already. */
     long sweepGap(int tabletHas, boolean women) {
-        return Sweep.gap(sweepRun, sweep.level(System.currentTimeMillis()), liveCount(women) - tabletHas > Sweep.AHEAD);
+        sweepAhead = liveCount(women) - tabletHas > Sweep.AHEAD;
+        return sweep.gapNow(sweepRun, sweepAhead, System.currentTimeMillis());
     }
 
     /** The word searched last and how many searches there were since the helper started (the tablet's line). */
@@ -4497,9 +4501,8 @@ public final class TikTokBridge {
             t = sweepTally.calls + " searches, " + sweepTally.lives + " lives, " + sweepTally.fresh + " new, " + sweepTally.bad + " bad, "
                     + sweepTally.unanswered + " unanswered, " + Math.round(sweepTally.perMinute()) + " a minute";
         }
-        int lv = sweep.level(wall);
         String best = sweep.bestText(8);
-        return t + (lv > 0 ? "; slowed " + lv + " steps after TikTok's stops" : "") + (sweepSaid.isEmpty() ? "" : "; stopped last: " + sweepSaid)
+        return t + "; " + sweep.paceText(wall) + (sweepSaid.isEmpty() ? "" : "; stopped last: " + sweepSaid)
                 + "; " + sweep.countText(wall) + (best.isEmpty() ? "" : "; best: " + best);
     }
 

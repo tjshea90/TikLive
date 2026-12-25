@@ -179,8 +179,8 @@ final class Topics {
         String[] w;
         switch (id) {
             case WOMEN:
-                // Round 23: adults only: "girls" and "girl live" are gone.
-                w = new String[]{"women", "ladies", "beautiful", "makeup", "get ready with me", "grwm", "fit check", "lady", "female", "single mom"};
+                // Round 23: adults only: "girls" and "girl live" are gone. Round 25: updated to Tj's preferences.
+                w = new String[]{"women", "ladies", "beautiful", "makeup", "get ready with me", "grwm", "fit check", "lady", "female", "ootd"};
                 break;
             case "gta":
                 w = new String[]{"gta 6", "gta vi", "gta 6 online", "gta 6 gameplay", "gta rp", "gta 6 live",

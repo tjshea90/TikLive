@@ -234,7 +234,7 @@ public class Round16Test {
     @Test public void picksWordsPutWhatWasLearnedFirst() {
         List<String> l = Reco.pickWordList(Arrays.asList("gta", "cats", "yoga"), Arrays.asList("cooking", "dance", "x"), "women",
                 Arrays.asList("music", "gta", "chill"));
-        assertEquals(Arrays.asList("gta", "cats", "cooking", "dance", "women", "music", "chill"), l);
+        assertEquals(Arrays.asList("gta", "cats", "cooking", "dance", "women", "music"), l);       // round 25: "chill" is on no list
         String terms = Reco.pickTerms(l, null);
         assertTrue(terms, terms.contains("women"));
         assertFalse(Reco.pickWordList(null, null, "", Arrays.asList("music")).contains(""));

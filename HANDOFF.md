@@ -1,6 +1,31 @@
 # TikLive handoff (read this first)
 
-## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, RELEASED as v1.0.61 together with round 23) - resume here
+## ROUND 25 (search list updated to Tj's preferences, a steadier quick search, 2026-12-25, BUILT, being released) - resume here
+Order: Tj, 2026-12-25 (Claude Duet): the automatic searches use only the names and topics Tj prefers; "Also see if it can search them faster".
+Started from `main` bee2a32 (v1.0.61). Work branch: `claude/tiklive-round25-searches`. Release: fast-forward `main` and push; CI tags v1.0.<run>.
+A branch build without a release: `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
+Limits: adults only (`Sweep.adult`); only the searches change, never who the "Women" filter takes for a woman (names no longer searched stay known in
+`Sweep.KNOWN_NAMES`); a check, 403 or 429 stops everything as before.
+- [x] L1 `Sweep.NAMES` (154 first names, 55 pairs such as "ashley nicole") and `Sweep.TOPICS` (97) are new lists: 306 words.
+- [x] L2 nothing else is searched without a tap: `Sweep.auto` allows only words of these lists and of Browse's own topics (Topics). What TikLive learned from
+      watching, favorites and typed searches keeps to it (Reco.picksTopic / pickTerms / pickWordList, HelperService.picks and /topic?t=p:); the phone's
+      memory file drops words that are not in the lists. A search Tj types is never held back.
+- [x] L3 pace: about 30 searches in the first minute as before (20 of them 1.5 s apart), then 3 s apart as before; after every 100 searches TikTok answered
+      normally a step quicker: 2.5 s, then 2 s (20, 24, 30 a minute; the quick start shrinks with it, so no minute is ever busier than in v1.0.61).
+      Kept in `sweep.tsv` (header: level, levelAt, step, clean, cap, capAt; the old header reads too). A stop (check, 403, 429, nothing found) takes the
+      steps away, and the step that met it is not tried again for 60 days (`cap`). Searches made while 1000 lives wait for the tablet (10 s apart) do
+      not count. The slow-downs after a stop are as before.
+      40 a minute was built and taken out again: the review's simulation (made-up limits) gave a check every 10 days or so with a limit of 31-38 a
+      minute, for about 2% more lives after ten minutes.
+Why in steps: no public number says what TikTok allows, and no log of v1.0.61 came yet. In Tj's log of Dec 24 the 6 searches in 5 s went well; the check came
+right after a follow that got an empty answer, not after a search.
+- [x] L4 Round25Test; one independent review, its findings are fixed.
+**NOTHING WAS TRIED ON A DEVICE OR AGAINST TIKTOK in this round.**
+Device check for Tj: open Browse for a few minutes, then ⚙ Show log. `background search stopped after N words (N a minute, why; pace step N of 3, N a
+minute)` says the pace; `TikTok refused the phone` near it means TikTok objected (the pace goes down by itself).
+NEXT: release, then Tj's device check. Nothing else is open.
+
+## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, RELEASED as v1.0.61 together with round 23)
 Order: Tj, 2026-12-24 (Claude Duet), "Yes, do both" to: (1) make chat sent from the tablet reach the live's chat; (2) when TikTok shows a check on the
 phone's page, show it on the tablet so Tj solves it there by hand.
 Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round24-chat-checks-57wzvu`. Round 23 (Browse, feeds, searches) is built by another

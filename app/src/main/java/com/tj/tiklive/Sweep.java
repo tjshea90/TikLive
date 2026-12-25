@@ -16,12 +16,16 @@ import java.util.regex.Pattern;
  * Kayla, Lauren, etc. And female type topics like beautiful, fit check, etc. ... hundreds of searches to continually add more
  * live streams", then "I just want women"), phone: which words the background search asks TikTok's LIVE search next, and how fast.
  *
- * The words are first names of women who are adults now (names given mostly 1965-2000) and topics women go live about. Each
- * word's results are remembered on the phone (a small file), so every visit goes on where the last
- * one stopped: words that found lives come first, the rest take turns, words that found nothing rest for days.
+ * The words are first names of women who are adults now and topics women go live about, both picked by Tj's preferences (round
+ * 25, 2026-12-25). Each word's results are remembered on the phone (a small file), so every
+ * visit goes on where the last one stopped: words that found lives come first, the rest take turns, words that found nothing
+ * rest for days.
  *
  * The pace: one search at a time, {@link #FAST_GAP_MS} apart for the first {@link #FAST_CALLS} of a run, then
- * {@link #GAP_MS}. When TikTok shows a check or answers 403/429 the app's shared pause stops everything as before, and the
+ * {@link #STEP_GAP_MS}: 3 s at first, a step quicker (down to 2 s) after every {@link #STEP_CLEAN} searches TikTok answered
+ * normally (round 25, Tj: "see if it can search them faster"). No step makes the busiest minute busier than the quick start
+ * always was: about 30 searches. When TikTok shows a check or answers 403/429 the app's shared pause stops everything as
+ * before, the quicker steps are gone ({@link #cap}: the step that met the stop is not tried again for {@link #CAP_MS}), and the
  * next runs are slower ({@link #level}: doubled each time, one step back per quiet day). Nothing here avoids a check.
  *
  * Pure (no Android; clocks are passed in), unit-tested. Thread-safe: every method that touches the words is synchronized.
@@ -34,56 +38,82 @@ final class Sweep {
     // ---------------------------------------------------------------- the words
 
     /**
-     * Women's first names given mostly between 1965 and 2000 in the US (Latina names too). Left out on purpose: names that
-     * became popular for children after 2000 (Madison, Harper, Skylar...) and names men have as often (Taylor, Jordan...).
+     * Women's names the phone searches by itself (round 25: search list updated to Tj's preferences): first names most of whose
+     * bearers are adults now (by US birth figures), then pairs many women write as their shown name. Left out on purpose: names
+     * given mostly after 2003, names men have as often, and names TikTok takes for something else.
      */
     static final String[] NAMES = {
-            "kayla", "lauren", "ashley", "jessica", "amanda", "brittany", "samantha", "stephanie", "nicole", "megan",
-            "courtney", "danielle", "amber", "rachel", "chelsea", "heather", "melissa", "tiffany", "vanessa", "crystal",
-            "kelsey", "kimberly", "michelle", "christina", "katie", "lindsey", "kristen", "monica", "natalie", "natasha",
-            "veronica", "bianca", "diana", "adriana", "gabriela", "alejandra", "karina", "marissa", "cassandra", "whitney",
-            "brandi", "candace", "keisha", "latoya", "ebony", "jasmine", "brianna", "destiny", "shelby", "sierra",
-            "alyssa", "rebecca", "sarah", "jennifer", "lisa", "angela", "erica", "tara", "tanya", "kristina",
-            "katrina", "kathryn", "erin", "holly", "april", "misty", "stacy", "tracy", "wendy", "denise",
-            "yolanda", "maribel", "maricela", "leticia", "claudia", "patricia", "sandra", "carolina", "paola", "yesenia",
-            "brenda", "cynthia", "lorena", "marisol", "rocio", "viviana", "liliana", "guadalupe", "rosa", "carmen",
-            "teresa", "allison", "caitlin", "kaitlyn", "molly", "bethany", "jenna", "jillian", "kara", "kendra",
-            "krista", "kristy", "krystal", "latasha", "leslie", "lindsay", "mallory", "maria", "marie", "melanie",
-            "meredith", "miranda", "nichole", "priscilla", "raven", "sabrina", "selena", "shannon", "sharon", "sheena",
-            "sonia", "susan", "tabitha", "tamara", "tasha", "tatiana", "theresa", "tina", "toni", "trisha",
-            "valerie", "victoria", "virginia", "yvette", "yvonne", "alicia", "alisha", "amy", "ana", "andrea",
-            "angelica", "anna", "annie", "ariel", "barbara", "becky", "beth", "bonnie", "brandy", "bridget",
-            "brittney", "carrie", "cassie", "catherine", "charlene", "christine", "cindy", "colleen", "cristina", "dana",
-            "dawn", "deanna", "debbie", "deja", "desiree", "diamond", "dominique", "elizabeth", "erika", "felicia",
-            "gina", "ginger", "gloria", "heidi", "imani", "irene", "ivette", "jackie", "jacqueline", "janelle",
-            "janet", "janice", "jeanette", "jenny", "jessie", "joanna", "julia", "julie", "kate", "kelly",
-            "kelli", "kiara", "kiersten", "kirsten", "krystle", "lacey", "lakeisha", "latisha", "laura", "linda",
-            "lori", "margaret", "marina", "martha", "mary", "mercedes", "mindy", "monique", "nadia", "nancy",
-            "nina", "pamela", "paula", "penny", "rachael", "ramona", "regina", "renee", "rhonda", "robin",
-            "roxanne", "ruth", "sasha", "shana", "shanice", "shauna", "sheila", "sherry", "simone", "stacey",
-            "stefanie", "sylvia", "tammy", "tonya", "alexandra", "ashlee", "ashleigh", "britney", "chelsey", "christy",
-            "connie", "donna", "ellen", "gretchen", "hillary", "jaclyn", "jazmin", "jodi", "jolene", "karen",
-            "kathleen", "kathy", "katelyn", "kassandra", "kelsie", "kim", "kristin", "lakisha", "larissa", "leanne",
-            "lena", "lucia", "mandy", "margarita", "marisa", "marlene", "mayra", "meagan", "meghan", "melinda",
-            "melody", "michele", "miriam", "nadine", "nikki", "norma", "raquel", "roxana", "sally", "shantel",
-            "shawna", "sherri", "sonya", "susana", "suzanne", "tameka", "tania", "tanisha", "tricia", "vicky",
-            "vivian", "xiomara", "araceli", "blanca", "celeste", "graciela", "iris", "magdalena", "mireya", "silvia",
+            "kayla", "lauren", "ashley", "megan", "emily", "rachel", "hannah", "samantha", "katie", "sarah",
+            "kelsey", "amanda", "haley", "molly", "caitlin", "lindsey", "jessica", "paige", "brittany", "allison",
+            "heather", "jenna", "erin", "kaitlyn", "brooke", "katelyn", "abby", "shelby", "meghan", "bethany",
+            "mallory", "lindsay", "kristen", "holly", "amber", "anna", "rebecca", "katherine", "carly", "cassidy",
+            "nicole", "kaitlin", "sara", "jillian", "meredith", "kirsten", "hayley", "stephanie", "alyssa", "emilee",
+            "madeline", "cassie", "lacey", "rachael", "rebekah", "meagan", "ashleigh", "ashlee", "chelsey", "kelsie",
+            "katlyn", "caitlyn", "kristin", "krista", "kristina", "jaclyn", "alison", "miranda", "carley", "kacie",
+            "bridget", "shannon", "kara", "tara", "kathryn", "caroline", "julianne", "joanna", "julia", "elizabeth",
+            "abbey", "chelsie", "kelsi", "kelsea", "lyndsey", "meaghan", "lyndsay", "linsey", "stefanie", "nichole",
+            "maegan", "becca", "bekah", "brenna", "breanne", "katelin", "brianne", "karly", "karley", "karli",
+            "lacie", "karissa", "carissa", "kaleigh", "kaley", "laci", "haleigh", "hanna", "katelynn", "kaitlynn",
+            "halie", "katlin", "emilie", "alexandra", "tori", "carlie", "tess", "kate", "katy", "gillian",
+            "carli", "allyson", "alyson", "corinne", "keely", "shelbi", "taryn", "michaela", "rhiannon", "elyse",
+            "shelbie", "cheyenne", "kaci", "leanna", "kari", "krysta", "kelli", "kellie", "shauna", "jena",
+            "kassie", "jenn", "jennifer", "melissa", "christina", "lynsey", "siobhan", "niamh", "sinead", "kirsty",
+            "kalie", "bronwyn", "shayna", "kayley", "ashley nicole", "kayla marie", "emily rose", "hannah marie", "megan marie", "sarah beth",
+            "katie lynn", "lauren ashley", "samantha jo", "rachel ann", "haley rae", "jessica lynn", "amanda lynn", "brittany nicole", "kelsey lynn", "molly ann",
+            "anna leigh", "katie jo", "emily ann", "hannah rose", "sarah ann", "ashley marie", "kayla rae", "jenna marie", "mary beth", "mary kate",
+            "heather marie", "lauren elizabeth", "sara beth", "hannah leigh", "emily kate", "katie ann", "kaitlyn marie", "courtney lynn", "chelsea marie", "brooke ashley",
+            "allison marie", "abby lynn", "lindsey marie", "erin elizabeth", "paige marie", "shelby lynn", "anna marie", "brittany lynn", "ashley lynn", "samantha marie",
+            "rachel marie", "jamie lynn", "hannah kate", "sarah jane", "lacey jo", "kelly ann", "megan rose", "haley nicole", "rebecca jane",
     };
 
     /**
-     * What women go live about, Tj's own examples first ("beautiful, fit check"). Only topics whose lives are mostly women's:
-     * general ones (music, games, running, just chatting) are left out since Tj wants "just women" (2026-12-24).
+     * Women's first names TikLive knows as such ({@link #womansName}, the "Women" filter) but does not search by itself: which
+     * names are searched never changes who the filter takes for a woman.
+     */
+    static final String[] KNOWN_NAMES = {
+            "courtney", "danielle", "chelsea", "tiffany", "vanessa", "crystal", "kimberly", "michelle", "monica", "natalie",
+            "natasha", "veronica", "bianca", "diana", "adriana", "gabriela", "alejandra", "karina", "marissa", "cassandra",
+            "whitney", "brandi", "candace", "keisha", "latoya", "ebony", "jasmine", "brianna", "destiny", "sierra",
+            "lisa", "angela", "erica", "tanya", "katrina", "april", "misty", "stacy", "tracy", "wendy",
+            "denise", "yolanda", "maribel", "maricela", "leticia", "claudia", "patricia", "sandra", "carolina", "paola",
+            "yesenia", "brenda", "cynthia", "lorena", "marisol", "rocio", "viviana", "liliana", "guadalupe", "rosa",
+            "carmen", "teresa", "kendra", "kristy", "krystal", "latasha", "leslie", "maria", "marie", "melanie",
+            "priscilla", "raven", "sabrina", "selena", "sharon", "sheena", "sonia", "susan", "tabitha", "tamara",
+            "tasha", "tatiana", "theresa", "tina", "toni", "trisha", "valerie", "victoria", "virginia", "yvette",
+            "yvonne", "alicia", "alisha", "amy", "ana", "andrea", "angelica", "annie", "ariel", "barbara",
+            "becky", "beth", "bonnie", "brandy", "brittney", "carrie", "catherine", "charlene", "christine", "cindy",
+            "colleen", "cristina", "dana", "dawn", "deanna", "debbie", "deja", "desiree", "diamond", "dominique",
+            "erika", "felicia", "gina", "ginger", "gloria", "heidi", "imani", "irene", "ivette", "jackie",
+            "jacqueline", "janelle", "janet", "janice", "jeanette", "jenny", "jessie", "julie", "kelly", "kiara",
+            "kiersten", "krystle", "lakeisha", "latisha", "laura", "linda", "lori", "margaret", "marina", "martha",
+            "mary", "mercedes", "mindy", "monique", "nadia", "nancy", "nina", "pamela", "paula", "penny",
+            "ramona", "regina", "renee", "rhonda", "robin", "roxanne", "ruth", "sasha", "shana", "shanice",
+            "sheila", "sherry", "simone", "stacey", "sylvia", "tammy", "tonya", "britney", "christy", "connie",
+            "donna", "ellen", "gretchen", "hillary", "jazmin", "jodi", "jolene", "karen", "kathleen", "kathy",
+            "kassandra", "kim", "lakisha", "larissa", "leanne", "lena", "lucia", "mandy", "margarita", "marisa",
+            "marlene", "mayra", "melinda", "melody", "michele", "miriam", "nadine", "nikki", "norma", "raquel",
+            "roxana", "sally", "shantel", "shawna", "sherri", "sonya", "susana", "suzanne", "tameka", "tania",
+            "tanisha", "tricia", "vicky", "vivian", "xiomara", "araceli", "blanca", "celeste", "graciela", "iris",
+            "magdalena", "mireya", "silvia", "gemma", "aoife", "hallie", "lauryn", "maggie", "jacquelyn", "johanna",
+            "maura", "kassidy", "ailish",
+    };
+
+    /**
+     * What women go live about, Tj's own examples first ("beautiful, fit check"); round 25: search list updated to Tj's
+     * preferences. Only topics whose lives are mostly women's: general ones (music, games, running, just chatting) are left
+     * out since Tj wants "just women" (2026-12-24).
      */
     static final String[] TOPICS = {
-            "beautiful", "fit check", "women", "outfit check", "get ready with me", "grwm", "makeup", "ladies", "single mom", "ootd",
-            "hair and makeup", "mom life", "gorgeous", "queen", "nails", "women chatting", "makeup tutorial", "nurse life", "ladies night", "nail tech",
-            "single woman", "hairstylist", "lash tech", "ladies chat", "skincare routine", "women over 30", "braiding hair", "wife life", "beauty tips", "mom chat",
-            "stay at home mom", "boss lady", "natural hair", "women over 40", "wig install", "curly hair", "esthetician", "plus size fashion", "fashion haul", "get unready with me",
-            "blonde", "brunette", "redhead", "dress haul", "makeup artist", "acrylic nails", "press on nails", "lashes", "hair tutorial", "silk press",
-            "knotless braids", "makeup and chat", "moms of tiktok", "tired mom", "divorced mom", "working mom", "women in business", "boutique live sale", "jewelry live sale", "thrift haul",
-            "perfume collection", "self care", "wine night", "spa day", "waitress life", "flight attendant", "country woman", "farm wife", "trucker woman", "gamer woman",
-            "tarot reading", "crystals", "crochet", "pilates", "yoga", "curvy fashion", "modeling", "photoshoot", "glam", "date night makeup",
-            "new mom", "military wife", "lipstick", "eyebrows", "hair color", "hair stylist live", "women empowerment", "beautiful women", "woman to woman", "late night with the ladies",
+            "beautiful", "fit check", "women", "blonde", "get ready with me", "grwm", "outfit check", "makeup", "ladies", "brunette",
+            "ootd", "redhead", "hair and makeup", "women in their 20s", "gorgeous", "blonde hair", "women chatting", "makeup tutorial", "single woman", "nails",
+            "natural blonde", "ladies night", "skincare routine", "beautiful women", "makeup and chat", "single in my 20s", "country woman", "wine night", "get unready with me", "natural redhead",
+            "outfit ideas", "waitress life", "balayage", "ladies chat", "fashion haul", "spray tan", "pilates", "dress haul", "chit chat grwm", "blonde highlights",
+            "flight attendant", "beauty tips", "date night makeup", "southern woman", "strawberry blonde", "thrift haul", "makeup artist", "nail tech", "platinum blonde", "beach waves",
+            "wine and chat", "leggings haul", "irish woman", "night out makeup", "going out outfit", "esthetician", "dirty blonde", "dating in my 20s", "western fashion", "sundress haul",
+            "hot yoga", "texas woman", "press on nails", "coffee and makeup", "midwest woman", "boho fashion", "bride to be", "messy bun", "curtain bangs", "barre workout",
+            "british woman", "brow lamination", "self tanner", "concert outfit", "wedding makeup", "scottish woman", "yoga", "tattooed woman", "vintage fashion", "gel nails",
+            "australian woman", "spa day", "alt woman", "romance books", "bachelorette party", "bridesmaid dress", "canadian woman", "woman to woman", "late night with the ladies", "self care",
+            "goth woman", "winter outfits", "sweater weather outfit", "skincare and chat", "gamer woman", "blue eyes makeup", "freckles makeup",
     };
 
     /** Words that must never be searched (brief: adults only; nothing that points at minors or at school). */
@@ -100,6 +130,17 @@ final class Sweep {
         return w.matches("[a-z0-9][a-z0-9' ]{1,29}") && !NOT_ADULT.matcher(w).find();
     }
 
+    /**
+     * Round 25: whether the phone may search {@code word} without being asked: the rule for what TikLive learned from watching,
+     * favorites and typed searches (Reco's picks). Only words of the lists here and of Browse's own topics (Topics), so nothing
+     * else ever joins the automatic searches; nothing that points at minors. A search Tj types himself is never held back.
+     */
+    static boolean auto(String word) {
+        if (word == null) return false;
+        String w = word.trim().toLowerCase(Locale.ROOT);
+        return (SEARCHED.contains(w) || INTERESTS.contains(w)) && !NOT_ADULT.matcher(w).find();
+    }
+
     /** A live that says its host is under 18 or is about school: "15 y/o", "im 16", "17f", "high school", "8th grade", "teen". */
     private static final Pattern MINOR_HINT = Pattern.compile(
             "\\b(?:teen|teens|teenage\\w*|tween\\w*|preteen\\w*|(?<!\\bno )under ?age\\w*|(?<!\\bno )(?<!\\bnot for )minors|middle ?school\\w*|high ?school\\w*|elementary school|"
@@ -113,6 +154,13 @@ final class Sweep {
     }
 
     private static final Set<String> NAME_SET = new HashSet<>(Arrays.asList(NAMES));
+    private static final Set<String> SEARCHED = new HashSet<>(Arrays.asList(NAMES));
+    private static final Set<String> INTERESTS = new HashSet<>();
+    static {
+        NAME_SET.addAll(Arrays.asList(KNOWN_NAMES));
+        SEARCHED.addAll(Arrays.asList(TOPICS));
+        for (String id : Topics.IDS) INTERESTS.addAll(Topics.words(id));
+    }
     private static final Set<String> TOPIC_SET = new HashSet<>(Arrays.asList(TOPICS));
     static { TOPIC_SET.addAll(Topics.words(Topics.WOMEN)); TOPIC_SET.addAll(Arrays.asList(Reco.WOMEN_WORDS)); }
     /** Searched, but not taken as a sign that a creator is a woman (words, places and names men have too). */
@@ -120,7 +168,7 @@ final class Sweep {
             "penny", "robin", "toni", "leslie", "dominique", "ariel", "jackie", "jessie", "dana", "tracy", "stacy", "stacey", "shannon", "sasha", "virginia",
             "carmen", "mercedes", "dawn", "holly", "ebony", "shelby", "courtney", "guadalupe", "rosa", "ana", "kelly", "marina", "marie", "kendra", "andrea",
             "simone", "imani", "mary", "ramona", "regina", "victoria", "selena", "kim", "melody", "iris", "blanca", "celeste", "deja", "karen", "sandra",
-            "lena", "lucia", "kara", "tara", "asia", "carolina", "chelsea"));
+            "lena", "lucia", "kara", "tara", "asia", "carolina", "chelsea", "cheyenne"));
 
     /** Whether a creator's shown name or @name has, as a word of its own, a first name that is almost only women's. */
     static boolean womansName(String nick, String user) { return hasName(nick) || hasName(user); }
@@ -291,11 +339,48 @@ final class Sweep {
     private int level;
     private long levelAt;                    // wall clock of the last change
 
+    /**
+     * Round 25: the gap after the quick start, by step: 20, 24, 30 searches a minute. Quicker ones were left out: in the review's
+     * simulation they won little (after two minutes the phone waits for the tablet anyway) and brought checks again and again
+     * with a limit of 31-38 searches a minute.
+     */
+    static final long[] STEP_GAP_MS = {GAP_MS, 2500, 2000};
+    /** Searches of the quick start, by step: with the gap above every step makes about 30 in the first minute, never more. */
+    static final int[] STEP_FAST = {FAST_CALLS, 15, 0};
+    /** Searches TikTok must answer normally at one step before the next, quicker one. */
+    static final int STEP_CLEAN = 100;
+    /** How long the step that met TikTok's stop is not tried again. */
+    static final long CAP_MS = 60L * 24 * 3_600_000L;
+    /** Stops closer together than this are the same one. */
+    static final long SAME_STOP_MS = 3_600_000L;
+    private int step, clean, cap = STEP_GAP_MS.length - 1;
+    private long capAt;                      // wall clock of the stop that set the cap (0: none)
+
     /** Start-to-start gap before search number {@code calls} of a run, {@code ahead} lives waiting that the tablet has not seen. */
-    static long gap(int calls, int level, boolean ahead) {
-        long g = ahead ? AHEAD_GAP_MS : calls < FAST_CALLS && level == 0 ? FAST_GAP_MS : GAP_MS;
+    static long gap(int calls, int level, int step, boolean ahead) {
+        long g = ahead ? AHEAD_GAP_MS : level > 0 ? GAP_MS : calls < STEP_FAST[step] ? FAST_GAP_MS : STEP_GAP_MS[step];
         for (int i = 0; i < level; i++) g *= 2;
         return Math.min(g, MAX_GAP_MS);
+    }
+
+    /** {@link #gap} with this phone's own slow-downs and steps. */
+    synchronized long gapNow(int calls, boolean ahead, long now) { return gap(calls, level(now), step, ahead); }
+
+    /** TikTok answered a search normally at the full pace: after {@link #STEP_CLEAN} of them the next step, never past the cap. */
+    synchronized void clean(long now) {
+        if (level(now) > 0) return;
+        if (capAt > 0 && (now - capAt >= CAP_MS || now < capAt)) { cap = STEP_GAP_MS.length - 1; capAt = 0; dirty = true; }
+        if (step >= cap || ++clean < STEP_CLEAN) return;
+        step++;
+        clean = 0;
+        dirty = true;
+    }
+
+    /** "pace step 2 of 3, 24 a minute" and what holds it back, for the log. */
+    synchronized String paceText(long now) {
+        int l = level(now);
+        return "pace step " + (step + 1) + " of " + STEP_GAP_MS.length + ", " + 60_000 / gap(FAST_CALLS, l, step, false) + " a minute"
+                + (l > 0 ? " (slower after TikTok's stop: " + l + ")" : "") + (capAt > 0 ? " (not past step " + (cap + 1) + " for now)" : "");
     }
 
     /** The slow-down steps now: one less for each quiet day since the last stop. */
@@ -309,6 +394,11 @@ final class Sweep {
         level(now);
         level = Math.min(MAX_LEVEL, level + 1);
         levelAt = now;
+        // Round 25: the step that met the stop is out for a while. One stop is often told twice (the answer, then the end of
+        // the run): the second time says nothing new.
+        if (capAt == 0 || step > 0 || now - capAt >= SAME_STOP_MS || now < capAt) { cap = Math.max(0, step - 1); capAt = now; }
+        step = 0;
+        clean = 0;
         dirty = true;
     }
 
@@ -339,7 +429,8 @@ final class Sweep {
 
     synchronized String save() {
         StringBuilder b = new StringBuilder(words.size() * 32);
-        b.append("#\t").append(level).append('\t').append(levelAt).append('\n');
+        b.append("#\t").append(level).append('\t').append(levelAt).append('\t').append(step).append('\t').append(clean).append('\t')
+                .append(cap).append('\t').append(capAt).append('\n');
         for (Word w : words.values()) {
             if (w.at == 0) continue;
             b.append(w.text).append('\t').append(w.asks).append('\t').append(w.empty).append('\t')
@@ -355,9 +446,16 @@ final class Sweep {
         for (String line : raw.split("\n")) {
             String[] f = line.split("\t", -1);
             try {
-                if (f.length == 3 && "#".equals(f[0])) {
+                if ((f.length == 3 || f.length == 7) && "#".equals(f[0])) {       // 3: before round 25
                     level = Math.max(0, Math.min(MAX_LEVEL, Integer.parseInt(f[1])));
                     levelAt = Math.min(now, Long.parseLong(f[2]));
+                    if (f.length == 7) {
+                        int top = STEP_GAP_MS.length - 1, c = Integer.parseInt(f[5]), st = Integer.parseInt(f[3]), cl = Integer.parseInt(f[4]);
+                        capAt = Math.max(0, Math.min(now, Long.parseLong(f[6])));
+                        cap = capAt == 0 ? top : Math.max(0, Math.min(top, c));
+                        step = Math.max(0, Math.min(cap, st));
+                        clean = Math.max(0, Math.min(STEP_CLEAN, cl));
+                    }
                     continue;
                 }
                 if (f.length != 5) continue;

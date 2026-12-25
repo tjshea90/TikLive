@@ -164,10 +164,10 @@ public class Round13Test {
     // ---- the backup's searches
 
     @Test public void backupSearchTopics() {
-        assertEquals("p:cats,gta6,yoga", Reco.picksTopic(Arrays.asList("Cats", "gta6", "yoga", "cats", "no")));
+        assertEquals("p:cats,gta,yoga", Reco.picksTopic(Arrays.asList("Cats", "gta", "yoga", "cats", "no")));
         assertNull(Reco.picksTopic(Collections.emptyList()));
         assertNull(Reco.picksTopic(Arrays.asList("é", "a b")));
-        assertEquals("p:aaa,bbb,ccc,ddd", Reco.picksTopic(Arrays.asList("aaa", "bbb", "ccc", "ddd", "eee")));
+        assertEquals("p:cats,dogs,golf,food", Reco.picksTopic(Arrays.asList("cats", "dogs", "golf", "food", "yoga")));      // round 25: words of the lists only
         assertTrue(Reco.isPicks("p:cats,gta6"));
         assertFalse(Reco.isPicks("p:"));
         assertFalse(Reco.isPicks("p:a,b"));

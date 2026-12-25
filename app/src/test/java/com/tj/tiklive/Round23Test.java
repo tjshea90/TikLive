@@ -62,7 +62,7 @@ public class Round23Test {
         Sweep s = new Sweep();
         List<String> l = new ArrayList<>();
         for (int i = 0; i < 9; i++) l.add(s.next(T0 + i));
-        assertEquals(Arrays.asList("beautiful", "kayla", "lauren", "fit check", "ashley", "jessica", "women", "amanda", "brittany"), l);
+        assertEquals(Arrays.asList("beautiful", "kayla", "lauren", "fit check", "ashley", "megan", "women", "emily", "rachel"), l);
     }
 
     @Test public void aVisitGoesOnWhereTheLastOneStoppedWithTheBestWordsFirst() {
@@ -120,13 +120,13 @@ public class Round23Test {
     // ---------------------------------------------------------------- the pace
 
     @Test public void thePaceIsAboutTwentyAMinuteAndSlowsAfterTikToksStops() {
-        assertEquals(1500, Sweep.gap(0, 0, false));
-        assertEquals(1500, Sweep.gap(Sweep.FAST_CALLS - 1, 0, false));
-        assertEquals(3000, Sweep.gap(Sweep.FAST_CALLS, 0, false));
-        assertEquals(10_000, Sweep.gap(0, 0, true));
-        assertEquals("no quick start after a stop", 6000, Sweep.gap(0, 1, false));
-        assertEquals(12_000, Sweep.gap(0, 2, false));
-        assertEquals(Sweep.MAX_GAP_MS, Sweep.gap(500, 4, true));
+        assertEquals(1500, Sweep.gap(0, 0, 0, false));
+        assertEquals(1500, Sweep.gap(Sweep.FAST_CALLS - 1, 0, 0, false));
+        assertEquals(3000, Sweep.gap(Sweep.FAST_CALLS, 0, 0, false));
+        assertEquals(10_000, Sweep.gap(0, 0, 0, true));
+        assertEquals("no quick start after a stop", 6000, Sweep.gap(0, 1, 0, false));
+        assertEquals(12_000, Sweep.gap(0, 2, 0, false));
+        assertEquals(Sweep.MAX_GAP_MS, Sweep.gap(500, 4, 0, true));
         Sweep s = new Sweep();
         for (int i = 0; i < 9; i++) s.refused(T0);
         assertEquals(Sweep.MAX_LEVEL, s.level(T0));
