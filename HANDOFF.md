@@ -1,6 +1,25 @@
 # TikLive handoff (read this first)
 
-## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, RELEASED as v1.0.61 together with round 23) - resume here
+## ROUND 25 (search list updated to Tj's preferences, quicker searches while TikTok allows it, 2026-12-25, IN PROGRESS) - resume here
+Order: Tj, 2026-12-25 (Claude Duet): the automatic searches use only the names and topics Tj prefers; "Also see if it can search them faster".
+Started from `main` bee2a32 (v1.0.61). Work branch: `claude/tiklive-round25-search-list`. Release: fast-forward `main` and push; CI tags v1.0.<run>.
+A branch build without a release: `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
+Limits: adults only (`Sweep.adult`); only the searches change, never who the "Women" filter takes for a woman (names no longer searched stay known in
+`Sweep.KNOWN_NAMES`); a check, 403 or 429 stops everything as before.
+- [x] L1 `Sweep.NAMES` (223: first names given mostly 1980-2003 by US birth figures, and pairs) and `Sweep.TOPICS` (107) are new lists.
+- [x] L2 no way back for a removed word: `Sweep.auto` holds what TikLive learned (Reco.picksTopic / pickTerms / pickWordList, HelperService.picks) and the
+      built-in women's words to the same rule; the phone's memory file drops words that are not in the lists. A search Tj types is never held back.
+- [x] L3 pace: after the quick start (20 searches 1.5 s apart) 3 s as before, then a step quicker after every 100 searches TikTok answered normally:
+      2.5 s, 2 s, 1.5 s (20, 24, 30, 40 a minute). Kept in `sweep.tsv` (header: level, levelAt, step, clean, cap, capAt; the old header reads too).
+      A stop (check, 403, 429, nothing found) takes all steps away, and the step that met it is not tried again for 14 days (`cap`). Searches made
+      while 1000 lives wait for the tablet (10 s apart) do not count. The slow-downs after a stop are as before.
+Why in steps: no public number says what TikTok allows, and no log of v1.0.61 came yet. In Tj's log of Dec 24 the 6 searches in 5 s went well; the check came
+right after a follow that got an empty answer, not after a search.
+- [ ] L4 tests (Round25Test) on GitHub, independent review, release.
+Device check for Tj: ⚙ Show log. The line `background search stopped after N words (N a minute, why; pace step N of 4, N a minute)` says the pace;
+`TikTok refused the phone` near it means the step was too quick (it goes down by itself).
+
+## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, RELEASED as v1.0.61 together with round 23)
 Order: Tj, 2026-12-24 (Claude Duet), "Yes, do both" to: (1) make chat sent from the tablet reach the live's chat; (2) when TikTok shows a check on the
 phone's page, show it on the tablet so Tj solves it there by hand.
 Started from `main` 2417b1e (v1.0.52). Work branch: `claude/tiklive-round24-chat-checks-57wzvu`. Round 23 (Browse, feeds, searches) is built by another

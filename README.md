@@ -27,7 +27,8 @@ type its address in the tablet's ⚙ Settings.
   merges them; when TikTok finds nothing, the phone picks LIVE feed lives whose title, name, hashtags or emoji match,
   and the line under the count says so; when nothing matches, the grid says why instead of showing unrelated lives).
   The topics with the most viewers move to the front. **While All or ♀ Women is open the phone searches TikTok LIVE in the
-  background** for women's first names and topics women go live about (390 words, about 20 a minute; the count line names the
+  background** for women's first names and topics women go live about (330 words, picked by Tj's preferences; about 30 in the
+  first minute, then 20 a minute, and in steps up to 40 a minute as long as TikTok answers normally; the count line names the
   word), one search after another, and adds what it finds; it stops when you open a live, a profile or another topic, close
   Browse, or TikTok shows a check, and goes on where it stopped. Lives found later join below the ones you have seen, so the
   grid never jumps; tap the count line ("tap here to sort them in") to sort everything anew. The last list shows at once, marked with its age, while the

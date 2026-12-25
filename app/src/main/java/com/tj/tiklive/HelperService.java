@@ -1679,7 +1679,7 @@ public final class HelperService extends Service {
         String t = u.getQueryParameter("terms");
         if (t != null) for (String w : t.split(",")) {
             String c = w.trim().toLowerCase(java.util.Locale.ROOT);
-            if (c.matches("[\\p{L}\\p{N} ]{2,30}") && !terms.contains(c) && terms.size() < TikTokBridge.SEARCH_API_WORDS) terms.add(c);
+            if (c.matches("[\\p{L}\\p{N} ]{2,30}") && !terms.contains(c) && Sweep.auto(c) && terms.size() < TikTokBridge.SEARCH_API_WORDS) terms.add(c);
         }
         StringBuilder note = new StringBuilder();
         List<Room> l = bridge.picks(terms, 30_000, note);

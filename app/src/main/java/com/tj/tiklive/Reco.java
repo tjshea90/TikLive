@@ -333,7 +333,7 @@ final class Reco {
         for (String w : words) {
             if (w == null) continue;
             String t = w.toLowerCase(Locale.ROOT).trim();
-            if (t.matches("[a-z0-9]{3,20}") && !ok.contains(t)) ok.add(t);
+            if (t.matches("[a-z0-9]{3,20}") && !ok.contains(t) && Sweep.auto(t)) ok.add(t);
             if (ok.size() >= MAX_PICK_WORDS) break;
         }
         return ok.isEmpty() ? null : PICKS + String.join(",", ok);
@@ -347,12 +347,12 @@ final class Reco {
         List<String> out = new ArrayList<>();
         if (words != null) for (String w : words) {
             String t = w == null ? "" : w.toLowerCase(Locale.ROOT).trim();
-            if (t.matches("[a-z0-9]{3,20}") && !out.contains(t)) out.add(t);
+            if (t.matches("[a-z0-9]{3,20}") && !out.contains(t) && Sweep.auto(t)) out.add(t);
             if (out.size() >= 5) break;
         }
         if (tags != null) for (String w : tags) {
             String t = w == null ? "" : w.toLowerCase(Locale.ROOT).trim().replaceAll("\\s+", " ");
-            if (t.matches("[\\p{L}\\p{N} ]{2,30}") && !out.contains(t)) out.add(t);
+            if (t.matches("[\\p{L}\\p{N} ]{2,30}") && !out.contains(t) && Sweep.auto(t)) out.add(t);
             if (out.size() >= 8) break;
         }
         return String.join(",", out);
@@ -361,7 +361,9 @@ final class Reco {
     /**
      * Round 16 (F12, W3-W5): the words the phone searches for picks, from everything TikLive learned: the model's best words
      * (2), the newest typed searches (2), one women's word while "♀ first" is on ({@code womenWord}, "" otherwise), then the
-     * watched creators' and favorites' words. Each once; the callers keep the first few (no extra calls on the phone). Pure.
+     * watched creators' and favorites' words. Each once; the callers keep the first few (no extra calls on the phone). Round
+     * 25: only words that may be searched without being asked ({@link Sweep#auto}; {@link #picksTopic} and {@link #pickTerms}
+     * keep to it as well). Pure.
      */
     static List<String> pickWordList(List<String> modelWords, List<String> searchNewestFirst, String womenWord, List<String> tasteWords) {
         List<String> out = new ArrayList<>();
@@ -378,7 +380,7 @@ final class Reco {
         for (String w : from) {
             if (k >= max) break;
             String t = w == null ? "" : w.toLowerCase(Locale.ROOT).trim();
-            if (!t.matches("[a-z0-9]{3,20}") || out.contains(t)) continue;
+            if (!t.matches("[a-z0-9]{3,20}") || out.contains(t) || !Sweep.auto(t)) continue;
             out.add(t);
             k++;
         }
