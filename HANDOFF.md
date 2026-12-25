@@ -1,6 +1,6 @@
 # TikLive handoff (read this first)
 
-## ROUND 25 (search list updated to Tj's preferences, a steadier quick search, 2026-12-25, BUILT, being released) - resume here
+## ROUND 25 (search list updated to Tj's preferences, a steadier quick search, 2026-12-25, RELEASED as v1.0.64, Actions run 51843663270) - resume here
 Order: Tj, 2026-12-25 (Claude Duet): the automatic searches use only the names and topics Tj prefers; "Also see if it can search them faster".
 Started from `main` bee2a32 (v1.0.61). Work branch: `claude/tiklive-round25-searches`. Release: fast-forward `main` and push; CI tags v1.0.<run>.
 A branch build without a release: `gh api -X POST repos/tjshea90/TikLive/actions/workflows/build.yml/dispatches -f ref=<branch>`.
@@ -23,7 +23,7 @@ right after a follow that got an empty answer, not after a search.
 **NOTHING WAS TRIED ON A DEVICE OR AGAINST TIKTOK in this round.**
 Device check for Tj: open Browse for a few minutes, then ⚙ Show log. `background search stopped after N words (N a minute, why; pace step N of 3, N a
 minute)` says the pace; `TikTok refused the phone` near it means TikTok objected (the pace goes down by itself).
-NEXT: release, then Tj's device check. Nothing else is open.
+NEXT: Tj presses ⚙ Update on both devices and does the device check. Nothing else is open.
 
 ## ROUND 24 (chat messages reach the live, TikTok's check on the tablet, 2026-12-24, RELEASED as v1.0.61 together with round 23)
 Order: Tj, 2026-12-24 (Claude Duet), "Yes, do both" to: (1) make chat sent from the tablet reach the live's chat; (2) when TikTok shows a check on the
