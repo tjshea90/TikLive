@@ -5,6 +5,7 @@
 - Tj's app. Read HANDOFF.md first; update it (State / Next) and push after every step.
 - Java + Views only (the tablet is Android 10 Go, armv7, 2 GB). minSdk 29.
 - Builds and releases only on GitHub Actions (push to main). `[no-release]` in a commit message skips the release.
+- **Release check first, every time (Tj, 2026-12-26; rule 3 of "Standing rules for all work" in `CLAUDE.md`):** before a push to `main` that releases, compare with the last released version. Nothing that worked may be broken, slower or gone, and no more battery, CPU or RAM than needed (look for battery leaks and races). Write what was tested, and what was not, into the handoff.
 - Never ADB. Never sign in to TikTok on the tablet. Public lives only. Don't use ports 8765-8767 (LinkMeter) or 8797 (FastWifi).
 - Ask Tj before making the repo public/private or changing anything outside this repo.
 
@@ -41,3 +42,7 @@ Added on top of every other rule in this file; it changes and removes none of th
 **4. Models and effort** (Tj, 2026-12-19, the model updated 2026-12-21): "claude code workers should be deployed at Opus 5.6 at Their maximum Effort level. Agents and subagents should be opus 5.6 max". This holds wherever a model or an effort can be chosen; a session that can't choose its own carries on with the one it has. The best code quality comes before time and usage.
 
 **5. Big Java jobs** (Tj, 2026-12-20): for a large job in Java code (many files, or a big round of changes), install the Java language server (jdtls) at the start of the session, so that the jdtls-lsp plugin catches errors while editing. Small jobs skip it, because the GitHub Actions build still catches compile errors.
+
+**6. Review findings** (Tj, 2026-12-12): "Do not assume correctness". Check every finding in the code before you fix it.
+
+**A new repository** gets all of these rules in its `CLAUDE.md`, and a `HANDOFF.md`, with its first commit.
