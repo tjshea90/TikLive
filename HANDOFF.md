@@ -1,5 +1,7 @@
 # TikLive handoff (read this first)
 
+**Before any audit, code change or build: read [`TABLET_SPEC.md`](TABLET_SPEC.md), the measured hardware and Android limits of the tablet.** It covers the tablet side of TikLive. The helper on the phone runs on another device.
+
 ## ROUND 25 (search list updated to Tj's preferences, a steadier quick search, 2026-12-25, RELEASED as v1.0.64, Actions run 51843663270) - resume here
 Order: Tj, 2026-12-25 (Claude Duet): the automatic searches use only the names and topics Tj prefers; "Also see if it can search them faster".
 Started from `main` bee2a32 (v1.0.61). Work branch: `claude/tiklive-round25-searches`. Release: fast-forward `main` and push; CI tags v1.0.<run>.
